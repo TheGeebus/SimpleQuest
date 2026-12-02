@@ -5,17 +5,17 @@
 
 SimpleQuest is for progression, the part of a game that decides what happens next: which quest opens when another ends, which door unlocks once three things are true, which ending a choice leads to. You author that flow in a graph that will look familiar if you've used Blueprints, and your game's own systems - combat, dialogue, inventory, anything that fires an event - move it forward without ever referencing it.
 
-<img width="1199" alt="A gif showing a demo wiring up a questline graph" src="https://github.com/user-attachments/assets/2d781670-1dc5-454f-bd50-1897194c7b58" />
+![A gif showing a demo of wiring up a questline graph](https://github.com/user-attachments/assets/2d781670-1dc5-454f-bd50-1897194c7b58)
 
 ---
 
 ## Why it exists
 
-Progression is really two things: a large body of data, and the flow that connects it. A table is a convenient way to organize large amounts of data, but it's a terrible way to visualize and author complex connections between elements. Graphs offer a clearer visual expression of a branching and converging flow, but Unreal's built-in tools aren't well suited to the task. Progression logic has a different shape from Blueprints' linear execution and strongly typed outputs. It is a web rather than a tree, where a single outcome can start one step, unlock another, and close a third all based on how it's wired into the downstream step. Its gates are standing conditions rather than branches evaluated once. And it unfolds over hours of play, across level loads and saves, rather than within a single execution.
+SimpleQuest began as a single question: *how do you make one quest genuinely non-linear?* Despite the name, the pieces that came together to answer that question - outcomes that branch, conditions that compose, and events at every stage of a quest's life - turned out not to be about quests at all. The same pieces build story missions, tutorials that adapt to the player, achievements, reputation and relationship systems, unlock trees, and multi-step puzzles.
+
+Progression is really two things: a large body of data, and the flow that connects it. A table is a convenient way to organize large amounts of data, but it's a terrible way to visualize and author complex connections between elements. Graphs offer a clearer visual expression of a branching and converging flow, but Unreal's built-in tools aren't well suited to the task. Progression logic has a different shape from Blueprints' linear execution and strongly typed outputs. It is a web rather than a tree, where a single outcome can start one step, unlock another, and close a third all based on how it's wired into the downstream step. Its gates are standing conditions rather than branches evaluated once. And it unfolds over hours of play, potentially spanning level loads and saves, rather than within a single execution.
 
 Unreal already has an answer for domains like this: dialects of its visual scripting, each a custom asset editor shaped for one region of game development. The Material Editor is the dialect for shaders, Niagara for particles, and Behavior Trees for AI decisions. Progression has no dialect of its own. SimpleQuest is intended to address that gap and uses what Unreal already ships - gameplay tags, subsystems, and Slate UI - to create a custom editor extending the visual language of Blueprints. A questline can also be exported to plain-text tables, edited there, and imported back. Because those tables are text, they open in a spreadsheet for bulk editing, and they diff in a pull request and merge like code, which a `.uasset` never will.
-
-It began as a single question: *how do you make one quest genuinely non-linear?* Despite the name, the pieces that came together to answer that question - outcomes that branch, conditions that compose, and events at every stage of a quest's life - turned out not to be about quests at all. The same pieces build story missions, tutorials that adapt to the player, achievements, reputation and relationship systems, unlock trees, and multi-step puzzles.
 
 ---
 
@@ -28,7 +28,7 @@ It began as a single question: *how do you make one quest genuinely non-linear?*
 - **Your game sets the pace.** Hold the flow after a step completes while an outro line or a reward popup plays, then release it. Rewards compose from sets and modifiers, so a transform written once applies to XP, currency, and loot alike.
 - **You can watch it run.** During play the graph shows each node's state, a Facts Panel lists every fact the game holds, and validators scan the whole project - unloaded levels included - for references that no longer point anywhere.
 - **Safe re-import.** Edit the exported tables - say, rebalance every reward amount in a spreadsheet - and re-import them into the questline you already have. Each row updates the node it was exported from, and a cell left blank keeps the node's current value. Before anything is written, a plan lists every change with its before and after values, and one undo reverses the whole operation.
-- **Open where it matters.** Objectives, rewards, reward modifiers, and the quest manager itself subclass in Blueprint or C++, and SimpleCore, the layer underneath, works in any project on its own.
+- **Open where it matters.** Objectives, rewards, reward modifiers, and the quest manager itself subclass in Blueprint or C++. SimpleCore, the coordination layer underneath, works in any project on its own.
 
 The [feature tour](Docs/Features.md) takes each of these deeper.
 

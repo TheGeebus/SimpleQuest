@@ -120,15 +120,15 @@ The concepts below are not covered by a specific tutorial chapter. They are list
 
 - **Description.** The long-form text field beside *Display Name*. Every room's beats are short enough to live in Display Data, so nothing here ever filled it.
 
-- **Target Actors.** An Objective can be handed specific actors to care about rather than discovering them. See [Reference implementations](../../README.md#reference-implementations) - `UInteractAllTargetsObjective` auto-discovers instead, which is what every room uses.
+- **Target Actors.** An Objective can be handed specific actors to care about rather than discovering them. See [Reference implementations](../Objectives.md#reference-implementations) - `UInteractAllTargetsObjective` auto-discovers instead, which is what every room uses.
 
 - **Target Classes.** The same idea by class rather than by instance. Nothing in the tutorial needed "any three of these."
 
-- **Number of Elements**, and with it **counting objectives** and **Report Progress**. `UCountingQuestObjective` keeps a `CurrentElements` / `MaxElements` counter initialized from the Step's authored `NumElementsRequired`. Because no room has a counting objective, **no room ever fires a PROGRESS event either** - Chapter 11's screen names PROGRESS as a transient event and never shows one arriving. See [Progress and refusal](../../README.md#progress-and-refusal); the framework never auto-fires progress, so an Objective reports it deliberately.
+- **Number of Elements**, and with it **counting objectives** and **Report Progress**. `UCountingQuestObjective` keeps a `CurrentElements` / `MaxElements` counter initialized from the Step's authored `NumElementsRequired`. Because no room has a counting objective, **no room ever fires a PROGRESS event either** - Chapter 11's screen names PROGRESS as a transient event and never shows one arriving. See [Progress and refusal](../Objectives.md#progress-and-refusal); the framework never auto-fires progress, so an Objective reports it deliberately.
 
 - **Gate Completion mode.** The other half of *Prerequisite Gate Mode*. Chapter 4's *Try it* has you switch a Step to it and watch the difference, so you can meet it - but no room ships that way.
 
-- **Custom Data.** Arbitrary payload riding a trigger context or a give, which the framework carries and never interprets. See [Completion and trigger-context forwarding](../../README.md#completion-and-trigger-context-forwarding).
+- **Custom Data.** Arbitrary payload riding a trigger context or a give, which the framework carries and never interprets. See [Completion and trigger-context forwarding](../Objectives.md#completion-and-trigger-context-forwarding).
 
 - **Forward Params.** The same mechanism on the way out: `TriggeredActor`, `Instigator`, and `CustomData` auto-forward from the last inbound trigger context to the completion event unless you pass them explicitly. Same section as above.
 
@@ -136,11 +136,11 @@ The concepts below are not covered by a specific tutorial chapter. They are list
 
 ## Where to go next
 
-[Building your first progression](../../README.md#building-your-first-progression) walks the seven steps every room here was built with, in a project of your own.
+[Building your first progression](../BuildingYourFirstProgression.md) walks the seven steps every room here was built with, in a project of your own.
 
-[Objectives](../../README.md#objectives) is the one class you will subclass first - [the lifecycle contract](../../README.md#the-lifecycle-contract) for what the framework guarantees about when your code runs, and [when to write a custom Objective vs use a reference](../../README.md#when-to-write-a-custom-objective-vs-use-a-reference) for whether you need to at all.
+[Objectives](../Objectives.md) is the one class you will subclass first - [the lifecycle contract](../Objectives.md#the-lifecycle-contract) for what the framework guarantees about when your code runs, and [when to write a custom Objective vs use a reference](../Objectives.md#when-to-write-a-custom-objective-vs-use-a-reference) for whether you need to at all.
 
-[Reacting to quest events](../../README.md#reacting-to-quest-events) is Chapter 11's subject in reference form.
+[Reacting to quest events](../ReactingToQuestEvents.md) is Chapter 11's subject in reference form.
 
 For questions, support, and more information about things the rooms did not answer, please go to the [Simple Quest Discord](https://discord.gg/PN9kzPypeS).
 

@@ -5,6 +5,29 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Documentation
+
+- **The README is now a short introduction, and the reference moved to
+  `Docs/`.** The README had grown to cover everything from installation to CI
+  gating. It now says what SimpleQuest is for, what it does for you, and how it
+  works in outline, then links to the rest. Every section it used to carry
+  moved to a page of its own under `Docs/`: Installation, Building your first
+  progression, Objectives, Reacting to quest events, Data Resolver, Extending
+  SimpleQuest, Configuration, Architecture, a feature tour, and the roadmap.
+  A link to a README section from outside the repository now opens at the top
+  of the README, where the Documentation table lists where each one went.
+
+- **The docs no longer say catch-up serves late-joining players.** The feature
+  list and the SimpleCore description named late-joining players and
+  join-in-progress among the cases late registration covers. Those are
+  multiplayer cases, and multiplayer replication is planned for the Pro module
+  after 1.0. Streaming levels, spawned actors, and restored saves are what it
+  covers today.
+
+---
+
 ## [0.9.2] — 2026-11-25 — Level Changes and Game Resets
 
 This release was prompted by an issue raised by an adopter concerning level

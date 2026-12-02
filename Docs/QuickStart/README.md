@@ -41,4 +41,4 @@ Act I is authoring one questline. Act II is what happens when one graph is not e
 
 ## After the last room
 
-The tutorial ends where authoring begins. When you have finished Chapter 11, the [Building your first progression](../../README.md#building-your-first-progression) section of the README walks the seven steps every chapter here was built with, and [Objectives](../../README.md#objectives) covers the one class you will subclass first. Questions, and things the rooms didn't answer, go to the [Simple Quest Discord](https://discord.gg/PN9kzPypeS).
+The tutorial ends where authoring begins. When you have finished Chapter 11, the [Building your first progression](../BuildingYourFirstProgression.md) page walks the seven steps every chapter here was built with, and [Objectives](../Objectives.md) covers the one class you will subclass first. Questions, and things the rooms didn't answer, go to the [Simple Quest Discord](https://discord.gg/PN9kzPypeS).

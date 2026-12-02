@@ -8,7 +8,7 @@ This document covers what's in scope, what isn't, and what a pull request should
 
 ## Where the project is right now
 
-Pre-1.0. The public API is not frozen and won't be until v1.0.0 - see the roadmap table in the [README](README.md). Minor versions still carry breaking changes, documented in the [CHANGELOG](CHANGELOG.md). That's relevant to contributors in two ways: a PR against a surface I'm about to rework is wasted effort, and a PR that changes a public surface needs a CHANGELOG entry describing the migration.
+Pre-1.0. The public API is not frozen and won't be until v1.0.0 - see the [roadmap](Docs/Roadmap.md). Minor versions still carry breaking changes, documented in the [CHANGELOG](CHANGELOG.md). That's relevant to contributors in two ways: a PR against a surface I'm about to rework is wasted effort, and a PR that changes a public surface needs a CHANGELOG entry describing the migration.
 
 ---
 
@@ -43,7 +43,7 @@ The fastest way to get in touch with me is through the [Simple Quest Discord ser
 
 ## Scope: what I can and can't merge
 
-SimpleQuest is open-core. The plugins in this repository are MIT and will stay MIT. A separate paid **Pro** module is planned for after 1.0 - the roadmap table in the README marks those rows explicitly. Today that's **multiplayer replication** and **GAS integration**.
+SimpleQuest is open-core. The plugins in this repository are MIT and will stay MIT. A separate paid **Pro** module is planned for after 1.0 - the [roadmap](Docs/Roadmap.md) marks those rows explicitly. Today that's **multiplayer replication** and **GAS integration**.
 
 I'm telling you this before you write code, not after you submit it.
 
@@ -52,7 +52,7 @@ I'm telling you this before you write code, not after you submit it.
 - Bug fixes, with a test that fails without them where the subsystem is testable.
 - Engine compatibility fixes for 5.6 and up.
 - New objective types, reward adapters, and data-format adapters. These are the designed extension points; adding one shouldn't require touching the framework, and if it does, that's a framework bug worth reporting on its own.
-- Documentation, including corrections to the README and to source comments. Source comments in the public headers are adopter-facing documentation and are held to the same standard as the README.
+- Documentation, including corrections to the README, to the pages under `Docs/`, and to source comments. Source comments in the public headers are adopter-facing documentation and are held to the same standard as the README.
 - Editor ergonomics - authoring friction you hit in practice.
 - **Anything that removes an obstacle to scaling.** Assumptions of single-player authority in runtime paths, state that can only be reconstructed from live object identity rather than from data, mutation paths that bypass the manager seam so an authority check would have nowhere to live. Work that makes the core replication-*ready* is squarely in scope and I'd be glad to have it.
 

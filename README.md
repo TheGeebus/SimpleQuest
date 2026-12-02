@@ -19,7 +19,7 @@ Unreal already has an answer for domains like this: dialects of its visual scrip
 
 SimpleQuest seeks to address that gap using what Unreal already ships - gameplay tags, subsystems, and Slate UI - to create a custom editor that extends the visual language of Blueprints.
 
-A questline can also be authored from plain-text tables, exported for editing, and imported back. Those tables open in a spreadsheet for bulk editing, can be reviewed in pull requests, and participate in ordinary text-based version-control workflows - all considerably harder to do with binary `.uasset` files.
+A questline can also be authored from plain-text tables or exported to them, edited, and imported back. Those tables merge like code, open in a spreadsheet for bulk editing, and can be reviewed in pull requests - all considerably harder to do with binary `.uasset` files.
 
 ---
 

@@ -10,13 +10,13 @@ Progression data lives in `.uasset` graphs, and binary assets don't diff, don't 
 
 **Import** reads that folder back. The round trip is lossless - the same questline compiles to the same tags - which is what makes the format safe to hand to someone who will edit it by hand.
 
-**In-place re-import** applies external edits to a questline that already exists, matching rows to live nodes by stable identity rather than by position. This is the case a real pipeline needs: a designer changes one column in a spreadsheet and the edit lands on the existing asset without disturbing anything around it.
+**In-place re-import** applies external edits to a questline that already exists. Each row is matched to its node by the row's key, not by where the row sits in the table. This is the case a real pipeline needs: a designer edits values in a spreadsheet, and each edit lands on its node in the existing asset. Node positions aren't in the tables, so the graph layout stays as you arranged it, and a blank cell keeps the node's current value unless a Mapping says otherwise.
 
 ## Nothing is written until you ask
 
 In-place re-import always produces a **plan** first - a read-only account of every node it would update, create, or orphan, every property that would change with its before and after values, and every wire it would add or remove. Applying is a separate, deliberate step.
 
-The plan also states what it won't do. A row that would change a node's class or move it to a different container is a structural change, and those are **refused rather than half-performed** - the safe version of that edit is a rebuild, not a patch. Each refusal names the row and the reason. An apply that does run is a single transaction: one undo reverses all of it, deletions included.
+The plan also states what it won't do. A row that would change a node's class is a structural change, and those are **refused rather than half-performed** - the safe version of that edit is a rebuild, not a patch. A wire that would cross a container boundary is refused too. Each refusal names the row or wire and the reason. Moving a node to a different container is allowed: the node keeps its identity, its properties, its position, and, if it is a container, everything inside it. An apply that does run is a single transaction: one undo reverses all of it, deletions included.
 
 ## Reading a studio's own data
 

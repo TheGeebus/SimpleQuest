@@ -26,6 +26,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   after 1.0. Streaming levels, spawned actors, and restored saves are what it
   covers today.
 
+- **The docs said re-import refuses to move a node to another container. It
+  doesn't.** The Data Resolver docs, and the 0.7.0 release notes, listed that
+  move among the structural changes a re-import refuses. Moves have worked
+  since 0.7.0: the node keeps its identity, its properties, its position, and
+  anything inside it, and one undo reverses the move with the rest of the
+  apply. Changing a node's class is still refused, and so is a wire that would
+  cross a container boundary.
+
 ---
 
 ## [0.9.2] — 2026-11-25 — Level Changes and Game Resets

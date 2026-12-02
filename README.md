@@ -23,11 +23,11 @@ It began as a single question: *how do you make one quest genuinely non-linear?*
 
 - **Branches, not pass or fail.** A step finishes with an outcome you name - `Victory`, `Retreat`, `Negotiated` - and each one routes somewhere different, so a non-linear quest is built from the same pieces as a linear one.
 - **Your systems stay yours.** Combat doesn't know it is finishing a quest step, and the step doesn't know what fired the event. The class you write to connect them, an Objective, can listen to anything in your game that fires an event.
-- **Conditions as data.** Prerequisites combine via AND, OR, and NOT nodes to any depth - like booleans; a condition you name once is reused by everything that needs it; and a waiting quest wakes the moment its conditions come true. Nothing polls.
+- **Conditions as data.** Prerequisites combine via AND, OR, and NOT nodes to any depth; a condition you name once is reused by everything that needs it; and a waiting quest wakes the moment its conditions come true. Nothing polls.
 - **Built for a game that ships.** An actor that streams in, spawns late, or comes back from a save receives the state it missed as soon as it registers. Saving is one snapshot you embed in the save game you already have.
 - **Your game sets the pace.** Hold the flow after a step completes while an outro line or a reward popup plays, then release it. Rewards compose from sets and modifiers, so a transform written once applies to XP, currency, and loot alike.
 - **You can watch it run.** During play the graph shows each node's state, a Facts Panel lists every fact the game holds, and validators scan the whole project - unloaded levels included - for references that no longer point anywhere.
-- **Your data isn't locked in an asset.** Export a questline to plain-text tables, edit them in the tools your team already uses, and bring the changes back behind a plan that lists every change before anything is written.
+- **Safe re-import.** Edit the exported tables - say, rebalance every reward amount in a spreadsheet - and re-import them into the questline you already have. Each row updates the node it was exported from, and a cell left blank keeps the node's current value. Before anything is written, a plan lists every change with its before and after values, and one undo reverses the whole operation.
 - **Open where it matters.** Objectives, rewards, reward modifiers, and the quest manager itself subclass in Blueprint or C++, and SimpleCore, the layer underneath, works in any project on its own.
 
 The [feature tour](Docs/Features.md) takes each of these deeper.
@@ -36,9 +36,9 @@ The [feature tour](Docs/Features.md) takes each of these deeper.
 
 ## How it works
 
-Three ideas unite the framework, the same three the QuickStart walkthrough emphasizes:
+Three ideas are central to the framework, the same three the QuickStart walkthrough emphasizes:
 
-- **Objectives** describe what the player needs to accomplish. An Objective listens for events from your game and decides when it is done, and which outcome it finished with. This is the primary variation point of the framework designed to be subclassed in either C++ or Blueprints.
+- **Objectives** describe what the player needs to accomplish. An Objective listens for events from your game and decides when it is done, and which outcome it finished with. This is the primary variation point of the framework, designed to be subclassed in either C++ or Blueprints.
 - **Steps** place objectives in a progression. A questline graph wires Steps together, and each outcome a Step can finish with is a pin you wire to whatever comes next.
 - **Prerequisites** describe the conditions under which progression becomes available. They gate a Step on what has already happened - another Step's outcome, or a fact set by any other system in your game - without forcing those things into a fixed order.
 
@@ -61,7 +61,7 @@ Three ideas unite the framework, the same three the QuickStart walkthrough empha
 
 Everything in a graph is arranged around one node type. A Step is the only thing in SimpleQuest that completes; the rest of the graph decides when a Step may start and where each of its outcomes leads.
 
-![SimpleQuestDemo-slate-node-preview-v2](https://github.com/user-attachments/assets/9cc8e4f9-ee60-46fc-881a-5c45e38ff9d4)
+![A gif demonstrating a single Step node that expands to show additional configuration details](https://github.com/user-attachments/assets/9cc8e4f9-ee60-46fc-881a-5c45e38ff9d4)
 
 Under the graph sits SimpleCore, a separate plugin with no knowledge of quests: an event bus routed by gameplay tag, and a store of facts anything can set and anything can read. SimpleQuest is built on it, and any other system in your project can use it directly.
 

@@ -32,6 +32,8 @@
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "ConnectionDrawingPolicy.h"
 #include "EdGraphUtilities.h"
+#include "EdGraphNode_Comment.h"
+#include "GraphEditor.h"
 #include "ScopedTransaction.h"
 
 #include "Types/QuestPinRole.h"
@@ -1512,19 +1514,46 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	// Add Comment — only when no pin is being dragged (comments don't participate in wiring).
 	if (!ContextMenuBuilder.FromPin)
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
-			FText::GetEmpty(),
-			NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
-			NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box to group and annotate nodes"),
-			0));
-		Action->NodeTemplate = NewObject<UEdGraphNode_Comment>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
-		ContextMenuBuilder.AddAction(Action);
+		ContextMenuBuilder.AddAction(GetCreateCommentAction());
 	}
 }
 
-void UQuestlineGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
+int32 UQuestlineGraphSchema::GetNodeSelectionCount(const UEdGraph* Graph) const
 {
-	// Node-specific context menu actions go here
+	const TSharedPtr<SGraphEditor> Editor = Graph ? SGraphEditor::FindGraphEditorForGraph(Graph) : nullptr;
+	return Editor ? Editor->GetNumberOfSelectedNodes() : 0;
+}
+
+namespace
+{
+	struct FQuestlineCommentAction final : FEdGraphSchemaAction
+	{
+		FQuestlineCommentAction()
+			: FEdGraphSchemaAction(FText::GetEmpty(), NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
+				NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box to group and annotate nodes"), 0)
+		{}
+
+		virtual UEdGraphNode* PerformAction(UEdGraph* Graph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode) override
+		{
+			if (!Graph || FromPin) return nullptr;
+
+			UEdGraphNode_Comment* Template = NewObject<UEdGraphNode_Comment>();
+			FVector2f Position = Location;
+			const TSharedPtr<SGraphEditor> Editor = SGraphEditor::FindGraphEditorForGraph(Graph);
+			FSlateRect Bounds;
+			if (Editor && Editor->GetBoundsForSelectedNodes(Bounds, 50.0f))
+			{
+				Template->SetBounds(Bounds);
+				Position = FVector2f(Bounds.Left, Bounds.Top);
+			}
+			return FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate(Graph, Template, Position, bSelectNewNode);
+		}
+	};
+}
+
+TSharedPtr<FEdGraphSchemaAction> UQuestlineGraphSchema::GetCreateCommentAction() const
+{
+	return MakeShared<FQuestlineCommentAction>();
 }
 
 FLinearColor UQuestlineGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const

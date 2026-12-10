@@ -57,6 +57,8 @@ public:
 
 	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
+	virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const override;
+	virtual void ReconstructNode() override;
 	virtual void PostEditUndo() override;
 
 	/**

@@ -8,6 +8,11 @@
 
 #define LOCTEXT_NAMESPACE "SimpleQuestEditor"
 
+UObject* UQuestlineNode_LinkedQuestline::GetJumpTargetForDoubleClick() const
+{
+	return LinkedGraph.LoadSynchronous();
+}
+
 FText UQuestlineNode_LinkedQuestline::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
 	// Palette / menu contexts show the type label only — no instance exists yet.

@@ -31,6 +31,8 @@ public:
 	/** Questline graph asset to activate. Loaded asynchronously at runtime. */
 	UPROPERTY(EditAnywhere, Category = "Start Questline")
 	TSoftObjectPtr<UQuestlineGraph> Graph;
+	virtual bool CanJumpToDefinition() const override { return !Graph.IsNull(); }
+	virtual UObject* GetJumpTargetForDoubleClick() const override;
 
 	/**
 	 * Optional activation context applied to the questline's entry. Empty default activates with no extra context;

@@ -9,6 +9,11 @@
 #include "Utilities/SimpleQuestEditorUtils.h"
 
 
+UObject* UQuestlineNode_Quest::GetJumpTargetForDoubleClick() const
+{
+	return GetInnerGraph();
+}
+
 void UQuestlineNode_Quest::AllocateDefaultPins()
 {
 	RebuildOutcomePinsFromInnerGraph();

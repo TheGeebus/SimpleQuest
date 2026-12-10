@@ -7,6 +7,16 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Quest graph editing
+
+- Each open graph routes standard editing and layout commands through its own Unreal graph editor.
+  Node and pin menus use the same command context as shortcuts. Mixed cuts preserve nodes that
+  cannot be duplicated. Read-only graphs allow inspection and copying.
+- The graph panel now handles shortcut placement, connection previews and cancellation using
+  Unreal's node-spawn delegate. Drawing policies only draw. Extensions that previously called
+  `SetActiveDragFromPin`, `GetActiveDragFromPin` or `ClearActiveDragFromPin` should use the
+  source pin passed to their schema action or the panel's native shortcut delegate.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

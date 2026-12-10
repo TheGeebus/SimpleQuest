@@ -3,22 +3,31 @@
 
 #include "Nodes/Slate/SGraphNode_QuestlineStep.h"
 
+#include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserModule.h"
+#include "EditorClassUtils.h"
+#include "Engine/Blueprint.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Objectives/QuestObjective.h"
 #include "Quests/Types/QuestStepEnums.h"
 #include "GraphEditorSettings.h"
+#include "IContentBrowserDataModule.h"
 #include "IContentBrowserSingleton.h"
 #include "IDocumentation.h"
 #include "SCommentBubble.h"
+#include "SourceCodeNavigation.h"
 #include "TutorialMetaData.h"
 #include "Rewards/QuestRewardBase.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/Text/STextBlock.h"
 #include "PropertyCustomizationHelpers.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
@@ -35,6 +44,16 @@
 #define STEP_CONFIG_COLOR		FLinearColor(0.35f, 0.8f, 0.8f)
 
 #define LOCTEXT_NAMESPACE "SGraphNode_QuestlineStep"
+
+namespace
+{
+	bool IsSelectableObjectiveClass(const UClass* Class)
+	{
+		// Match the class picker's restrictions when assigning from the Content Browser as well.
+		return Class && Class->IsChildOf(UQuestObjective::StaticClass()) &&
+			!Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_Hidden | CLASS_HideDropDown);
+	}
+}
 
 void SGraphNode_QuestlineStep::Construct(const FArguments& InArgs, UQuestlineNode_Step* InNode)
 {
@@ -348,6 +367,7 @@ void SGraphNode_QuestlineStep::UpdateGraphNode()
 
 TSharedRef<SWidget> SGraphNode_QuestlineStep::CreateObjectiveInfoWidget()
 {
+	const UClass* Class = GetObjectiveClass();
 	return SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1.f)
 		[
@@ -363,13 +383,61 @@ TSharedRef<SWidget> SGraphNode_QuestlineStep::CreateObjectiveInfoWidget()
 		[
 			PropertyCustomizationHelpers::MakeUseSelectedButton(
 				FSimpleDelegate::CreateSP(this, &SGraphNode_QuestlineStep::OnUseSelectedObjectiveClass),
-				LOCTEXT("UseSelectedObjective", "Use the currently-selected UQuestObjective Blueprint from the Content Browser."))
+				LOCTEXT("UseSelectedObjective", "Assign the selected Objective Blueprint or C++ class from the Content Browser."))
 		]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(2.f, 0.f, 0.f, 0.f).VAlign(VAlign_Center)
 		[
 			PropertyCustomizationHelpers::MakeBrowseButton(
 				FSimpleDelegate::CreateSP(this, &SGraphNode_QuestlineStep::OnBrowseToObjectiveClass),
-				LOCTEXT("BrowseObjective", "Find the assigned Objective Blueprint in the Content Browser."))
+				LOCTEXT("BrowseObjective", "Select the assigned Objective in the Content Browser. For native classes, enable Show C++ Classes in the browser settings."),
+				Class != nullptr)
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			CreateObjectiveDefinitionLink(Class)
+		];
+}
+
+TSharedRef<SWidget> SGraphNode_QuestlineStep::CreateObjectiveDefinitionLink(const UClass* Class)
+{
+	if (!Class) return SNullWidget::NullWidget;
+
+	if (Cast<UBlueprint>(Class->ClassGeneratedBy))
+	{
+		const FText Label = LOCTEXT("OpenObjectiveBlueprint", "Open Blueprint");
+		FEditorClassUtils::FSourceLinkParams Params;
+		Params.BlueprintFormat = &Label;
+		return FEditorClassUtils::GetSourceLink(Class, Params);
+	}
+
+	const TWeakObjectPtr<const UClass> WeakClass(Class);
+	const auto CanOpen = [WeakClass]()
+	{
+		return FSourceCodeNavigation::CanNavigateToClass(WeakClass.Get());
+	};
+
+	return SNew(SBox)
+		.ToolTipText_Lambda([CanOpen]()
+		{
+			return CanOpen()
+				? LOCTEXT("OpenObjectiveSourceTooltip", "Open the assigned Objective in the configured C++ source editor.")
+				: LOCTEXT("ObjectiveSourceUnavailable", "Unreal cannot open this C++ class. Check the source code editor in Editor Preferences.");
+		})
+		[
+			SNew(SHyperlink)
+			.Style(FAppStyle::Get(), "Common.GotoNativeCodeHyperlink")
+			.Text(LOCTEXT("OpenObjectiveSource", "Open C++"))
+			.IsEnabled_Lambda(CanOpen)
+			.OnNavigate_Lambda([WeakClass]()
+			{
+				const UClass* Selected = WeakClass.Get();
+				if (Selected && !FSourceCodeNavigation::NavigateToClass(Selected))
+				{
+					FSlateNotificationManager::Get().AddNotification(FNotificationInfo(FText::Format(
+						LOCTEXT("ObjectiveSourceNotFound", "Unreal could not locate the C++ source for {0}."),
+						Selected->GetDisplayNameText())));
+				}
+			})
 		];
 }
 
@@ -681,7 +749,7 @@ const UClass* SGraphNode_QuestlineStep::GetObjectiveClass() const
 
 void SGraphNode_QuestlineStep::OnObjectiveClassChanged(const UClass* NewClass)
 {
-	if (!StepNode) return;
+	if (!StepNode || (NewClass && !IsSelectableObjectiveClass(NewClass))) return;
 
 	TWeakObjectPtr<UQuestlineNode_Step> WeakStep = StepNode;
 	TWeakObjectPtr<const UClass> WeakClass = NewClass;
@@ -729,7 +797,7 @@ void SGraphNode_QuestlineStep::OnUseSelectedObjectiveClass()
 			CandidateClass = DirectClass;
 		}
 
-		if (CandidateClass && CandidateClass->IsChildOf(UQuestObjective::StaticClass()))
+		if (IsSelectableObjectiveClass(CandidateClass))
 		{
 			// Delegate to the existing picker handler so picker-driven and use-selected paths stay consistent.
 			OnObjectiveClassChanged(CandidateClass);
@@ -740,20 +808,29 @@ void SGraphNode_QuestlineStep::OnUseSelectedObjectiveClass()
 
 void SGraphNode_QuestlineStep::OnBrowseToObjectiveClass()
 {
-	if (!StepNode || StepNode->ObjectiveClass.IsNull() || !GEditor) return;
+	const UClass* Class = GetObjectiveClass();
+	if (!Class) return;
 
-	// LoadSynchronous on the soft ref - the designer just asked to browse to the asset, so loading now is expected.
-	UClass* Loaded = StepNode->ObjectiveClass.LoadSynchronous();
-	if (!Loaded) return;
-
-	// If the class is BP-generated, we want to focus the BP asset in the Content Browser, not the UClass itself.
-	UObject* AssetToBrowse = Loaded;
-	if (UBlueprint* GeneratingBP = Cast<UBlueprint>(Loaded->ClassGeneratedBy))
+	IContentBrowserSingleton& Browser = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser").Get();
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(Class->ClassGeneratedBy))
 	{
-		AssetToBrowse = GeneratingBP;
+		Browser.SyncBrowserToAssets(TArray<UObject*>{ Blueprint });
+		return;
 	}
 
-	GEditor->SyncBrowserToObjects(TArray<UObject*>{ AssetToBrowse });
+	// The native class data source resolves the UClass to its item in C++ Classes.
+	// The reflected /Script path alone does not identify that Content Browser item.
+	UContentBrowserDataSubsystem* BrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+	if (!BrowserData) return;
+
+	UObject* Classes[] = { const_cast<UClass*>(Class) };
+	TArray<FContentBrowserItem> Items;
+	BrowserData->EnumerateItemsForObjects(Classes, [&Items](FContentBrowserItemData&& Item)
+	{
+		Items.Emplace(MoveTemp(Item));
+		return true;
+	});
+	if (!Items.IsEmpty()) Browser.SyncBrowserToItems(Items);
 }
 
 #undef LOCTEXT_NAMESPACE

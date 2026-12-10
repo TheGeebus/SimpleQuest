@@ -80,7 +80,6 @@ namespace QuestGraphEditingTests
 	bool VisitMenu(SGraphEditor& View, UEdGraphNode* Node, UEdGraphPin* Pin,
 		TFunctionRef<bool(const FMultiBox&)> Visit)
 	{
-		FocusView(View);
 		auto* Panel = View.GetGraphPanel();
 		Panel->SummonContextMenu(Panel->GetCachedGeometry().LocalToAbsolute(FVector2f(72, 72)), FVector2f(72, 72), Node, Pin, {});
 		ON_SCOPE_EXIT { Panel->DismissContextMenu(); };
@@ -120,7 +119,7 @@ namespace QuestGraphEditingTests
 	bool Press(SGraphEditor& View, FKey Key, bool bControl = false)
 	{
 		auto& Slate = FSlateApplication::Get();
-		FocusView(View);
+		Slate.SetKeyboardFocus(View.GetGraphPanel()->AsShared());
 		const FModifierKeysState Mods(false, false, bControl, false, false, false, false, false, false);
 		const FKeyEvent Event(Key, Mods, 0, false, 0, 0);
 		const bool bHandled = Slate.ProcessKeyDownEvent(Event);
@@ -202,6 +201,7 @@ bool FQuestGraphCommentEditing::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("The asset opened its graph"), View.IsValid())) return false;
 	auto SelectSteps = [&]()
 	{
+		FocusView(*View);
 		View->GetGraphPanel()->Update();
 		View->SlatePrepass(1.0f);
 		View->ClearSelectionSet();
@@ -303,6 +303,7 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 	};
 	auto* BranchA = Branch();
 	auto* BranchB = Branch();
+	BranchB->NodePosX = 576;
 	UEdGraphPin* K2Output = BranchA->GetThenPin();
 	if (!TestTrue(TEXT("Blueprint edge established"), K2->GetSchema()->TryCreateConnection(K2Output, BranchB->GetExecPin()))) return false;
 
@@ -314,7 +315,7 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 		Package->SetDirtyFlag(false);
 	};
 	Assets->OpenEditorForAsset(BP);
-	FKismetEditorUtilities::BringKismetToFocusAttentionOnObject(BranchA);
+	FKismetEditorUtilities::BringKismetToFocusAttentionOnObject(K2);
 	auto Native = SGraphEditor::FindGraphEditorForGraph(K2);
 	Assets->OpenEditorForAsset(Quest.Graph);
 	auto Story = SGraphEditor::FindGraphEditorForGraph(QuestGraph);
@@ -322,17 +323,18 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 
 	auto Select = [](SGraphEditor& View, UEdGraphNode* A, UEdGraphNode* B)
 	{
+		FocusView(View);
 		View.GetGraphPanel()->Update();
 		View.SlatePrepass(1.f);
 		View.ClearSelectionSet();
 		View.SetNodeSelection(A, true);
 		View.SetNodeSelection(B, true);
 	};
-	Select(*Native, BranchA, BranchB);
-	Select(*Story, Steps[0], Steps[1]);
 	FMenuSnapshot Reference, Actual;
-	if (!TestTrue(TEXT("Visible Blueprint node menu"), Reference.Read(*Native, BranchA))
-		|| !TestTrue(TEXT("Visible quest node menu"), Actual.Read(*Story, Steps[0]))) return false;
+	Select(*Native, BranchA, BranchB);
+	if (!TestTrue(TEXT("Visible Blueprint node menu"), Reference.Read(*Native, BranchA))) return false;
+	Select(*Story, Steps[0], Steps[1]);
+	if (!TestTrue(TEXT("Visible quest node menu"), Actual.Read(*Story, Steps[0]))) return false;
 	const auto& Generic = FGenericCommands::Get();
 	const auto& GraphCommands = FGraphEditorCommands::Get();
 	const TArray<TSharedPtr<FUICommandInfo>> SharedCommands = {Generic.Delete, Generic.Cut, Generic.Copy, Generic.Duplicate,
@@ -376,8 +378,10 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 		else AddError(TEXT("Story cannot execute native alignment"));
 	}
 	FMenuSnapshot StockPin, StoryPin;
-	if (TestTrue(TEXT("Blueprint pin menu"), StockPin.Read(*Native, BranchA, K2Output)) &&
-		TestTrue(TEXT("Story pin menu"), StoryPin.Read(*Story, Steps[0], QuestOutput)))
+	FocusView(*Native);
+	const bool bStockPin = TestTrue(TEXT("Blueprint pin menu"), StockPin.Read(*Native, BranchA, K2Output));
+	FocusView(*Story);
+	if (TestTrue(TEXT("Story pin menu"), StoryPin.Read(*Story, Steps[0], QuestOutput)) && bStockPin)
 	{
 		for (const FName Name : {GraphCommands.BreakThisLink->GetCommandName(), GraphCommands.SelectAllOutputNodes->GetCommandName()})
 		{
@@ -385,8 +389,10 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 			TestTrue(*FString::Printf(TEXT("Story pin includes %s"), *Name.ToString()), StoryPin.Items.Contains(Name));
 		}
 	}
+	FocusView(*Native);
 	TestTrue(TEXT("Ctrl+A selects all in stock graph"), Press(*Native, EKeys::A, true));
 	TestEqual(TEXT("Native selection count"), Native->GetSelectedNodes().Num(), K2->Nodes.Num());
+	FocusView(*Story);
 	TestTrue(TEXT("Ctrl+A selects all in story graph"), Press(*Story, EKeys::A, true));
 	TestEqual(TEXT("Story selection count"), Story->GetSelectedNodes().Num(), QuestGraph->Nodes.Num());
 	auto CheckSurface = [this](SGraphEditor& View, UEdGraphPin* Output, UEdGraphPin* Input)
@@ -426,6 +432,8 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 		const int32 Before = Graph->Nodes.Num();
 		FMenuSnapshot Menu;
 		if (!TestTrue(TEXT("Clipboard commands use the open menu"), Menu.Read(View, A) && Menu.Commands)) return;
+		if (!TestTrue(TEXT("Menu targets both selected source nodes"),
+			View.GetSelectedNodes().Contains(A) && View.GetSelectedNodes().Contains(B) && View.GetSelectedNodes().Num() == 2)) return;
 		if (!TestTrue(TEXT("Copy selected nodes"), Menu.Commands->TryExecuteAction(Generic.Copy.ToSharedRef()))) return;
 		Press(View, EKeys::V, true);
 		TestEqual(TEXT("Paste adds two nodes"), Graph->Nodes.Num(), Before + 2);
@@ -473,6 +481,7 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 			[Added](const UEdGraphPin* Pin) { return Pin && Pin->GetOwningNode() == Added; }));
 	}
 	TestEqual(TEXT("Other open graph had no spawn"), K2->Nodes.Num(), StockCount);
+	FocusView(*Story);
 	Story->ClearSelectionSet();
 	Story->SetNodeSelection(Steps[0], true);
 	Press(*Story, EKeys::C, true);
@@ -482,7 +491,10 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 	Steps[0]->bShowDeactivationPins = true;
 	if (auto* Old = Steps[0]->FindPin(TEXT("Deactivate"))) Steps[0]->RemovePin(Old);
 	const FGuid PinId = Steps[0]->FindPinChecked(TEXT("Any Outcome"))->PinId;
-	if (Actual.Commands && TestTrue(TEXT("Refresh from the real graph menu"), Actual.Commands->TryExecuteAction(GraphCommands.ReconstructNodes.ToSharedRef())))
+	FMenuSnapshot Single;
+	if (!TestTrue(TEXT("Refresh menu targets the original step"), Single.Read(*Story, Steps[0]) && Single.Commands
+		&& Story->GetSelectedNodes().Num() == 1 && Story->GetSelectedNodes().Contains(Steps[0]))) return false;
+	if (TestTrue(TEXT("Refresh from the real graph menu"), Single.Commands->TryExecuteAction(GraphCommands.ReconstructNodes.ToSharedRef())))
 	{
 		TestNotNull(TEXT("Refresh reconciles the pin layout"), Steps[0]->FindPin(TEXT("Deactivate")));
 		const auto* Updated = Steps[0]->FindPinChecked(TEXT("Any Outcome"));
@@ -518,6 +530,7 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("Two separate real views"), View && Other)) return false;
 	Other->SetNodeSelection(GraphB->Nodes[0], true);
 	const int32 OtherCount = GraphB->Nodes.Num();
+	FocusView(*View);
 	View->GetGraphPanel()->Update();
 	View->SetNodeSelection(Steps[0], true);
 	View->SetNodeSelection(Unique, true);
@@ -565,6 +578,7 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
 	auto* Nested = InnerCreator.CreateNode();
 	InnerCreator.Finalize();
 	if (!TestNotNull(TEXT("Nested quest has its own graph"), Nested->GetInnerGraph())) return false;
+	FocusView(*View);
 	View->GetGraphPanel()->Update();
 	View->ClearSelectionSet();
 	View->SetNodeSelection(Nested, true);

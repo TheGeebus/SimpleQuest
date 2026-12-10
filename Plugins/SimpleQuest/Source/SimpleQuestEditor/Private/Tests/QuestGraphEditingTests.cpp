@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Tests/QuestGraphFixture.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "EdGraphNode_Comment.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
@@ -182,6 +183,7 @@ bool FQuestGraphCommentEditing::RunTest(const FString& Parameters)
 		ResetLoaders(ReadPackage);
 		ResetLoaders(Fixture.Package);
 		IFileManager::Get().Delete(*Filename);
+		FAssetRegistryModule::PackageDeleted(Fixture.Package);
 		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename), false, false);
 	};
 	FSavePackageArgs Args;
@@ -196,8 +198,13 @@ bool FQuestGraphCommentEditing::RunTest(const FString& Parameters)
 	UPackage* Loaded = LoadPackage(ReadPackage, *PackageName, LOAD_None, nullptr, &Instancing);
 	UQuestlineGraph* Reopened = Loaded ? FindObjectFast<UQuestlineGraph>(Loaded, Fixture.Graph->GetFName()) : nullptr;
 	if (!TestTrue(TEXT("Reopened an independent asset from disk"), Reopened && Reopened != Fixture.Graph)) return false;
+	ON_SCOPE_EXIT
+	{
+		Assets->CloseAllEditorsForAsset(Reopened);
+		// The compile fixture retires the original graph. Its separately loaded copy must be retired too.
+		Reopened->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
+	};
 	if (!TestTrue(TEXT("Open the saved graph in the editor"), Assets->OpenEditorForAsset(Reopened))) return false;
-	ON_SCOPE_EXIT { Assets->CloseAllEditorsForAsset(Reopened); };
 	Frames = Comments(Reopened->QuestlineEdGraph);
 	TestEqual(TEXT("Both frames persisted"), Frames.Num(), 2);
 	for (const auto* Frame : Frames) CheckFrame(Frame);

@@ -30,7 +30,6 @@
 #include "Widgets/SGroupExaminerPanel.h"
 #include "Widgets/SPrereqExaminerPanel.h"
 #include "HAL/PlatformApplicationMisc.h"
-#include "EdGraphNode_Comment.h"
 #include "GameplayTagsManager.h"
 #include "GraphEditorActions.h"
 #include "IDesktopPlatform.h"
@@ -718,33 +717,12 @@ void FQuestlineGraphEditor::OnCreateComment()
     if (!Inner.IsValid()) return;
 
     UEdGraph* Graph = Inner->GetCurrentGraph();
-    if (!Graph) return;
+    if (!Graph || !Graph->GetSchema()) return;
 
-    const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "CreateCommentNode", "Create Comment"));
-    Graph->Modify();
-
-    // If nodes are selected, size the new comment to enclose their bounds with standard 50px padding.
-    // Otherwise, spawn a small default-sized comment at the cursor / last paste location.
-    FSlateRect SelBounds;
-    const bool bHasSelection = Inner->GetBoundsForSelectedNodes(SelBounds, 50.0f);
-
-    const FVector2f SpawnPos = bHasSelection
-        ? FVector2f(SelBounds.Left, SelBounds.Top)
-        : Inner->GetPasteLocation2f();
-
-    UEdGraphNode_Comment* Comment = NewObject<UEdGraphNode_Comment>(Graph);
-    Comment->SetFlags(RF_Transactional);
-    Graph->AddNode(Comment, true, true);
-    Comment->CreateNewGuid();
-    Comment->PostPlacedNewNode();
-    Comment->AllocateDefaultPins();
-
-    Comment->NodePosX = FMath::RoundToInt(SpawnPos.X);
-    Comment->NodePosY = FMath::RoundToInt(SpawnPos.Y);
-    Comment->NodeWidth  = bHasSelection ? FMath::RoundToInt(SelBounds.Right - SelBounds.Left) : 400;
-    Comment->NodeHeight = bHasSelection ? FMath::RoundToInt(SelBounds.Bottom - SelBounds.Top) : 100;
-
-    Graph->NotifyGraphChanged();
+    if (const TSharedPtr<FEdGraphSchemaAction> Action = Graph->GetSchema()->GetCreateCommentAction())
+    {
+        Action->PerformAction(Graph, nullptr, Inner->GetPasteLocation2f());
+    }
 }
 
 void FQuestlineGraphEditor::CompileQuestlineGraph()

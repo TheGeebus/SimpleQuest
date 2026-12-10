@@ -2,11 +2,44 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/QuestlineNodeBase.h"
+#include "Graph/QuestlineGraphSchema.h"
 
 #include "Types/QuestPinRole.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestTagComposer.h"
 
+
+bool UQuestlineNodeBase::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
+{
+	return Schema && Schema->IsA<UQuestlineGraphSchema>();
+}
+
+void UQuestlineNodeBase::ReconstructNode()
+{
+	Modify();
+	TArray<UEdGraphPin*> OldPins = MoveTemp(Pins);
+	AllocateDefaultPins();
+	TSet<UEdGraphPin*> Matched;
+	for (UEdGraphPin* Old : OldPins)
+	{
+		if (!Old) continue;
+		UEdGraphPin* Current = FindPin(Old->PinName, Old->Direction);
+		if (Current && !Current->bOrphanedPin && !Matched.Contains(Current))
+		{
+			Current->MovePersistentDataFromOldPin(*Old);
+			Matched.Add(Current);
+		}
+		else if (!Old->LinkedTo.IsEmpty())
+		{
+			// The author can inspect and remove stale quest links through the existing node action.
+			Old->bOrphanedPin = true;
+			Pins.Add(Old);
+			continue;
+		}
+		Old->MarkAsGarbage();
+	}
+	NodeConnectionListChanged();
+}
 
 EQuestPinRole UQuestlineNodeBase::GetPinRole(const UEdGraphPin* Pin) const
 {

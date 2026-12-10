@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+#include "Toolkit/QuestGraphEditing.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphSchema.h"
+#include "EdGraphUtilities.h"
+#include "Framework/Commands/GenericCommands.h"
+#include "GraphEditorActions.h"
+#include "HAL/PlatformApplicationMisc.h"
+#include "SGraphPanel.h"
+#include "ScopedTransaction.h"
+#include "ToolMenu.h"
+
+#define LOCTEXT_NAMESPACE "SimpleQuestGraphEditing"
+
+namespace
+{
+	struct FLayoutCommand
+	{
+		TSharedPtr<FUICommandInfo> Command;
+		void (SGraphEditor::*Execute)();
+	};
+
+	// Native operations and the commands that identify them. The submenu and shortcuts share this table.
+	TArray<FLayoutCommand> LayoutCommands()
+	{
+		const auto& C = FGraphEditorCommands::Get();
+		return {
+			{C.AlignNodesTop, &SGraphEditor::OnAlignTop}, {C.AlignNodesMiddle, &SGraphEditor::OnAlignMiddle},
+			{C.AlignNodesBottom, &SGraphEditor::OnAlignBottom}, {C.AlignNodesLeft, &SGraphEditor::OnAlignLeft},
+			{C.AlignNodesCenter, &SGraphEditor::OnAlignCenter}, {C.AlignNodesRight, &SGraphEditor::OnAlignRight},
+			{C.StraightenConnections, nullptr}, // SGraphEditor binds this command itself.
+			{C.DistributeNodesHorizontally, &SGraphEditor::OnDistributeNodesH},
+			{C.DistributeNodesVertically, &SGraphEditor::OnDistributeNodesV},
+			{C.StackNodesHorizontally, &SGraphEditor::OnStackNodesH}, {C.StackNodesVertically, &SGraphEditor::OnStackNodesV}
+		};
+	}
+}
+
+void FQuestGraphEditing::PopulateMenu(UToolMenu* Menu, const UGraphNodeContextMenuContext& Context)
+{
+	if (!Context.Node || Context.Pin) return; // The native graph editor owns pin and wire menus.
+	const auto& G = FGenericCommands::Get();
+	const auto& C = FGraphEditorCommands::Get();
+	auto& Actions = Menu->FindOrAddSection("EdGraphSchemaNodeActions", LOCTEXT("Actions", "Node Actions"));
+	if (!Context.bIsDebugging)
+	{
+		for (const auto& Command : {G.Delete, G.Cut, G.Copy, G.Duplicate, C.ReconstructNodes, C.BreakNodeLinks, G.Rename})
+			Actions.AddMenuEntry(Command);
+		auto& Organization = Menu->FindOrAddSection("EdGraphSchemaOrganization", LOCTEXT("Organization", "Organization"));
+		Organization.AddSubMenu("Alignment", LOCTEXT("Alignment", "Alignment"), FText(),
+			FNewToolMenuDelegate::CreateLambda([](UToolMenu* SubMenu)
+			{
+				auto& Section = SubMenu->AddSection("EdGraphSchemaAlignment");
+				for (const auto& Action : LayoutCommands()) Section.AddMenuEntry(Action.Command);
+			}));
+	}
+	else Actions.AddMenuEntry(G.Copy);
+	if (Context.Node->CanJumpToDefinition()) Actions.AddMenuEntry(C.GoToDefinition);
+}
+
+void FQuestGraphEditing::Bind(const TSharedRef<FUICommandList>& Commands)
+{
+	const auto& G = FGenericCommands::Get();
+	const auto& C = FGraphEditorCommands::Get();
+	const auto Editable = FCanExecuteAction::CreateSP(this, &FQuestGraphEditing::CanEdit);
+	for (auto [Command, Op] : {TPair<TSharedPtr<FUICommandInfo>, EOperation>{G.Copy, EOperation::Copy},
+		{G.Cut, EOperation::Cut}, {G.Delete, EOperation::Delete}})
+	{
+		Commands->MapAction(Command, FExecuteAction::CreateSP(this, &FQuestGraphEditing::CopyOrRemove, Op),
+			FCanExecuteAction::CreateSP(this, &FQuestGraphEditing::CanUseSelection, Op));
+	}
+	Commands->MapAction(G.SelectAll, FExecuteAction::CreateSP(View, &SGraphEditor::SelectAllNodes));
+	Commands->MapAction(G.Paste, FExecuteAction::CreateSP(this, &FQuestGraphEditing::Paste),
+		FCanExecuteAction::CreateSP(this, &FQuestGraphEditing::CanPaste));
+	Commands->MapAction(G.Duplicate, FExecuteAction::CreateSP(this, &FQuestGraphEditing::Duplicate),
+		FCanExecuteAction::CreateSPLambda(this, [this] { return CanEdit() && CanUseSelection(EOperation::Copy); }));
+	Commands->MapAction(G.Rename, FExecuteAction::CreateSP(this, &FQuestGraphEditing::Rename),
+		FCanExecuteAction::CreateSP(this, &FQuestGraphEditing::CanRename));
+	Commands->MapAction(C.CreateComment, FExecuteAction::CreateSP(this, &FQuestGraphEditing::CreateComment), Editable);
+	Commands->MapAction(C.GoToDefinition, FExecuteAction::CreateSPLambda(this, [this]
+	{
+		auto* Node = CastChecked<UEdGraphNode>(*View->GetSelectedNodes().CreateConstIterator());
+		if (Navigate.IsBound()) Navigate.Execute(Node);
+		else Node->JumpToDefinition();
+	}), FCanExecuteAction::CreateSPLambda(this, [this]
+	{
+		const auto& Selected = View->GetSelectedNodes();
+		const auto* Node = Selected.Num() == 1 ? Cast<UEdGraphNode>(*Selected.CreateConstIterator()) : nullptr;
+		return Node && Node->CanJumpToDefinition();
+	}));
+	for (const auto& Action : LayoutCommands())
+		if (Action.Execute) Commands->MapAction(Action.Command, FExecuteAction::CreateSP(View, Action.Execute), Editable);
+}
+
+bool FQuestGraphEditing::CanEdit() const
+{
+	const UEdGraph* Graph = View->GetCurrentGraph();
+	return Graph && Graph->bEditable && View->GetGraphPanel()->IsGraphEditable();
+}
+
+FGraphPanelSelectionSet FQuestGraphEditing::Eligible(EOperation Operation) const
+{
+	FGraphPanelSelectionSet Result;
+	for (UObject* Object : View->GetSelectedNodes())
+	{
+		UEdGraphNode* Node = Cast<UEdGraphNode>(Object);
+		if (!Node || Node->GetGraph() != View->GetCurrentGraph()) continue;
+		if (Operation != EOperation::Delete && !Node->CanDuplicateNode()) continue;
+		if (Operation != EOperation::Copy && !Node->CanUserDeleteNode()) continue;
+		Result.Add(Node);
+	}
+	return Result;
+}
+
+bool FQuestGraphEditing::CanUseSelection(EOperation Operation) const
+{
+	return (Operation == EOperation::Copy || CanEdit()) && !Eligible(Operation).IsEmpty();
+}
+
+void FQuestGraphEditing::CopyOrRemove(EOperation Operation)
+{
+	if (Operation != EOperation::Copy && !CanEdit()) return;
+	const auto Nodes = Eligible(Operation);
+	if (Nodes.IsEmpty()) return;
+	if (Operation != EOperation::Delete)
+	{
+		for (UObject* Object : Nodes) CastChecked<UEdGraphNode>(Object)->PrepareForCopying();
+		FString Text;
+		FEdGraphUtilities::ExportNodesToText(Nodes, Text);
+		if (Text.IsEmpty()) return;
+		FPlatformApplicationMisc::ClipboardCopy(*Text);
+	}
+	if (Operation == EOperation::Copy) return;
+	const auto& G = FGenericCommands::Get();
+	const FScopedTransaction Transaction((Operation == EOperation::Cut ? G.Cut : G.Delete)->GetDescription());
+	UEdGraph* Graph = View->GetCurrentGraph();
+	Graph->Modify();
+	for (UObject* Object : Nodes)
+	{
+		auto* Node = CastChecked<UEdGraphNode>(Object);
+		View->SetNodeSelection(Node, false);
+		Node->Modify();
+		Graph->RemoveNode(Node);
+	}
+}
+
+bool FQuestGraphEditing::CanPaste() const
+{
+	if (!CanEdit()) return false;
+	FString Text;
+	FPlatformApplicationMisc::ClipboardPaste(Text);
+	return FEdGraphUtilities::CanImportNodesFromText(View->GetCurrentGraph(), Text);
+}
+
+void FQuestGraphEditing::Paste()
+{
+	if (!CanPaste()) return;
+	UEdGraph* Graph = View->GetCurrentGraph();
+	const FScopedTransaction Transaction(FGenericCommands::Get().Paste->GetDescription());
+	Graph->Modify();
+	FString Text;
+	FPlatformApplicationMisc::ClipboardPaste(Text);
+	TSet<UEdGraphNode*> Pasted;
+	FEdGraphUtilities::ImportNodesFromText(Graph, Text, Pasted);
+	if (Pasted.IsEmpty()) return;
+	View->ClearSelectionSet();
+	FVector2f Center = FVector2f::ZeroVector;
+	for (const auto* Node : Pasted) Center += FVector2f(Node->NodePosX, Node->NodePosY);
+	const FVector2f Offset = View->GetPasteLocation2f() - Center / Pasted.Num();
+	for (auto* Node : Pasted)
+	{
+		Node->NodePosX = FMath::RoundToInt(Node->NodePosX + Offset.X);
+		Node->NodePosY = FMath::RoundToInt(Node->NodePosY + Offset.Y);
+		Node->SnapToGrid(SNodePanel::GetSnapGridSize());
+		Node->CreateNewGuid();
+		View->SetNodeSelection(Node, true);
+	}
+	Graph->NotifyGraphChanged();
+}
+
+void FQuestGraphEditing::Duplicate()
+{
+	if (!CanEdit() || !CanUseSelection(EOperation::Copy)) return;
+	CopyOrRemove(EOperation::Copy);
+	Paste();
+}
+
+bool FQuestGraphEditing::CanRename() const
+{
+	const auto& Selected = View->GetSelectedNodes();
+	const auto* Node = Selected.Num() == 1 ? Cast<UEdGraphNode>(*Selected.CreateConstIterator()) : nullptr;
+	return CanEdit() && Node && Node->GetCanRenameNode();
+}
+
+void FQuestGraphEditing::Rename()
+{
+	if (CanRename()) View->JumpToNode(CastChecked<UEdGraphNode>(*View->GetSelectedNodes().CreateConstIterator()), true);
+}
+
+void FQuestGraphEditing::CreateComment()
+{
+	UEdGraph* Graph = View->GetCurrentGraph();
+	if (CanEdit() && Graph)
+		if (const auto Action = Graph->GetSchema()->GetCreateCommentAction())
+			Action->PerformAction(Graph, nullptr, View->GetPasteLocation2f());
+}
+
+#undef LOCTEXT_NAMESPACE

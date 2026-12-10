@@ -108,12 +108,6 @@ public:
 		}
 	}
 
-	virtual void DrawPreviewConnector(const FGeometry& PinGeometry, const FVector2f& StartPoint, const FVector2f& EndPoint, UEdGraphPin* Pin) override
-	{
-		UQuestlineGraphSchema::SetActiveDragFromPin(Pin);
-		TBase::DrawPreviewConnector(PinGeometry, StartPoint, EndPoint, Pin);
-	}
-	
 	// The prereq-path test moved to UQuestlineGraphSchema::LeadsOnlyToPrereqInputs, because the reroute nodes need
 	// the same answer to color themselves and a second copy of it would drift from this one.
 

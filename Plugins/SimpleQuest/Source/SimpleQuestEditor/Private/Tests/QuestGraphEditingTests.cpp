@@ -1037,7 +1037,8 @@ namespace QuestGraphEditingTests
 	}
 
 	bool PlaysEntryRoute(FAutomationTestBase& Test, UQuestlineGraph& Graph, FGameplayTag Outcome, bool bFirstSource, bool bExpectTarget,
-		const FString& Placement = FString(), const TCHAR* OtherPlacement = nullptr)
+		const FString& Placement = FString(), const TCHAR* OtherPlacement = nullptr,
+		bool bExpectOrdinaryEntry = false, const TCHAR* TargetPath = TEXT("Receiver.Target"))
 	{
 		TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>(GEngine));
 		Instance->InitializeStandalone();
@@ -1059,23 +1060,28 @@ namespace QuestGraphEditingTests
 		auto* Objective = Active(bFirstSource ? TEXT("FirstSource.Work") : TEXT("SecondSource.Work"));
 		auto* Complete = Objective ? Objective->FindFunction(TEXT("CompleteObjectiveWithOutcome")) : nullptr;
 		const auto* Field = Complete ? FindFProperty<FStructProperty>(Complete, TEXT("OutcomeTag")) : nullptr;
-		if (!Test.TestTrue(TEXT("The selected source is active, and Target is waiting"), Field && !Active(TEXT("Receiver.Target"))))
+		if (!Test.TestTrue(TEXT("The selected source is active, and Target is waiting"), Field && !Active(TargetPath)))
 		{
 			return false;
 		}
 		FStructOnScope Parameters(Complete);
 		*Field->ContainerPtrToValuePtr<FGameplayTag>(Parameters.GetStructMemory()) = Outcome;
 		Objective->ProcessEvent(Complete, Parameters.GetStructMemory());
+		if (bExpectOrdinaryEntry)
+		{
+			Test.TestNotNull(TEXT("The ordinary Entered route starts independently of the named outcome"),
+				Active(TEXT("Receiver.Ordinary")));
+		}
 		if (OtherPlacement)
 		{
-			const FName Other(Graph.GetCompiledIdentityTag().ToString() + TEXT(".") + OtherPlacement + TEXT(".Receiver.Target"));
+			const FName Other(Graph.GetCompiledIdentityTag().ToString() + TEXT(".") + OtherPlacement + TEXT(".") + TargetPath);
 			const auto* State = Instance->GetSubsystem<UQuestStateSubsystem>();
 			const auto OtherTag = FGameplayTag::RequestGameplayTag(Other, false);
 			Test.TestTrue(TEXT("There is no entry for the other contextual target"),
 				OtherTag.IsValid() && State && !State->GetAllEntries().Contains(OtherTag));
 		}
 		return Test.TestEqual(bFirstSource ? TEXT("First source owns the wire when exposed") : TEXT("Second source never uses the first source's wire"),
-			Active(TEXT("Receiver.Target")) != nullptr, bExpectTarget);
+			Active(TargetPath) != nullptr, bExpectTarget);
 	}
 }
 
@@ -1088,7 +1094,7 @@ void FQuestEntryKeepsSourceWire::GetTests(TArray<FString>& Names, TArray<FString
 		TEXT("ApplyJsonFree"), TEXT("ApplyJsonWired"), TEXT("ApplyTsvFree"), TEXT("ApplyTsvWired"),
 		TEXT("ApplyJsonAmbiguousCreate"), TEXT("ApplyTsvAmbiguousCreate"),
 		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("LinkedPlacementsThroughForward"),
-		TEXT("DeactivatedOutput"), TEXT("ExternalSourceMoved") };
+		TEXT("DeactivatedOutput"), TEXT("DeactivatedLegacyJson"), TEXT("DeactivatedLegacyTsv"), TEXT("ExternalSourceMoved") };
 }
 
 bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
@@ -1102,7 +1108,8 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	const bool bAmbiguousCreate = Scenario.EndsWith(TEXT("AmbiguousCreate"));
 	const bool bEntered = Scenario == TEXT("EnteredRoundTrip");
 	const bool bThroughForward = Scenario == TEXT("LinkedPlacementsThroughForward");
-	const bool bDeactivated = Scenario == TEXT("DeactivatedOutput");
+	const bool bLegacyDeactivation = Scenario.StartsWith(TEXT("DeactivatedLegacy"));
+	const bool bDeactivated = Scenario == TEXT("DeactivatedOutput") || bLegacyDeactivation;
 	const FGameplayTag Solved = bEntered ? TAG_TestEntryOutcome.GetTag() : bDeactivated ? TAG_TestDeactivatedOutcome.GetTag()
 		: FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
 	auto* Root = Fixture.Graph->QuestlineEdGraph.Get();
@@ -1145,6 +1152,20 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	Target->ObjectiveClass = UCountingQuestObjective::StaticClass();
 	const auto Import = [&] { return ExecuteEntryMenu(*Entry, TEXT("ImportOutcomePins")); };
 	if (!TestTrue(TEXT("Import two sources with the same outcome"), First && Second && Entry && Import())) return false;
+
+	if (bEntered)
+	{
+		auto* Ordinary = AddNode<UQuestlineNode_Step>(*Inner);
+		Ordinary->NodeLabel = FText::FromString(TEXT("Ordinary"));
+		Ordinary->ObjectiveClass = UCountingQuestObjective::StaticClass();
+		auto** Entered = Entry->Pins.FindByPredicate([](const UEdGraphPin* Pin)
+		{
+			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestActivation")
+				&& Pin->PinName == TEXT("Entered");
+		});
+		if (!TestTrue(TEXT("Author a separate ordinary Entered route"),
+			Entered && Inner->GetSchema()->TryCreateConnection(*Entered, Ordinary->FindPinChecked(TEXT("Activate"))))) return false;
+	}
 
 	const bool bDetails = Scenario == TEXT("DetailsExposure");
 	if ((bDetails || bApply || bEntered || bDeactivated) && !TestTrue(TEXT("Hide the second signal before wiring the single visible pin"),
@@ -1247,6 +1268,23 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			FAssetRegistryModule::PackageDeleted(ReadPackage);
 			Reopened->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
 		};
+		if (bApply)
+		{
+			TArray<UQuestlineNode_Quest*> Quests;
+			Reopened->QuestlineEdGraph->GetNodesOfClass(Quests);
+			auto** ImportedReceiver = Quests.FindByPredicate([Receiver](const UQuestlineNode_Quest* Quest)
+			{
+				return Quest->QuestGuid == Receiver->QuestGuid;
+			});
+			auto* ImportedEntry = ImportedReceiver ? EntryOf((*ImportedReceiver)->GetInnerGraph()) : nullptr;
+			if (!TestTrue(TEXT("Run Import Outcome Pins after opening the saved graph"),
+				ImportedEntry && ExecuteEntryMenu(*ImportedEntry, TEXT("ImportOutcomePins")))) return false;
+			// The independent disk copy runs beside the original registered asset.
+			Reopened->SetQuestlineID(UniqueID + TEXT("_Readback"));
+			FQuestlineGraphCompiler Compiler;
+			if (!TestTrue(TEXT("The reopened graph still compiles after refreshing Entry pins"), Compiler.Compile(Reopened))) return false;
+		}
+
 		const bool bFirst = PlaysEntryRoute(*this, *Reopened, Solved, true, bFirstCanReachTarget);
 		const bool bSecond = PlaysEntryRoute(*this, *Reopened, Solved, false, false);
 		return bFirst && bSecond;
@@ -1273,6 +1311,7 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 		return SaveAndPlay(true) && bLeft && bRight;
 	}
 
+	UQuestlineNode_Step* ActivateOnDeactivation = nullptr;
 	if (bDeactivated)
 	{
 		auto* Property = FindFProperty<FBoolProperty>(UQuestlineNode_Entry::StaticClass(), TEXT("bShowDeactivationPins"));
@@ -1294,6 +1333,7 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestDeactivated");
 		});
 		auto* Start = AddNode<UQuestlineNode_Step>(*Inner);
+		ActivateOnDeactivation = Start;
 		auto* Stop = AddNode<UQuestlineNode_Step>(*Inner);
 		Start->NodeLabel = FText::FromString(TEXT("StartOnDeactivation"));
 		Stop->NodeLabel = FText::FromString(TEXT("StopOnDeactivation"));
@@ -1328,7 +1368,8 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			SetEntryExposure(*Entry, Second->QuestGuid, true))) return false;
 
 		auto& Module = ISimpleQuestEditorModule::Get();
-		const FString Format = Scenario.StartsWith(TEXT("ApplyTsv")) ? TEXT("TSV") : TEXT("JSON");
+		const FString Format = Scenario.StartsWith(TEXT("ApplyTsv")) || Scenario.EndsWith(TEXT("LegacyTsv"))
+			? TEXT("TSV") : TEXT("JSON");
 		TMap<FString, FString> Files;
 		TArray<FString> Warnings;
 		FString Error;
@@ -1363,8 +1404,39 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			return CheckWire(true);
 		}
 
+		if (bLegacyDeactivation)
+		{
+			int32 LegacyActivationCount = 0;
+			for (auto& [Name, Text] : Files)
+			{
+				// v0.9.2 only exported the output category, regardless of the destination input.
+				LegacyActivationCount += Text.ReplaceInline(TEXT("on-deactivated-activate(Deactivated)"), TEXT("deactivates(Deactivated)"));
+				Text.ReplaceInline(TEXT("on-deactivated-deactivate(Deactivated)"), TEXT("deactivates(Deactivated)"));
+			}
+			if (!TestEqual(TEXT("Reproduce the released export of an activation wire"), LegacyActivationCount, 1)) return false;
+			auto* ActivateInput = ActivateOnDeactivation->FindPinChecked(TEXT("Activate"), EGPD_Input);
+			if (!TestEqual(TEXT("One live deactivation output is connected to Activate"), ActivateInput->LinkedTo.Num(), 1)) return false;
+			const auto* OriginalOutput = ActivateInput->LinkedTo[0];
+			FQuestInPlacePlan Plan, Applied;
+			if (!TestTrue(TEXT("Read the legacy source data"),
+				Module.PlanInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, Plan, Error))) return false;
+			TestTrue(TEXT("Apply detects the ambiguous legacy destination before editing"), !Plan.Refusals.IsEmpty());
+			TestTrue(TEXT("Apply reports why the legacy wire cannot replace the live route"),
+				Module.ApplyInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, true, Plan, Applied, Error)
+				&& !Applied.Refusals.IsEmpty());
+			return TestTrue(TEXT("The old file leaves the live Activate wire in place"),
+				ActivateInput->LinkedTo.Num() == 1 && ActivateInput->LinkedTo[0] == OriginalOutput);
+		}
+
 		if (bEntered || bDeactivated)
 		{
+			if (bDeactivated)
+			{
+				FQuestInPlacePlan Unchanged;
+				TestTrue(TEXT("Both explicit destinations compare unchanged against the live graph"),
+					Module.PlanInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, Unchanged, Error)
+					&& Unchanged.Refusals.IsEmpty() && Unchanged.AddedEdges.IsEmpty() && Unchanged.RemovedEdges.IsEmpty());
+			}
 			Fixture.Graph->SetQuestlineID(UniqueID + TEXT("_Source"));
 			FString ImportedPath;
 			if (!TestTrue(TEXT("Import a separate new asset"), Module.ImportQuestline(Files, Format,
@@ -1410,8 +1482,8 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 				return true;
 			}
 
-			const bool bA = PlaysEntryRoute(*this, *Imported, Solved, true, true);
-			const bool bB = PlaysEntryRoute(*this, *Imported, Solved, false, false);
+			const bool bA = PlaysEntryRoute(*this, *Imported, Solved, true, true, FString(), nullptr, true);
+			const bool bB = PlaysEntryRoute(*this, *Imported, Solved, false, false, FString(), nullptr, true);
 			return bA && bB;
 		}
 
@@ -1525,6 +1597,83 @@ bool FQuestRefreshLinkedPins::RunTest(const FString& Parameters)
 	Graph->GetSchema()->ReconstructNode(*Linked);
 	Connected = Linked->FindPin(Outcome.GetTagName());
 	TestTrue(TEXT("A genuinely removed linked exit becomes stale"), Connected && Connected->bOrphanedPin);
+	return true;
+}
+
+// REQ-NARRATIVE-GRAPH-EDITING. Explicit external Entry signals use the parent asset's compiled context.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestExternalEntryPlacements, "SimpleQuest.GraphEditor.ExternalEntryPlacements",
+	QuestGraphEditingTests::Flags)
+bool FQuestExternalEntryPlacements::RunTest(const FString&)
+{
+	using namespace QuestGraphEditingTests;
+	FCompileFixture Parent(*NewPackageName()), Child(*NewPackageName());
+	Parent.Graph->SetQuestlineID(TEXT("Parent_") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	Child.Graph->SetQuestlineID(TEXT("Child_") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto* Root = Parent.Graph->QuestlineEdGraph.Get();
+	auto* Inner = Child.Graph->QuestlineEdGraph.Get();
+	auto FindEntry = [](UEdGraph& Canvas)
+	{
+		TArray<UQuestlineNode_Entry*> Entries;
+		Canvas.GetNodesOfClass(Entries);
+		return Entries.Num() == 1 ? Entries[0] : nullptr;
+	};
+	auto Wire = [](UEdGraphNode& From, FName Output, UEdGraphNode& To, FName Input = TEXT("Activate"))
+	{
+		return From.GetSchema()->TryCreateConnection(From.FindPinChecked(Output, EGPD_Output), To.FindPinChecked(Input, EGPD_Input));
+	};
+	auto AddSource = [&](const TCHAR* Label)
+	{
+		auto* Source = AddNode<UQuestlineNode_Quest>(*Root);
+		Source->NodeLabel = FText::FromString(Label);
+		auto* SourceCanvas = Source->GetInnerGraph();
+		auto* Work = AddNode<UQuestlineNode_Step>(*SourceCanvas);
+		Work->NodeLabel = FText::FromString(TEXT("Work"));
+		Work->ObjectiveClass = UCountingQuestObjective::StaticClass();
+		auto* Exit = AddNode<UQuestlineNode_Exit>(*SourceCanvas);
+		Exit->OutcomeTag = Solved;
+		Source->RebuildOutcomePinsFromInnerGraph();
+		return Wire(*FindEntry(*Root), TEXT("Entered"), *Source) && Wire(*FindEntry(*SourceCanvas), TEXT("Entered"), *Work)
+			&& Wire(*Work, TEXT("Any Outcome"), *Exit, TEXT("Outcome")) ? Source : nullptr;
+	};
+	auto* First = AddSource(TEXT("FirstSource"));
+	auto* Second = AddSource(TEXT("SecondSource"));
+	if (!TestTrue(TEXT("Independent external sources expose the same named outcome"), First && Second)) return false;
+	for (const TCHAR* Label : {TEXT("Left"), TEXT("Right")})
+	{
+		auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(*Root);
+		Placement->NodeLabel = FText::FromString(Label);
+		Placement->LinkedGraph = Child.Graph;
+		Placement->RebuildOutcomePinsFromLinkedGraph();
+		if (!TestTrue(TEXT("Both sources can enter either placement"),
+			Wire(*First, Solved.GetTagName(), *Placement) && Wire(*Second, Solved.GetTagName(), *Placement))) return false;
+	}
+
+	FAssetRegistryModule::AssetCreated(Parent.Graph);
+	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(Parent.Graph); };
+	auto* Entry = FindEntry(*Inner);
+	if (!TestTrue(TEXT("Import the actual external connections"), Entry && ExecuteEntryMenu(*Entry, TEXT("ImportOutcomePins"))))
+		return false;
+	const FSoftObjectPath ParentPath(Parent.Graph);
+	const auto* Signal = Entry->IncomingSignals.FindByPredicate([First, &ParentPath, Solved](const FIncomingSignalPinSpec& Candidate)
+	{
+		return Candidate.IsSource(ParentPath, First->QuestGuid, Solved);
+	});
+	if (!TestNotNull(TEXT("The imported signal belongs to the specified external asset and source"), Signal)) return false;
+	auto* Target = AddNode<UQuestlineNode_Step>(*Inner);
+	Target->NodeLabel = FText::FromString(TEXT("Target"));
+	Target->ObjectiveClass = UCountingQuestObjective::StaticClass();
+	auto* Outcome = Entry->FindActiveOutcomePin(*Signal);
+	if (!TestTrue(TEXT("Target listens only for the qualified signal"),
+		Outcome && Inner->GetSchema()->TryCreateConnection(Outcome, Target->FindPinChecked(TEXT("Activate"))))) return false;
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Compile the parent with both external Entry placements"), Compiler.Compile(Parent.Graph))) return false;
+	for (const TCHAR* TargetPath : {TEXT("Left.Target"), TEXT("Right.Target")})
+	{
+		PlaysEntryRoute(*this, *Parent.Graph, Solved, true, true, FString(), nullptr, false, TargetPath);
+		PlaysEntryRoute(*this, *Parent.Graph, Solved, false, false, FString(), nullptr, false, TargetPath);
+	}
 	return true;
 }
 

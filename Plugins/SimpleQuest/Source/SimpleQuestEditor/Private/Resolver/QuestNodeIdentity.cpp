@@ -234,6 +234,11 @@ FString QuestEdgeVerb(FName PinCategory, FName TargetCategory)
 	return Verb.IsEmpty() ? FString::Printf(TEXT("wire:%s"), *PinCategory.ToString()) : Verb;
 }
 
+static FString QuestEdgeType(const UEdGraphPin& Output, FName TargetCategory)
+{
+	return FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Output.PinType.PinCategory, TargetCategory), *Output.PinName.ToString());
+}
+
 void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraphTraversalPolicy& Policy, TArray<FQuestDataEdge>& OutEdges)
 {
 	if (!Node) return;
@@ -257,8 +262,7 @@ void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraph
 			{
 				continue;   // non-questline node downstream - shouldn't occur; skip defensively
 			}
-			const FString Type = FString::Printf(TEXT("%s(%s)"),
-				*QuestEdgeVerb(Pin->PinType.PinCategory, Terminal->PinType.PinCategory), *Pin->PinName.ToString());
+			const FString Type = QuestEdgeType(*Pin, Terminal->PinType.PinCategory);
 			FQuestDataEdge& Edge = OutEdges.Add_GetRef({ FromKey, Type, ToNode->QuestGuid.ToString(EGuidFormats::Digits) });
 			if (Entry && Entry->FindExposedSignal(*Pin)) Edge.EntrySignalGuid = Pin->PersistentGuid;
 		}
@@ -269,6 +273,13 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 					   const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FQuestDataEdge>& OutAdded, TArray<FQuestDataEdge>& OutRemoved,
 					   const TMap<FString, UQuestlineNodeBase*>* IncomingPinLayouts, TArray<FString>* OutRefusals)
 {
+	auto Id = [](const FQuestDataEdge& Edge)
+	{
+		const FString Source = Edge.EntrySignalGuid.IsValid() ? Edge.EntrySignalGuid.ToString(EGuidFormats::Digits) : Edge.Type;
+		return FString::Printf(TEXT("%s|%s|%s"), *Edge.From, *Source, *Edge.To);
+	};
+	TMap<FString, FQuestDataEdge> LiveById;
+
 	auto Canonical = [&](const FQuestDataEdge& Edge, bool bIncoming)
 	{
 		const FString* From = GuidByKey.Find(Edge.From);
@@ -285,8 +296,24 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
 		if (const auto* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), Edge.Type, &bAmbiguous))
 		{
-			Result.Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory,
-				QuestEdgeVerbs::ExplicitTargetCategory(Edge.Type)), *Pin->PinName.ToString());
+			FName TargetCategory = QuestEdgeVerbs::ExplicitTargetCategory(Edge.Type);
+			if (bIncoming && Pin->PinType.PinCategory == TEXT("QuestDeactivated") && TargetCategory.IsNone())
+			{
+				// Released exports omitted the destination. Keep the existing wire when the default would change its meaning.
+				Result.Type = QuestEdgeType(*Pin, TEXT("QuestActivation"));
+				if (LiveById.Contains(Id(Result)))
+				{
+					if (OutRefusals)
+					{
+						OutRefusals->Add(FString::Printf(TEXT("Legacy edge '%s' from '%s' to '%s' leaves the destination unspecified. "
+							"The existing wire uses Activate. Re-export the graph or specify the destination in Source Data."),
+							*Edge.Type, *Edge.From, *Edge.To));
+					}
+					return Result;
+				}
+				TargetCategory = TEXT("QuestDeactivate");
+			}
+			Result.Type = QuestEdgeType(*Pin, TargetCategory);
 			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
 		}
 		else if (bIncoming && OutRefusals && (bAmbiguous || Entry))
@@ -297,14 +324,8 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		return Result;
 	};
 
-	auto Id = [](const FQuestDataEdge& Edge)
-	{
-		const FString Source = Edge.EntrySignalGuid.IsValid() ? Edge.EntrySignalGuid.ToString(EGuidFormats::Digits) : Edge.Type;
-		return FString::Printf(TEXT("%s|%s|%s"), *Edge.From, *Source, *Edge.To);
-	};
 	auto IsWiring = [](const FQuestDataEdge& Edge) { return !Edge.Type.StartsWith(TEXT("contains(")); };
 
-	TMap<FString, FQuestDataEdge> LiveById;
 	for (const FQuestDataEdge& Edge : Live)
 	{
 		if (IsWiring(Edge)) { const FQuestDataEdge C = Canonical(Edge, false); LiveById.Add(Id(C), C); }

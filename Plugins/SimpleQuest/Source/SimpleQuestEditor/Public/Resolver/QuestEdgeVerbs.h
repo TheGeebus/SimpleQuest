@@ -33,6 +33,7 @@ namespace QuestEdgeVerbs
 			// an edge source, because sources are always output pins.
 			{ TEXT("deactivates"),  TEXT("QuestDeactivated")		},
 			{ TEXT("on-deactivated-activate"), TEXT("QuestDeactivated"), TEXT("QuestActivation") },
+			{ TEXT("on-deactivated-deactivate"), TEXT("QuestDeactivated"), TEXT("QuestDeactivate") },
 		};
 		return Entries;
 	}

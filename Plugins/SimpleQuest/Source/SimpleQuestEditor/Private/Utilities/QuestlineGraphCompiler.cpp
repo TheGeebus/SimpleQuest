@@ -1931,15 +1931,13 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 					continue;
 				}
 
-				const FName PinName = UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals);
-				UEdGraphPin* SpecPin = EntryNode->FindActiveOutcomePin(PinName);
+				UEdGraphPin* SpecPin = EntryNode->FindActiveOutcomePin(Spec);
 				if (!SpecPin)
 				{
-					AddWarning(FString::Printf(TEXT("[%s] Entry spec (outcome '%s', source '%s') has no corresponding pin '%s' - skipped."),
+					AddWarning(FString::Printf(TEXT("[%s] Entry spec (outcome '%s', source '%s') has no active pin - skipped."),
 						*TagPrefix,
 						Spec.Outcome.IsValid() ? *Spec.Outcome.ToString() : TEXT("any"),
-						*Spec.CachedSourceLabel,
-						*PinName.ToString()),
+						*Spec.CachedSourceLabel),
 						EntryNode);
 					continue;
 				}
@@ -2249,24 +2247,13 @@ void FQuestlineGraphCompiler::CollectTransitiveParentSources(UEdGraph* InGraph, 
 				continue;
 			}
 
-			// B2: Source-qualified spec pin. The spec's SourceNodeGuid already encodes the original content source (that's
-			// the whole point of specs), so no recursion needed - resolve the source tag directly and record. Match the pin
-			// to its spec by recomputing the disambiguated pin name.
-			if (Source.Pin->PinType.PinCategory == TEXT("QuestOutcome"))
+			// A qualified pin already identifies its original content source; no recursion is needed.
+			if (const FIncomingSignalPinSpec* Spec = EntryNode->FindExposedSignal(*Source.Pin))
 			{
-				for (const FIncomingSignalPinSpec& Spec : EntryNode->IncomingSignals)
-				{
-					if (!Spec.bExposed) continue;
-					if (UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals) != Source.Pin->PinName) continue;
-
-					const FName SourceTag = ResolveSourceFilterTag(Spec, Source.Asset);
-					if (SourceTag.IsNone()) continue;
-
-					OutKeys.Add(FSourcePathKey{ SourceTag, Spec.Outcome.GetTagName() });
-					break;
-				}
-				continue;
+				const FName SourceTag = ResolveSourceFilterTag(*Spec, Source.Asset);
+				if (!SourceTag.IsNone()) OutKeys.Add(FSourcePathKey{SourceTag, Spec->Outcome.GetTagName()});
 			}
+			continue;
 		}
 
 		// Utility/prereq/other nodes as Entry-reaching sources shouldn't occur; if they do, we ignore them.

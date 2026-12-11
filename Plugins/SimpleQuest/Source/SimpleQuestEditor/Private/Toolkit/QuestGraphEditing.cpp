@@ -185,20 +185,7 @@ void FQuestGraphEditing::Paste()
 	TMap<FGuid, FGuid> Identities;
 	TArray<UQuestlineNode_Entry*> Entries;
 	for (UEdGraphNode* Node : Pasted) CollectPastedIdentities(Node, Identities, Entries);
-	for (auto* Entry : Entries)
-	{
-		for (FIncomingSignalPinSpec& Signal : Entry->IncomingSignals)
-		{
-			if (Signal.ParentAsset.IsNull())
-			{
-				if (const FGuid* Replacement = Identities.Find(Signal.SourceNodeGuid))
-				{
-					Entry->Modify();
-					Signal.SourceNodeGuid = *Replacement;
-				}
-			}
-		}
-	}
+	for (auto* Entry : Entries) Entry->RemapLocalIncomingSources(Identities);
 	View->ClearSelectionSet();
 	FVector2f Center = FVector2f::ZeroVector;
 	for (const auto* Node : Pasted) Center += FVector2f(Node->NodePosX, Node->NodePosY);

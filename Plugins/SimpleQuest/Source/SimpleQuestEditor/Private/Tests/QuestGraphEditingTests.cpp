@@ -7,6 +7,7 @@
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
 #include "Framework/Commands/GenericCommands.h"
+#include "Framework/Commands/InputBindingManager.h"
 #include "GraphEditorActions.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "K2Node_IfThenElse.h"
@@ -20,6 +21,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
+#include "DetailLayoutBuilder.h"
 #include "EdGraphNode_Comment.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
@@ -33,12 +35,18 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "IDetailCustomization.h"
+#include "IDetailsView.h"
+#include "PropertyEditorModule.h"
+#include "PropertyHandle.h"
 #include "SGraphPanel.h"
 #include "SGraphNode.h"
 #include "SGraphPin.h"
 #include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ToolMenu.h"
+#include "ToolMenus.h"
+#include "Toolkit/QuestlineGraphEditor.h"
 #include "Widgets/SWindow.h"
 #include "UObject/Linker.h"
 #include "UObject/LinkerInstancingContext.h"
@@ -963,6 +971,244 @@ bool FQuestImportKeepsExistingOutcome::RunTest(const FString&)
 				&& Text.Contains(TEXT("Solved (Unknown)"));
 		}));
 	return true;
+}
+
+namespace QuestGraphEditingTests
+{
+	bool ExecuteEntryMenu(UQuestlineNode_Entry& Entry, FName Action)
+	{
+		auto* Menu = NewObject<UToolMenu>();
+		auto* Context = NewObject<UGraphNodeContextMenuContext>(Menu);
+		Context->Init(Entry.GetGraph(), &Entry, nullptr, false);
+		Entry.GetNodeContextMenuActions(Menu, Context);
+		const auto Widget = UToolMenus::Get()->GenerateWidget(Menu);
+		if (Widget->GetType() != TEXT("SMultiBoxWidget")) return false;
+		for (const auto& Block : StaticCastSharedRef<SMultiBoxWidget>(Widget)->GetMultiBox()->GetBlocks())
+		{
+			if (Block->GetExtensionHook() == Action) return Block->GetDirectActions().Execute();
+		}
+		return false;
+	}
+
+	// Drive the same nested property handle as the Entry Details panel, with its real transaction.
+	class FEntryExposureHandle final : public IDetailCustomization
+	{
+	public:
+		FEntryExposureHandle(int32 InIndex, TSharedPtr<IPropertyHandle>& InHandle) : Index(InIndex), Handle(InHandle) {}
+
+		virtual void CustomizeDetails(IDetailLayoutBuilder& Layout) override
+		{
+			const auto Array = Layout.GetProperty(GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, IncomingSignals))->AsArray();
+			if (Array) Handle = Array->GetElement(Index)->GetChildHandle(GET_MEMBER_NAME_CHECKED(FIncomingSignalPinSpec, bExposed));
+		}
+
+	private:
+		int32 Index;
+		TSharedPtr<IPropertyHandle>& Handle;
+	};
+
+	bool SetEntryExposure(UQuestlineNode_Entry& Entry, const FGuid& Source, bool bExposed)
+	{
+		const int32 Index = Entry.IncomingSignals.IndexOfByPredicate([&Source](const FIncomingSignalPinSpec& Spec)
+		{
+			return Spec.SourceNodeGuid == Source;
+		});
+		if (Index == INDEX_NONE) return false;
+		TSharedPtr<IPropertyHandle> Handle;
+		FDetailsViewArgs Args;
+		Args.bUpdatesFromSelection = false;
+		auto& Properties = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
+		const auto View = Properties.CreateDetailView(Args);
+		View->RegisterInstancedCustomPropertyLayout(Entry.GetClass(), FOnGetDetailCustomizationInstance::CreateLambda([Index, &Handle]
+		{
+			return MakeShared<FEntryExposureHandle>(Index, Handle);
+		}));
+		View->SetObject(&Entry);
+		return Handle && Handle->SetValue(bExposed) == FPropertyAccess::Success && Entry.IncomingSignals[Index].bExposed == bExposed;
+	}
+
+	bool PlaysEntryRoute(FAutomationTestBase& Test, UQuestlineGraph& Graph, FGameplayTag Outcome, bool bFirstSource, bool bExpectTarget)
+	{
+		TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>(GEngine));
+		Instance->InitializeStandalone();
+		UWorld* World = Instance->GetWorld();
+		if (!Test.TestNotNull(TEXT("A standalone game world is available"), World)) return false;
+		ON_SCOPE_EXIT
+		{
+			Instance->Shutdown();
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		};
+
+		auto Active = [&](const TCHAR* Leaf)
+		{
+			const FName Name(Graph.GetCompiledIdentityTag().ToString() + TEXT(".") + Leaf);
+			return USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(World, FGameplayTag::RequestGameplayTag(Name, false));
+		};
+		USimpleQuestBlueprintLibrary::StartQuestline(World, &Graph);
+		auto* Objective = Active(bFirstSource ? TEXT("FirstSource.Work") : TEXT("SecondSource.Work"));
+		auto* Complete = Objective ? Objective->FindFunction(TEXT("CompleteObjectiveWithOutcome")) : nullptr;
+		const auto* Field = Complete ? FindFProperty<FStructProperty>(Complete, TEXT("OutcomeTag")) : nullptr;
+		if (!Test.TestTrue(TEXT("The selected source is active, and Target is waiting"), Field && !Active(TEXT("Receiver.Target"))))
+		{
+			return false;
+		}
+		FStructOnScope Parameters(Complete);
+		*Field->ContainerPtrToValuePtr<FGameplayTag>(Parameters.GetStructMemory()) = Outcome;
+		Objective->ProcessEvent(Complete, Parameters.GetStructMemory());
+		return Test.TestEqual(bFirstSource ? TEXT("First source owns the wire when exposed") : TEXT("Second source never uses the first source's wire"),
+			Active(TEXT("Receiver.Target")) != nullptr, bExpectTarget);
+	}
+}
+
+// REQ-NARRATIVE-GRAPH-EDITING. Visibility changes must preserve ownership and gameplay routing of Entry wires.
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FQuestEntryKeepsSourceWire, "SimpleQuest.GraphEditor.EntryKeepsSourceWire",
+	QuestGraphEditingTests::Flags)
+void FQuestEntryKeepsSourceWire::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
+{
+	Names = Commands = { TEXT("ImportReturnedSources"), TEXT("ClearUnused"), TEXT("DetailsExposure") };
+}
+
+bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
+{
+	using namespace QuestGraphEditingTests;
+	const FString UniqueID = TEXT("EntryRouting_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString PackageName = TEXT("/Game/SimpleQuestAutomation/") + UniqueID + TEXT("/QL_EntryRouting");
+	FCompileFixture Fixture(*PackageName);
+	Fixture.Graph->SetQuestlineID(UniqueID);
+	const FGameplayTag Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto* Root = Fixture.Graph->QuestlineEdGraph.Get();
+	auto* Receiver = AddNode<UQuestlineNode_Quest>(*Root);
+	Receiver->NodeLabel = FText::FromString(TEXT("Receiver"));
+	auto EntryOf = [](UEdGraph* Graph)
+	{
+		TArray<UQuestlineNode_Entry*> Entries;
+		Graph->GetNodesOfClass(Entries);
+		return Entries.Num() == 1 ? Entries[0] : nullptr;
+	};
+	auto Wire = [](UEdGraphNode* From, FName Output, UEdGraphNode* To, FName Input = TEXT("Activate"))
+	{
+		return From && To && From->GetSchema()->TryCreateConnection(From->FindPin(Output, EGPD_Output), To->FindPin(Input, EGPD_Input));
+	};
+	auto AddSource = [&](const TCHAR* Label)
+	{
+		auto* Source = AddNode<UQuestlineNode_Quest>(*Root);
+		Source->NodeLabel = FText::FromString(Label);
+		auto* Inner = Source->GetInnerGraph();
+		auto* Work = AddNode<UQuestlineNode_Step>(*Inner);
+		Work->NodeLabel = FText::FromString(TEXT("Work"));
+		Work->ObjectiveClass = UCountingQuestObjective::StaticClass();
+		auto* Exit = AddNode<UQuestlineNode_Exit>(*Inner);
+		Exit->OutcomeTag = Solved;
+		Source->RebuildOutcomePinsFromInnerGraph();
+		return Wire(EntryOf(Root), TEXT("Entered"), Source) && Wire(EntryOf(Inner), TEXT("Entered"), Work)
+			&& Wire(Work, TEXT("Any Outcome"), Exit, TEXT("Outcome")) && Wire(Source, Solved.GetTagName(), Receiver)
+			? Source : nullptr;
+	};
+	auto* First = AddSource(TEXT("FirstSource"));
+	auto* Second = AddSource(TEXT("SecondSource"));
+	auto* Inner = Receiver->GetInnerGraph();
+	auto* Entry = EntryOf(Inner);
+	auto* Target = AddNode<UQuestlineNode_Step>(*Inner);
+	Target->NodeLabel = FText::FromString(TEXT("Target"));
+	Target->ObjectiveClass = UCountingQuestObjective::StaticClass();
+	const auto Import = [&] { return ExecuteEntryMenu(*Entry, TEXT("ImportOutcomePins")); };
+	if (!TestTrue(TEXT("Import two sources with the same outcome"), First && Second && Entry && Import())) return false;
+
+	const bool bDetails = Scenario == TEXT("DetailsExposure");
+	if (bDetails && !TestTrue(TEXT("Hide the second signal before wiring the single visible pin"),
+		SetEntryExposure(*Entry, Second->QuestGuid, false))) return false;
+	const FName InitialName = bDetails ? TEXT("Solved") : TEXT("Solved (FirstSource)");
+	if (!TestTrue(TEXT("Wire only the first source's outcome to Target"), Wire(Entry, InitialName, Target))) return false;
+	const FGuid Original = Entry->FindPinChecked(InitialName)->PinId;
+	const auto CheckWire = [&, this](bool bLive)
+	{
+		const auto* Input = Target->FindPinChecked(TEXT("Activate"));
+		const auto* Output = Input->LinkedTo.Num() == 1 ? Input->LinkedTo[0] : nullptr;
+		return TestTrue(TEXT("The same pin keeps both ends of the original wire and the expected active state"),
+			Output && Output->PinId == Original && Output->bOrphanedPin == !bLive && Output->LinkedTo.Contains(Input));
+	};
+
+	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+	FAssetRegistryModule::AssetCreated(Fixture.Graph);
+	ON_SCOPE_EXIT
+	{
+		Editors->CloseAllEditorsForAsset(Fixture.Graph);
+		ResetLoaders(Fixture.Package);
+		FAssetRegistryModule::PackageDeleted(Fixture.Package);
+		IFileManager::Get().Delete(*Filename);
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename));
+	};
+	auto SaveAndPlay = [&, this](bool bFirstCanReachTarget)
+	{
+		if (!Editors->OpenEditorForAsset(Fixture.Graph)) return false;
+		auto* Toolkit = Editors->FindEditorForAsset(Fixture.Graph, false);
+		const auto Save = FInputBindingManager::Get().FindCommandInContext(TEXT("AssetEditor"), TEXT("SaveAsset"));
+		const TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
+		if (!TestTrue(TEXT("Save from the quest editor"), Toolkit && Save
+			&& static_cast<FQuestlineGraphEditor*>(Toolkit)->GetToolkitCommands()->TryExecuteAction(Save.ToSharedRef()))) return false;
+		Editors->CloseAllEditorsForAsset(Fixture.Graph);
+
+		UPackage* ReadPackage = CreatePackage(*NewPackageName());
+		FLinkerInstancingContext Instancing;
+		Instancing.AddPackageMapping(Fixture.Package->GetFName(), ReadPackage->GetFName());
+		UPackage* Loaded = LoadPackage(ReadPackage, *PackageName, LOAD_None, nullptr, &Instancing);
+		auto* Reopened = Loaded ? FindObjectFast<UQuestlineGraph>(Loaded, Fixture.Graph->GetFName()) : nullptr;
+		if (!TestTrue(TEXT("Read an independent copy from disk"), Reopened && Reopened != Fixture.Graph)) return false;
+		ON_SCOPE_EXIT
+		{
+			ResetLoaders(ReadPackage);
+			FAssetRegistryModule::PackageDeleted(ReadPackage);
+			Reopened->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
+		};
+		const bool bFirst = PlaysEntryRoute(*this, *Reopened, Solved, true, bFirstCanReachTarget);
+		const bool bSecond = PlaysEntryRoute(*this, *Reopened, Solved, false, false);
+		return bFirst && bSecond;
+	};
+
+	if (bDetails)
+	{
+		if (!TestTrue(TEXT("Hide the first source, then expose the second in Details"),
+			SetEntryExposure(*Entry, First->QuestGuid, false) && SetEntryExposure(*Entry, Second->QuestGuid, true))) return false;
+		CheckWire(false);
+		TestTrue(TEXT("Undo both property edits"), GEditor->UndoTransaction() && GEditor->UndoTransaction());
+		CheckWire(true);
+		TestTrue(TEXT("Redo both property edits"), GEditor->RedoTransaction() && GEditor->RedoTransaction());
+		CheckWire(false);
+		SaveAndPlay(false);
+		if (!TestTrue(TEXT("Show the original source again"), SetEntryExposure(*Entry, First->QuestGuid, true))) return false;
+	}
+	else if (Scenario == TEXT("ClearUnused"))
+	{
+		if (!TestTrue(TEXT("Clear unused pins through the Entry menu"), ExecuteEntryMenu(*Entry, TEXT("ClearUnusedIncomingPins")))) return false;
+		CheckWire(true);
+		TestTrue(TEXT("Undo Clear Unused"), GEditor->UndoTransaction());
+		CheckWire(true);
+		TestTrue(TEXT("Redo Clear Unused"), GEditor->RedoTransaction());
+	}
+	else
+	{
+		for (auto* Source : { First, Second })
+		{
+			Root->GetSchema()->BreakSinglePinLink(Source->FindPinChecked(Solved.GetTagName()), Receiver->FindPinChecked(TEXT("Activate")));
+		}
+		if (!TestTrue(TEXT("Import after unplugging both sources"), Import())) return false;
+		CheckWire(false);
+		TestTrue(TEXT("Undo Import while the sources are disconnected"), GEditor->UndoTransaction());
+		CheckWire(true);
+		TestTrue(TEXT("Redo Import while the sources are disconnected"), GEditor->RedoTransaction());
+		CheckWire(false);
+		if (!TestTrue(TEXT("Restore both sources and import them"),
+			Wire(First, Solved.GetTagName(), Receiver) && Wire(Second, Solved.GetTagName(), Receiver) && Import())) return false;
+		CheckWire(true);
+		TestTrue(TEXT("Undo the second Import"), GEditor->UndoTransaction());
+		CheckWire(false);
+		TestTrue(TEXT("Redo the second Import"), GEditor->RedoTransaction());
+	}
+	CheckWire(true);
+	return SaveAndPlay(true);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestRefreshLinkedPins, "SimpleQuest.GraphEditor.RefreshLinkedOutcomes", QuestGraphEditingTests::Flags)

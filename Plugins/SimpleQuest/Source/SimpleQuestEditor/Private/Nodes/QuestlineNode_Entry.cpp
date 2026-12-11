@@ -86,22 +86,7 @@ FName UQuestlineNode_Entry::BuildDisambiguatedPinName(const FIncomingSignalPinSp
 
 void UQuestlineNode_Entry::AllocateDefaultPins()
 {
-	/**
-	 * One pin per exposed spec. Specific-outcome specs have valid Outcome; any-outcome-from-source specs have invalid Outcome
-	 * but valid SourceNodeGuid. Both valid states generate pins — only drop specs with invalid source identity.
-	 */
-	TArray<FName> OutcomeNames;
-	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
-	{
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		OutcomeNames.Add(BuildDisambiguatedPinName(Spec, IncomingSignals));
-	}
-	FSimpleQuestEditorUtilities::SortPinNamesAlphabetical(OutcomeNames);
-	for (const FName& Name : OutcomeNames)
-	{
-		CreatePin(EGPD_Output, TEXT("QuestOutcome"), Name);
-	}
+	RefreshOutcomePins();
 
 	// Per-graph unconditional entry pin. Distinct from content nodes' "Any Outcome" sentinel — this represents "the graph was
 	// entered," not "this node completed with any outcome." Name chosen to reflect graph-level semantics.
@@ -157,29 +142,127 @@ void UQuestlineNode_Entry::PostLoad()
 			RemovedCount, *GetName());
 	}
 
+	BindLegacyOutcomePins();
 	RefreshOutcomePins();
+}
+
+FGuid UQuestlineNode_Entry::GetSignalPinGuid(const FIncomingSignalPinSpec& Spec)
+{
+	const FString Key = FString::Printf(TEXT("%s|%s|%s"),
+		*Spec.ParentAsset.ToString().ToLower(), *Spec.SourceNodeGuid.ToString(EGuidFormats::Digits),
+		*Spec.Outcome.GetTagName().ToString().ToLower());
+	return FGuid::NewDeterministicGuid(Key);
 }
 
 void UQuestlineNode_Entry::RefreshOutcomePins()
 {
-	TArray<FName> DesiredNames;
+	TMap<FGuid, FName> Desired;
+	TSet<FName> ActiveNames;
 	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
 	{
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		DesiredNames.Add(BuildDisambiguatedPinName(Spec, IncomingSignals));
+		if (!Spec.bExposed || !Spec.SourceNodeGuid.IsValid()) continue;
+		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
+		Desired.Add(GetSignalPinGuid(Spec), Name);
+		ActiveNames.Add(Name);
 	}
-	FSimpleQuestEditorUtilities::SortPinNamesAlphabetical(DesiredNames);
-	SyncPinsByCategory(EGPD_Output, TEXT("QuestOutcome"), DesiredNames, {});
+
+	bool bChanged = false;
+	auto ModifyPins = [&]
+	{
+		if (!bChanged) Modify(false);
+		bChanged = true;
+	};
+	TArray<UEdGraphPin*> Active;
+	TArray<UEdGraphPin*> Orphans;
+	const auto PreviousPins = Pins;
+	for (UEdGraphPin* Pin : PreviousPins)
+	{
+		if (!IsIncomingSignalPin(Pin)) continue;
+
+		FName Name;
+		if (Pin->PersistentGuid.IsValid() && Desired.RemoveAndCopyValue(Pin->PersistentGuid, Name))
+		{
+			if (Pin->bOrphanedPin || Pin->PinName != Name || !Pin->PinFriendlyName.IsEmpty())
+			{
+				ModifyPins();
+				Pin->PinName = Name;
+				Pin->PinFriendlyName = FText();
+				Pin->bOrphanedPin = false;
+			}
+			Active.Add(Pin);
+		}
+		else if (Pin->LinkedTo.IsEmpty())
+		{
+			ModifyPins();
+			RemovePin(Pin);
+		}
+		else
+		{
+			// Retain an inactive wire for this signal. Isolate its name from current outputs and prevent
+			// an unresolved legacy pin from being claimed by name on the next load.
+			const bool bIsolate = !Pin->PersistentGuid.IsValid() || ActiveNames.Contains(Pin->PinName);
+			if (!Pin->bOrphanedPin || bIsolate)
+			{
+				const FName StaleName(TEXT("Stale Entry Output ") + Pin->PinId.ToString());
+				if (!Pin->bOrphanedPin || Pin->PinName != StaleName)
+				{
+					ModifyPins();
+					Pin->bOrphanedPin = true;
+					if (bIsolate)
+					{
+						Pin->PinFriendlyName = GetPinDisplayName(Pin);
+						Pin->PinName = StaleName;
+					}
+				}
+			}
+			Orphans.Add(Pin);
+		}
+	}
+	for (const auto& [Guid, Name] : Desired)
+	{
+		ModifyPins();
+		auto* Pin = CreatePin(EGPD_Output, TEXT("QuestOutcome"), Name);
+		Pin->PersistentGuid = Guid;
+		Active.Add(Pin);
+	}
+
+	Active.Sort([](const UEdGraphPin& A, const UEdGraphPin& B) { return A.PinName.LexicalLess(B.PinName); });
+	Active.Append(Orphans);
+	int32 Next = 0;
+	for (UEdGraphPin*& Pin : Pins)
+	{
+		if (!IsIncomingSignalPin(Pin)) continue;
+		UEdGraphPin* Ordered = Active[Next++];
+		if (Pin != Ordered)
+		{
+			ModifyPins();
+			Pin = Ordered;
+		}
+	}
+	if (bChanged)
+	{
+		if (UEdGraph* Graph = GetGraph()) Graph->NotifyGraphChanged();
+	}
 }
 
-UEdGraphPin* UQuestlineNode_Entry::FindActiveOutcomePin(FName Name) const
+UEdGraphPin* UQuestlineNode_Entry::FindActiveOutcomePin(const FIncomingSignalPinSpec& Spec) const
 {
-	const auto* Found = Pins.FindByPredicate([Name](const UEdGraphPin* Pin)
+	if (!Spec.bExposed || !Spec.SourceNodeGuid.IsValid()) return nullptr;
+	const FGuid Guid = GetSignalPinGuid(Spec);
+	const auto* Found = Pins.FindByPredicate([Guid](const UEdGraphPin* Pin)
 	{
-		return IsIncomingSignalPin(Pin) && !Pin->bOrphanedPin && Pin->PinName == Name;
+		return IsIncomingSignalPin(Pin) && !Pin->bOrphanedPin && Pin->PersistentGuid == Guid;
 	});
 	return Found ? *Found : nullptr;
+}
+
+const FIncomingSignalPinSpec* UQuestlineNode_Entry::FindExposedSignal(const UEdGraphPin& Pin) const
+{
+	if (!IsIncomingSignalPin(&Pin) || Pin.bOrphanedPin || !Pin.PersistentGuid.IsValid()) return nullptr;
+	return IncomingSignals.FindByPredicate([&Pin](const FIncomingSignalPinSpec& Spec)
+	{
+		return Spec.bExposed && Spec.SourceNodeGuid.IsValid() && GetSignalPinGuid(Spec) == Pin.PersistentGuid;
+	});
 }
 
 FText UQuestlineNode_Entry::GetPinDisplayName(const UEdGraphPin* Pin) const
@@ -191,75 +274,71 @@ FText UQuestlineNode_Entry::GetPinDisplayName(const UEdGraphPin* Pin) const
 	return Super::GetPinDisplayName(Pin);
 }
 
-void UQuestlineNode_Entry::PreserveOutcomePinsOnImport(const TArray<FName>& NewNames, const TSet<FName>& DesiredNames)
+void UQuestlineNode_Entry::BindLegacyOutcomePins()
 {
-	TMap<FName, TArray<UEdGraphPin*>> PinsByOldName;
-	for (UEdGraphPin* Pin : Pins)
+	if (!Pins.ContainsByPredicate([](const UEdGraphPin* Pin)
 	{
-		if (IsIncomingSignalPin(Pin)) PinsByOldName.FindOrAdd(Pin->PinName).Add(Pin);
-	}
+		return IsIncomingSignalPin(Pin) && !Pin->PersistentGuid.IsValid();
+	})) return;
 
-	TMap<FName, int32> OldNameCounts;
-	TMap<FName, int32> OldActiveNameCounts;
-	TArray<FName> OldNames;
-	OldNames.SetNum(IncomingSignals.Num());
+	// An active legacy pin belongs to the exposed spec that produced its name. An orphan has less
+	// evidence, so count both short and fully disambiguated names across all saved specs.
+	TMap<FName, TArray<FGuid>> ActiveByName;
+	TMap<FName, TArray<FGuid>> LegacyByName;
+	TArray<FIncomingSignalPinSpec> AllExposed = IncomingSignals;
+	for (FIncomingSignalPinSpec& Spec : AllExposed) Spec.bExposed = true;
 	for (int32 Index = 0; Index < IncomingSignals.Num(); ++Index)
 	{
 		const FIncomingSignalPinSpec& Spec = IncomingSignals[Index];
 		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
-		OldNames[Index] = Name;
-		++OldNameCounts.FindOrAdd(Name);
-		if (Spec.bExposed) ++OldActiveNameCounts.FindOrAdd(Name);
+
+		const FGuid Guid = GetSignalPinGuid(Spec);
+		const FName CurrentName = BuildDisambiguatedPinName(Spec, IncomingSignals);
+		if (Spec.bExposed) ActiveByName.FindOrAdd(CurrentName).AddUnique(Guid);
+		LegacyByName.FindOrAdd(BuildDisambiguatedPinName(AllExposed[Index], AllExposed)).AddUnique(Guid);
+		const TArray<FIncomingSignalPinSpec> Alone{Spec};
+		LegacyByName.FindOrAdd(BuildDisambiguatedPinName(Alone[0], Alone)).AddUnique(Guid);
 	}
 
-	TSet<UEdGraphPin*> Preserved;
-	for (int32 Index = 0; Index < IncomingSignals.Num(); ++Index)
+	for (const bool bOrphaned : {false, true})
 	{
-		const FName OldName = OldNames[Index];
-		const FName NewName = NewNames[Index];
-		const auto* Matching = PinsByOldName.Find(OldName);
-		if (!Matching || NewName.IsNone()) continue;
-
-		UEdGraphPin* Existing = nullptr;
-		if (IncomingSignals[Index].bExposed && OldActiveNameCounts.FindRef(OldName) == 1)
+		const auto& Candidates = bOrphaned ? LegacyByName : ActiveByName;
+		for (UEdGraphPin* Pin : Pins)
 		{
-			for (UEdGraphPin* Candidate : *Matching)
+			if (!IsIncomingSignalPin(Pin) || Pin->PersistentGuid.IsValid() || Pin->bOrphanedPin != bOrphaned) continue;
+			const auto* Matches = Candidates.Find(Pin->PinName);
+			if (!Matches || Matches->Num() != 1) continue;
+
+			const FGuid Owner = (*Matches)[0];
+			const bool bAlreadyClaimed = Pins.ContainsByPredicate([&](const UEdGraphPin* Other)
 			{
-				if (Candidate->bOrphanedPin) continue;
-				if (Existing) { Existing = nullptr; break; }
-				Existing = Candidate;
-			}
-		}
-		// An old orphan can be restored only if the old data still identifies it uniquely.
-		if (!Existing && Matching->Num() == 1 && (*Matching)[0]->bOrphanedPin && OldNameCounts.FindRef(OldName) == 1)
-		{
-			Existing = (*Matching)[0];
-		}
-		if (Existing)
-		{
-			Existing->PinName = NewName;
-			Existing->bOrphanedPin = false;
-			Preserved.Add(Existing);
+				return Other != Pin && IsIncomingSignalPin(Other) && (Other->PersistentGuid == Owner ||
+					(!Other->PersistentGuid.IsValid() && Other->bOrphanedPin == bOrphaned && Other->PinName == Pin->PinName));
+			});
+			if (!bAlreadyClaimed) Pin->PersistentGuid = Owner;
 		}
 	}
+}
 
-	// A different signal may now have a retired pin's label. Keep any old wires inspectable without letting
-	// name-based synchronization claim that pin for the new signal.
-	const auto OldPins = Pins;
-	for (UEdGraphPin* Pin : OldPins)
+void UQuestlineNode_Entry::RemapLocalIncomingSources(const TMap<FGuid, FGuid>& SourceRemap)
+{
+	Modify();
+	BindLegacyOutcomePins();
+	TMap<FGuid, FGuid> PinRemap;
+	for (FIncomingSignalPinSpec& Spec : IncomingSignals)
 	{
-		if (!IsIncomingSignalPin(Pin) || Preserved.Contains(Pin) || !DesiredNames.Contains(Pin->PinName)) continue;
-		if (Pin->LinkedTo.IsEmpty())
-		{
-			RemovePin(Pin);
-		}
-		else
-		{
-			Pin->PinFriendlyName = GetPinDisplayName(Pin);
-			Pin->PinName = FName(*(TEXT("Stale Entry Output ") + Pin->PinId.ToString()));
-			Pin->bOrphanedPin = true;
-		}
+		if (!Spec.ParentAsset.IsNull()) continue;
+		const FGuid* Replacement = SourceRemap.Find(Spec.SourceNodeGuid);
+		if (!Replacement) continue;
+
+		const FGuid PreviousPin = GetSignalPinGuid(Spec);
+		Spec.SourceNodeGuid = *Replacement;
+		PinRemap.Add(PreviousPin, GetSignalPinGuid(Spec));
+	}
+	for (UEdGraphPin* Pin : Pins)
+	{
+		if (!IsIncomingSignalPin(Pin)) continue;
+		if (const FGuid* Replacement = PinRemap.Find(Pin->PersistentGuid)) Pin->PersistentGuid = *Replacement;
 	}
 }
 
@@ -334,13 +413,14 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 				"Unexpose this incoming signal pin. The underlying spec is kept so re-running Import can re-expose it. Disabled when the pin is wired."),
 			FSlateIcon(),
 			FUIAction(
-				FExecuteAction::CreateLambda([NodePtr = const_cast<UQuestlineNode_Entry*>(this), PinName = Pin->PinName]()
+				FExecuteAction::CreateLambda([NodePtr = const_cast<UQuestlineNode_Entry*>(this), PinRef = FEdGraphPinReference(Pin)]()
 				{
-					NodePtr->RemoveIncomingPinByName(PinName);
+					NodePtr->RemoveIncomingPin(PinRef.Get());
 				}),
-				FCanExecuteAction::CreateLambda([Pin]()
+				FCanExecuteAction::CreateLambda([PinRef = FEdGraphPinReference(Pin)]()
 				{
-					return Pin && Pin->LinkedTo.Num() == 0;
+					const auto* Current = PinRef.Get();
+					return Current && Current->LinkedTo.IsEmpty();
 				}))
 		);
 		return;
@@ -484,8 +564,6 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 		return;
 	}
 
-	// Existing slots retain their source identity (asset, node GUID, outcome). Build the whole proposed name set
-	// before mutating any live pin: a changed sibling can affect the label of an otherwise unchanged spec.
 	TArray<FIncomingSignalPinSpec> UpdatedSignals = IncomingSignals;
 	for (int32 Index : StaleIndices) UpdatedSignals[Index].bExposed = false;
 	for (int32 Index : IndicesToReEnable) UpdatedSignals[Index].bExposed = true;
@@ -508,12 +586,9 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 		UpdatedSignals.Add(Spec);
 	}
 
-	TArray<FName> NewNames;
-	NewNames.SetNum(UpdatedSignals.Num());
 	TSet<FName> DesiredNames;
-	for (int32 Index = 0; Index < UpdatedSignals.Num(); ++Index)
+	for (const FIncomingSignalPinSpec& Spec : UpdatedSignals)
 	{
-		const FIncomingSignalPinSpec& Spec = UpdatedSignals[Index];
 		if (!Spec.bExposed || !Spec.SourceNodeGuid.IsValid()) continue;
 		const FName Name = BuildDisambiguatedPinName(Spec, UpdatedSignals);
 		if (DesiredNames.Contains(Name))
@@ -524,16 +599,13 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 			FSlateNotificationManager::Get().AddNotification(Info);
 			return;
 		}
-		NewNames[Index] = Name;
 		DesiredNames.Add(Name);
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ImportOutcomePins_Undo", "Import Outcome Pins"));
 	Modify();
-	PreserveOutcomePinsOnImport(NewNames, DesiredNames);
 	IncomingSignals = MoveTemp(UpdatedSignals);
 	RefreshOutcomePins();
-	GetGraph()->NotifyGraphChanged();
 
 	const int32 ImportedCount = SpecsToAdd.Num() + IndicesToReEnable.Num();
 	// Four-way toast matrix. Label-refresh alone falls through to a dedicated message.
@@ -578,45 +650,23 @@ bool UQuestlineNode_Entry::IsIncomingSignalPin(const UEdGraphPin* Pin)
 		&& Pin->PinType.PinCategory == TEXT("QuestOutcome");
 }
 
-void UQuestlineNode_Entry::RemoveIncomingPinByName(FName PinName)
+void UQuestlineNode_Entry::RemoveIncomingPin(UEdGraphPin* Pin)
 {
-	if (!CanEditInGraph(this)) return;
-	UEdGraphPin* Pin = FindPin(PinName, EGPD_Output);
-	if (!Pin) return;
+	if (!CanEditInGraph(this) || !IsIncomingSignalPin(Pin) || !Pin->LinkedTo.IsEmpty()) return;
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "RemoveIncomingPin_Undo", "Remove Incoming Pin"));
 	Modify();
-
-	/**
-	 * Two-path resolution: if the pin corresponds to an exposed spec (by recomputed disambiguated name), flip bExposed and let
-	 * RefreshOutcomePins remove the pin cleanly. If no spec matches, this is an orphan pin left from a prior data-shape change —
-	 * remove it directly so the designer can recover a tidy node.
-	 */
-	int32 MatchIndex = INDEX_NONE;
-	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
+	if (const auto* Spec = FindExposedSignal(*Pin))
 	{
-		const FIncomingSignalPinSpec& Spec = IncomingSignals[i];
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		if (BuildDisambiguatedPinName(Spec, IncomingSignals) == PinName)
-		{
-			MatchIndex = i;
-			break;
-		}
-	}
-
-	if (MatchIndex != INDEX_NONE)
-	{
-		IncomingSignals[MatchIndex].bExposed = false;
+		const int32 Index = static_cast<int32>(Spec - IncomingSignals.GetData());
+		IncomingSignals[Index].bExposed = false;
 		RefreshOutcomePins();
 	}
-	else
+	else if (Pin->bOrphanedPin)
 	{
-		Pin->BreakAllPinLinks();
 		RemovePin(Pin);
+		if (UEdGraph* Graph = GetGraph()) Graph->NotifyGraphChanged();
 	}
-
-	if (UEdGraph* Graph = GetGraph()) Graph->NotifyGraphChanged();
 }
 
 void UQuestlineNode_Entry::ClearUnusedIncomingPins()
@@ -626,15 +676,8 @@ void UQuestlineNode_Entry::ClearUnusedIncomingPins()
 	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
 	{
 		const FIncomingSignalPinSpec& Spec = IncomingSignals[i];
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-
-		const FName PinName = BuildDisambiguatedPinName(Spec, IncomingSignals);
-		const UEdGraphPin* Pin = FindPin(PinName, EGPD_Output);
-		if (!Pin) continue;
-		if (Pin->LinkedTo.Num() > 0) continue;
-
-		UnusedIndices.Add(i);
+		const UEdGraphPin* Pin = FindActiveOutcomePin(Spec);
+		if (Pin && Pin->LinkedTo.IsEmpty()) UnusedIndices.Add(i);
 	}
 
 	if (UnusedIndices.Num() == 0)
@@ -650,8 +693,6 @@ void UQuestlineNode_Entry::ClearUnusedIncomingPins()
 	Modify();
 	for (int32 Index : UnusedIndices) IncomingSignals[Index].bExposed = false;
 	RefreshOutcomePins();
-
-	if (UEdGraph* Graph = GetGraph()) Graph->NotifyGraphChanged();
 
 	FNotificationInfo Info(FText::Format(
 		NSLOCTEXT("SimpleQuestEditor", "ClearedUnusedIncomingPins", "Cleared {0} unused incoming pin(s)"),

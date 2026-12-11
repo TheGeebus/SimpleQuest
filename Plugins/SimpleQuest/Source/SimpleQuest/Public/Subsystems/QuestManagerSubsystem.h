@@ -507,6 +507,9 @@ private:
 	{
 		FGameplayTag Identity;
 		TArray<FName> NodeKeys;
+		TArray<FName> EntryTags;
+		TArray<FName> EntryDeactivatedActivateTags;
+		TArray<FName> EntryDeactivatedDeactivateTags;
 		bool bReplay = false;
 	};
 

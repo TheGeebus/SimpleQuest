@@ -218,7 +218,7 @@ void FQuestlineGraphCompiler::WarnOnDeprecatedRewards(const TArray<TObjectPtr<UQ
  */
 void FQuestlineGraphCompiler::HarvestQuestlineRewards(const UQuestlineGraph* SourceGraph, UQuestlineGraph* OwnerGraph, FName IdentityName)
 {
-	if (!SourceGraph || !OwnerGraph || IdentityName.IsNone()) return;
+	if (!SourceGraph || !OwnerGraph || IdentityName.IsNone() || OwnerGraph->CompiledQuestlineRewards.Contains(IdentityName)) return;
 
 	const TMap<FGameplayTag, FQuestRewardSet>& Authored = SourceGraph->GetQuestlineRewards();
 	if (Authored.IsEmpty()) return;
@@ -544,13 +544,17 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 	}
 
 	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+	if (Registry.IsLoadingAssets())
+	{
+		AddError(TEXT("Wait for the Asset Registry to finish scanning before compiling questlines."), Placement);
+		return false;
+	}
 	FARFilter Filter;
 	Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
 	Filter.bRecursiveClasses = true;
 	TArray<FAssetData> Assets;
 	Registry.GetAssets(Filter, Assets);
 
-	const FSoftObjectPath RootPath(RootGraph);
 	const bool bOwnPublishedID = Source.GetCompiledIdentityTag() == Identity ||
 		Registry.GetAssetByObjectPath(SourcePath, true).GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) == Identity;
 
@@ -570,9 +574,9 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 			const FSoftObjectPath OwnerPath(Value);
 			return OwnerPath != SourcePath && OwnerPath.ResolveObject() != &Source;
 		}
-		// Older assets record the identity without its source. Keep that reservation until the parent
-		// is saved again. Its own recompile and a provable standalone owner can still use the old ID.
-		if (bOwnPublishedID || (Placement && Asset.GetSoftObjectPath() == RootPath)) return false;
+		// Older assets lack the source path. A known publisher can retain the identity; the
+		// parent alone cannot prove that a replacement source owns its saved placement.
+		if (bOwnPublishedID) return false;
 		Asset.GetTagValueRef<FString>(TEXT("CompiledPlacementIdentities")).ParseIntoArray(Placements, TEXT("|"));
 		return Placements.ContainsByPredicate([&](const FString& Pair)
 		{
@@ -599,6 +603,40 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 			}
 		}
 		if (ReservesPlacement(Asset) || ReservesPlacement(OnDisk)) return Reject(Path);
+	}
+
+	// ── Validate questline-level rewards against the graph's top-level Exit outcomes ──
+	// QuestlineRewards is keyed by outcome tag; each key MUST correspond to a top-level Exit's OutcomeTag on this graph.
+	// A stale key (its Exit was retyped/removed) would silently grant nothing at runtime - refuse it at compile so the
+	// designer fixes the key (re-picking preserves the reward values). Gather this graph's root-scope Exit outcomes once,
+	// then check every authored key against them.
+	if (Source.QuestlineRewards.Num() > 0)
+	{
+		TSet<FGameplayTag> TopLevelExitOutcomes;
+		for (UEdGraphNode* Node : Source.QuestlineEdGraph->Nodes)
+		{
+			if (const UQuestlineNode_Exit* ExitNode = Cast<UQuestlineNode_Exit>(Node))
+			{
+				if (ExitNode->OutcomeTag.IsValid()) TopLevelExitOutcomes.Add(ExitNode->OutcomeTag);
+			}
+		}
+		// Any-Outcome is a valid key that is NEVER an Exit outcome (it means "on every completion, regardless of
+		// outcome"). Treat it as always-current so it isn't flagged as drift. Matches the details panel's picker + stale check.
+		TopLevelExitOutcomes.Add(TAG_Outcome_AnyOutcome.GetTag());
+
+		for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : Source.QuestlineRewards)
+		{
+			if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
+			if (!TopLevelExitOutcomes.Contains(Pair.Key))
+			{
+				AddError(FString::Printf(
+					TEXT("[%s] Questline-level rewards are keyed on outcome '%s', but no top-level Exit node on this questline "
+						 "resolves with that outcome. Re-key the reward entry to a current Exit outcome (its rewards carry over), "
+						 "or remove it."),
+					*Prefix, *Pair.Key.ToString()), Placement);
+				return false;
+			}
+		}
 	}
 
 	CompileIdentityOwners.Add(Identity, SourcePath);
@@ -669,40 +707,6 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	CompileIdentityOwners.Reset();
 	if (!ValidateIdentityOwner(*InGraph, TagPrefix)) return false;
 
-	// ── Validate questline-level rewards against the graph's top-level Exit outcomes ──
-	// QuestlineRewards is keyed by outcome tag; each key MUST correspond to a top-level Exit's OutcomeTag on this graph.
-	// A stale key (its Exit was retyped/removed) would silently grant nothing at runtime - refuse it at compile so the
-	// designer fixes the key (re-picking preserves the reward values). Gather this graph's root-scope Exit outcomes once,
-	// then check every authored key against them.
-	if (InGraph->QuestlineRewards.Num() > 0)
-	{
-		TSet<FGameplayTag> TopLevelExitOutcomes;
-		for (UEdGraphNode* Node : InGraph->QuestlineEdGraph->Nodes)
-		{
-			if (const UQuestlineNode_Exit* ExitNode = Cast<UQuestlineNode_Exit>(Node))
-			{
-				if (ExitNode->OutcomeTag.IsValid()) TopLevelExitOutcomes.Add(ExitNode->OutcomeTag);
-			}
-		}
-		// Any-Outcome is a valid key that is NEVER an Exit outcome (it means "on every completion, regardless of
-		// outcome"). Treat it as always-current so it isn't flagged as drift. Matches the details panel's picker + stale check.
-		TopLevelExitOutcomes.Add(TAG_Outcome_AnyOutcome.GetTag());
-
-		for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : InGraph->QuestlineRewards)
-		{
-			if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
-			if (!TopLevelExitOutcomes.Contains(Pair.Key))
-			{
-				AddError(FString::Printf(
-					TEXT("[%s] Questline-level rewards are keyed on outcome '%s', but no top-level Exit node on this questline "
-						 "resolves with that outcome. Re-key the reward entry to a current Exit outcome (its rewards carry over), "
-						 "or remove it."),
-					*TagPrefix, *Pair.Key.ToString()));
-				return false;
-			}
-		}
-	}
-    
     UE_LOG(LogSimpleQuestCompiler, Log, TEXT("Compile: starting '%s' (prefix='%s')"),
         *InGraph->GetName(),
         *TagPrefix);
@@ -3761,39 +3765,69 @@ void FQuestlineGraphCompiler::RefuseOverlappingExitAttribution(UQuestlineGraph* 
 {
 	for (const auto& [NodeTag, Node] : InGraph->CompiledNodes)
 	{
-		if (!Node || Node->NextNodesByPath.IsEmpty()) continue;
+		if (!Node) continue;
 		const FGraphExitRoutes* Routes = GraphExitRoutes.Find(NodeTag);
-		if ((!Routes || Routes->AnyOutcome.IsEmpty()) && Node->NextNodesOnAnyOutcome.IsEmpty()) continue;
 
-		for (const auto& [Path, PathNodes] : Node->NextNodesByPath)
+		TSet<FName> Paths{ NAME_None };
+		for (const auto& [Path, Destinations] : Node->NextNodesByPath) Paths.Add(Path);
+		if (Routes)
 		{
-			TArray<FNamedGraphResolution> Resolutions;
-			TSet<FName> Activated;
-			TFunction<void(FName)> FollowForward = [&](FName Tag)
+			for (const auto& [Path, Resolutions] : Routes->ByPath) Paths.Add(Path);
+		}
+
+		for (FName Path : Paths)
+		{
+			TArray<FNamedGraphResolution> Seen;
+			TArray<FNamedGraphResolution> Duplicates;
+			auto CollectResolutions = [&](const TArray<FNamedGraphResolution>& Resolutions)
 			{
-				const UQuestNodeBase* Next = InGraph->CompiledNodes.FindRef(Tag);
-				if (!Next || Activated.Contains(Tag) || Next->IsA<UPrereqGateNode>() || Next->IsA<UActivationGroupListenerNode>()) return;
-				Activated.Add(Tag);
-				if (const auto* Forward = GraphExitRoutes.Find(Tag)) Resolutions.Append(Forward->Forward);
-				for (const FName Destination : Next->NextNodesOnForward) FollowForward(Destination);
+				for (const auto& Resolution : Resolutions)
+				{
+					if (Seen.Contains(Resolution)) Duplicates.AddUnique(Resolution);
+					else Seen.Add(Resolution);
+				}
 			};
 
-			if (const auto* Direct = Routes ? Routes->ByPath.Find(Path) : nullptr) Resolutions = *Direct;
-			for (const FName Destination : PathNodes.NodeTags) FollowForward(Destination);
-			const TArray<FNamedGraphResolution> FromPath = MoveTemp(Resolutions);
-			Resolutions.Reset();
-			if (Routes) Resolutions = Routes->AnyOutcome;
-			for (const FName Destination : Node->NextNodesOnAnyOutcome) FollowForward(Destination);
-			for (const FNamedGraphResolution& Resolution : FromPath)
+			// The manager deduplicates immediate destinations within a completion. Each subsequent Forward is
+			// a separate delivery, so re-visiting a utility through another route can resolve the same quest twice.
+			TSet<FName> DirectDestinations;
+			TMap<FName, int32> ForwardVisits;
+			TFunction<void(FName)> FollowForward = [&](FName Destination)
 			{
-				if (!Resolutions.Contains(Resolution)) continue;
+				const UQuestNodeBase* Next = InGraph->CompiledNodes.FindRef(Destination);
+				if (!Next || Next->IsA<UPrereqGateNode>() || Next->IsA<UActivationGroupListenerNode>()) return;
+
+				int32& Visits = ForwardVisits.FindOrAdd(Destination);
+				if (Visits >= 2) return; // Two deliveries suffice to prove a duplicate and bound cyclic traversal.
+				++Visits;
+				if (const auto* Forward = GraphExitRoutes.Find(Destination)) CollectResolutions(Forward->Forward);
+				for (FName NextDestination : Next->NextNodesOnForward) FollowForward(NextDestination);
+			};
+			auto FollowDirect = [&](const TArray<FName>& Destinations)
+			{
+				for (FName Destination : Destinations)
+				{
+					bool bAlreadyActivated = false;
+					DirectDestinations.Add(Destination, &bAlreadyActivated);
+					if (!bAlreadyActivated) FollowForward(Destination);
+				}
+			};
+
+			if (!Path.IsNone())
+			{
+				if (const auto* Named = Routes ? Routes->ByPath.Find(Path) : nullptr) CollectResolutions(*Named);
+				if (const auto* Destinations = Node->NextNodesByPath.Find(Path)) FollowDirect(Destinations->NodeTags);
+			}
+			if (Routes) CollectResolutions(Routes->AnyOutcome);
+			FollowDirect(Node->NextNodesOnAnyOutcome);
+
+			for (const FNamedGraphResolution& Resolution : Duplicates)
+			{
 				const UEdGraphNode* DiagnosticNode = InGraph->CompiledEditorNodes.FindRef(NodeTag);
-				AddError(FString::Printf(
-					TEXT("[%s] reaches a questline end node resolving with '%s' through BOTH '%s' and Any Outcome. ")
-					TEXT("The routes (including immediate Forward connections) resolve the questline twice for one completion. Remove one of the routes."),
-					*NodeTag.ToString(), *Resolution.Outcome.ToString(), *Path.ToString()), DiagnosticNode);
+				AddError(FString::Printf(TEXT("[%s] reaches a questline end node resolving with '%s' more than once for one completion (%s). "
+					"Remove the duplicate route, including any immediate Forward connections."),
+					*NodeTag.ToString(), *Resolution.Outcome.ToString(), Path.IsNone() ? TEXT("Any Outcome") : *Path.ToString()), DiagnosticNode);
 			}
 		}
 	}
 }
-

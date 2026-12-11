@@ -26,6 +26,7 @@
 #include "Quests/QuestNodeBase.h"
 #include "Quests/Types/QuestResolutionRecord.h"
 #include "Rewards/XPReward.h"
+#include "Rewards/RewardSetDataAsset.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
@@ -556,6 +557,11 @@ bool FQuestLinkedIdentityOwnership::RunTest(const FString&)
 	if (!TestTrue(TEXT("Independent reward routes"), Build(*Owner.Graph) && Build(*Child.Graph))) return false;
 	const FGuid OwnerReward = AddXP(*Owner.Graph, Solved, 10);
 	const FGuid ChildReward = AddXP(*Child.Graph, Solved, 50);
+	auto* Set = NewObject<URewardSetDataAsset>(Child.Package, TEXT("SharedReward"));
+	FQuestRewardSet& ChildRewards = Child.Graph->QuestlineRewards.FindChecked(Solved);
+	Set->Rewards.Add(ChildRewards.Rewards[0]);
+	ChildRewards.Rewards.Reset();
+	ChildRewards.RewardSets.Add(Set);
 	auto* ParentRoot = Parent.Graph->QuestlineEdGraph.Get();
 	for (const TCHAR* Label : {TEXT("FirstPlacement"), TEXT("SecondPlacement")})
 	{
@@ -563,8 +569,7 @@ bool FQuestLinkedIdentityOwnership::RunTest(const FString&)
 		Placement->NodeLabel = FText::FromString(Label);
 		Placement->LinkedGraph = Child.Graph;
 		Placement->RebuildOutcomePinsFromLinkedGraph();
-		if (FCString::Strcmp(Label, TEXT("FirstPlacement")) == 0
-			&& !TestTrue(TEXT("Enter the linked quest"), Wire(EntryOf(*ParentRoot), TEXT("Entered"), Placement, TEXT("Activate")))) return false;
+		if (!TestTrue(TEXT("Enter each linked placement"), Wire(EntryOf(*ParentRoot), TEXT("Entered"), Placement, TEXT("Activate")))) return false;
 	}
 	FAssetRegistryModule::AssetCreated(Owner.Graph);
 	FAssetRegistryModule::AssetCreated(Child.Graph);
@@ -600,9 +605,39 @@ bool FQuestLinkedIdentityOwnership::RunTest(const FString&)
 		TestEqual(TEXT("Only the owner's reward is granted for its completion"), OwnerXP->Grants, 1);
 		TestEqual(TEXT("No reward from the linked graph yet"), ChildXP->Grants, 0);
 		TestTrue(TEXT("The last working linked route completes"), Complete(Game, *Parent.Graph, TEXT("FirstPlacement.First"), Solved));
-		TestEqual(TEXT("The linked graph still grants its own reward"), ChildXP->Grants, 1);
+		TestEqual(TEXT("The first placement grants its own reward once"), ChildXP->Grants, 1);
+		TestTrue(TEXT("The second placement completes independently"), Complete(Game, *Parent.Graph, TEXT("SecondPlacement.First"), Solved));
+		TestEqual(TEXT("The second placement grants the shared set once for itself"), ChildXP->Grants, 2);
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestDuplicatePublishedIdentity, "SimpleQuest.Compile.DuplicatePublishedIdentity",
+	QuestCompilePublicationTests::Flags)
+bool FQuestDuplicatePublishedIdentity::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	const FString Dir = TEXT("/Game/SimpleQuestAutomation/") + UniqueName() + TEXT("/");
+	QuestTestFixtures::FCompileFixture Original(*(Dir + TEXT("Original")));
+	FAssetRegistryModule::AssetCreated(Original.Graph);
+	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(Original.Graph); };
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Publish the original"), StartFirst(*Original.Graph) && Compiler.Compile(Original.Graph))) return false;
+
+	UPackage* Package = CreatePackage(*(Dir + TEXT("Copy")));
+	auto* Copy = DuplicateObject<UQuestlineGraph>(Original.Graph, Package, TEXT("Copy"));
+	Copy->SetQuestlineID(UniqueName());
+	FAssetRegistryModule::AssetCreated(Copy);
+	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(Copy); };
+
+	TestTrue(TEXT("An uncompiled copy has no published identity"), Copy->GetCompiledIdentityTag().IsNone());
+	TestTrue(TEXT("The copy does not claim the original's identity"), Compiler.Compile(Original.Graph));
+
+	const FQuestWorld Game;
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Copy);
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Original.Graph);
+	return TestTrue(TEXT("Starting the unpublished copy does not block the original"), Game.IsActive(*Original.Graph, TEXT("First")));
 }
 
 // REQ-NARRATIVE-AUTHORING. The saved parent keeps its embedded identity until republished.
@@ -690,7 +725,12 @@ bool FQuestCompileOverlappingForwardExit::RunTest(const FString&)
 	}
 
 	auto* Any = Step->FindPinChecked(TEXT("Any Outcome"));
+	Specific->BreakAllPinLinks();
+	if (!TestTrue(TEXT("Add the second completion route to the same output"),
+		Wire(Step, TEXT("Any Outcome"), AddFact, TEXT("Enter")))) return false;
+	TestFalse(TEXT("One output still cannot resolve the questline twice"), Compiler.Compile(Fixture.Graph));
 	Any->BreakAllPinLinks();
+	if (!Wire(Step, Solved.GetTagName(), AddFact, TEXT("Enter"))) return false;
 	for (bool bThroughForward : {true, false})
 	{
 		if (!bThroughForward)
@@ -729,12 +769,21 @@ bool FQuestEndAfterRecompile::RunTest(const FString&)
 	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, A.Graph);
 	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, B.Graph);
 	if (!TestTrue(TEXT("Both objectives are active"), Game.IsActive(*A.Graph, TEXT("First")) && Game.IsActive(*B.Graph, TEXT("First")))) return false;
-	if (!TestTrue(TEXT("The same asset can be compiled again"), Compiler.Compile(A.Graph))) return false;
+	const FSimpleQuestSaveSnapshot Snapshot = USimpleQuestBlueprintLibrary::CaptureQuestState(Game.World);
+	TArray<UQuestlineNode_Step*> Steps;
+	A.Graph->QuestlineEdGraph->GetNodesOfClass(Steps);
+	EntryOf(*A.Graph->QuestlineEdGraph)->FindPinChecked(TEXT("Entered"))->BreakAllPinLinks();
+	if (!TestTrue(TEXT("Recompile the asset with a different entry"),
+		Steps.Num() == 2 && Wire(EntryOf(*A.Graph->QuestlineEdGraph), TEXT("Entered"), Steps[1], TEXT("Activate"))
+		&& Compiler.Compile(A.Graph))) return false;
 	USimpleQuestBlueprintLibrary::EndQuestlineRun(Game.World, A.Graph);
 	TestFalse(TEXT("End releases the objective held by the current game instance"), Game.IsActive(*A.Graph, TEXT("First")));
 	TestTrue(TEXT("The other quest is still playing"), Game.IsActive(*B.Graph, TEXT("First")));
 	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, A.Graph);
-	return TestTrue(TEXT("The replayable quest can start again"), Game.IsActive(*A.Graph, TEXT("First")));
+	TestTrue(TEXT("Replay in the same game instance uses its published entry"), Game.IsActive(*A.Graph, TEXT("First")));
+	TestFalse(TEXT("Replay does not start the entry of the recompiled asset"), Game.IsActive(*A.Graph, TEXT("Second")));
+	USimpleQuestBlueprintLibrary::RestoreQuestState(Game.World, Snapshot);
+	return TestTrue(TEXT("Restore uses the registered instance after recompile"), Game.IsActive(*A.Graph, TEXT("First")));
 }
 
 namespace QuestCompilePublicationTests

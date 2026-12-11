@@ -873,6 +873,13 @@ void FSimpleQuestEditor::EndCompileBatch()
 void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 {
     IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+    if (AR.IsLoadingAssets())
+    {
+        FMessageLog Log("QuestCompiler");
+        Log.Error(NSLOCTEXT("SimpleQuestEditor", "CompileAll_Scanning", "Wait for the Asset Registry to finish scanning before compiling questlines."));
+        Log.Notify();
+        return;
+    }
 
     FARFilter Filter;
     Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
@@ -899,6 +906,10 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 
 	int32 TotalRenamedActors = 0;
 	TMap<FName, FName> AllRenames;
+	for (auto It = UnsavedBatchRedirects.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid()) It.RemoveCurrent();
+	}
 
 	// Single batch covers all per-graph compiles + the one coalesced WriteGameplayTagRedirects call. Native-tag registrations
 	// queued by RegisterCompiledTags during each Compile() flush in EndCompileBatch's RebuildNativeTags - fired AFTER the
@@ -915,8 +926,18 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 			SlowTask.EnterProgressFrame(1.f, FText::Format(NSLOCTEXT("SimpleQuestEditor", "CompileAll_Item", "Compiling {0}..."), FText::FromName(AssetData.AssetName)));
 
 			UQuestlineGraph* Graph = Cast<UQuestlineGraph>(AssetData.GetAsset());
-			if (!Graph) { ++FailCount; continue; }
+			if (!Graph)
+			{
+				++FailCount;
+				++TotalErrors;
+				CompilerLog.Error(FText::Format(NSLOCTEXT("SimpleQuestEditor", "CompileAll_LoadFailed", "Could not load '{0}'."),
+					FText::FromName(AssetData.AssetName)));
+				continue;
+			}
 
+			UPackage* Package = Graph->GetOutermost();
+			const FString PackageName = Package->GetName();
+			const TArray<FName> PreviousTags = CompiledTagRegistry.FindRef(PackageName);
 			TUniquePtr<FQuestlineGraphCompiler> Compiler = CreateCompiler();
 			const bool bSuccess = Compiler->Compile(Graph);
 
@@ -924,7 +945,19 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 			{
 				++SuccessCount;
 
-				UPackage* Package = Graph->GetOutermost();
+				const auto& Renames = Compiler->GetDetectedRenames();
+				if (!Renames.IsEmpty())
+				{
+					auto& Pending = UnsavedBatchRedirects.FindOrAdd(Graph);
+					for (auto& [Original, Latest] : Pending)
+					{
+						if (const FName* Next = Renames.Find(Latest)) Latest = *Next;
+					}
+					for (const auto& [Old, New] : Renames)
+					{
+						if (!Pending.Contains(Old)) Pending.Add(Old, New);
+					}
+				}
 				Package->MarkPackageDirty();
 
 				// SAVE_NoError is load-bearing, not defensive dressing. Without it SavePackage calls appError on any
@@ -939,7 +972,14 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 				if (bSaved)
 				{
 					FAssetRegistryModule::AssetsSaved({FAssetData(Graph)});
-					AllRenames.Append(Compiler->GetDetectedRenames());
+					TMap<FName, FName> SavedRenames;
+					if (UnsavedBatchRedirects.RemoveAndCopyValue(Graph, SavedRenames))
+					{
+						for (const auto& [Old, New] : SavedRenames)
+						{
+							if (Old != New) AllRenames.Add(Old, New);
+						}
+					}
 					AccumulateCompiledDisplay(Graph);
 					QuestlineCompiledDelegate.Broadcast(Package->GetName(), true);
 				}
@@ -949,6 +989,8 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 					// disk no longer matches the graph, which is the thing the caller needs to know.
 					--SuccessCount;
 					++FailCount;
+					++TotalErrors;
+					RegisterCompiledTags(PackageName, PreviousTags);
 					CompilerLog.Error(FText::Format(
 						NSLOCTEXT("SimpleQuestEditor", "CompileAll_SaveFailed",
 							"'{0}' compiled but could not be saved. It may be read-only, checked in to source control, or open in another program."),

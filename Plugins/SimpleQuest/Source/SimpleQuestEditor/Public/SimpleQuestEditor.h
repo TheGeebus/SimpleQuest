@@ -88,6 +88,9 @@ public:
 private:
 	TSharedPtr<FQuestlineGraphAssetTypeActions> QuestlineGraphAssetTypeActions;
 
+	/** Renames from an in-memory compile whose package has yet to save successfully. */
+	TMap<TWeakObjectPtr<UQuestlineGraph>, TMap<FName, FName>> UnsavedBatchRedirects;
+
 	/**
 	 * Every other SimpleQuest asset's browser identity, registered together and unregistered together so the two
 	 * lists cannot fall out of step.

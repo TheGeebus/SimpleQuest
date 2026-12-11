@@ -229,6 +229,11 @@ void UQuestlineGraph::PostDuplicate(bool bDuplicateForPIE)
 	EntryNodeTags.Reset();
 	CompiledNodes.Reset();
 	CompiledQuestlineRewards.Reset();
+	CompiledIdentityTag = NAME_None;
+	bCompiledResettableReplay = false;
+	CompiledSourceHash = 0;
+	EntryDeactivatedActivateTags.Reset();
+	EntryDeactivatedDeactivateTags.Reset();
 	ListenerGroupTags.Reset();
 	OutwardSetterGroupTags.Reset();
 #if WITH_EDITORONLY_DATA

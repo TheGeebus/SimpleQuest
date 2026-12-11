@@ -920,18 +920,9 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 			TUniquePtr<FQuestlineGraphCompiler> Compiler = CreateCompiler();
 			const bool bSuccess = Compiler->Compile(Graph);
 
-			// Capture rename intent regardless of compile success. Renames are detected via the GUID bridge - a
-			// structural property of the graph that's valid whether or not unrelated nodes failed validation in
-			// the same compile. Gating behind success silently drops the rename when ANY error fires elsewhere
-			// in the graph: RegisterCompiledTags still registers the new tag (so the picker updates), but the
-			// OldName → NewName redirect never lands, and loaded actor instances keep their stale tags with
-			// nothing in the redirect map to heal them. Different graphs producing the same (OldName → NewName)
-			// pair (shared LinkedQuestline targets) merge cleanly; TMap::Append's second-wins behavior is a
-			// no-op for identical values.
-			AllRenames.Append(Compiler->GetDetectedRenames());
-
 			if (bSuccess)
 			{
+				AllRenames.Append(Compiler->GetDetectedRenames());
 				++SuccessCount;
 				AccumulateCompiledDisplay(Graph);   // in-memory; coalesced to one ini write in EndCompileBatch
 
@@ -1158,13 +1149,12 @@ bool FSimpleQuestEditor::CompileQuestlineAndNeighborhood(UQuestlineGraph* Primar
 			TUniquePtr<FQuestlineGraphCompiler> Compiler = CreateCompiler();
 			const bool bSuccess = Compiler->Compile(Graph);
 
-			// Rename intent is captured regardless of success: renames come from the GUID bridge, a structural property
-			// that holds whether or not unrelated nodes failed validation in the same compile. Gating on success would
-			// register the new tag but never write the redirect, stranding loaded actors on stale tags.
-			AllRenames.Append(Compiler->GetDetectedRenames());
-
-			if (bSuccess) { AccumulateCompiledDisplay(Graph); }
-			else          { bAllSucceeded = false; }
+			if (bSuccess)
+			{
+				AllRenames.Append(Compiler->GetDetectedRenames());
+				AccumulateCompiledDisplay(Graph);
+			}
+			else { bAllSucceeded = false; }
 			++OutCompiledCount;
 		};
 

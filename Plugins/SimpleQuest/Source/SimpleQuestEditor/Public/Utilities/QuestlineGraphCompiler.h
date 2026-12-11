@@ -74,7 +74,7 @@ public:
 
     /**
      * Entry point. Validates the asset, then kicks off recursive graph compilation. Collects and registers all nested and
-     * linked quest Gameplay Tags. Returns true if there were no errors.
+     * linked quest Gameplay Tags. Replaces the asset's compiled model only on success.
      */
 	virtual bool Compile(UQuestlineGraph* InGraph);
 
@@ -452,7 +452,11 @@ private:
 		TArray<FString>& VisitedAssetPaths,
 		TMap<FName, TArray<FQuestBoundaryCompletion>>& OutBoundaryCompletionsByPath);
 	
+	/** Authoring root, used for asset identity and diagnostics while building into PendingGraph. */
 	UQuestlineGraph* RootGraph = nullptr;
+	UQuestlineGraph* PendingGraph = nullptr;
+
+	bool PublishCompiledGraph(UQuestlineGraph& Asset, UQuestlineGraph& Pending);
 
 	/**
 	 * Accumulates linked-placement GUIDs as compilation recurses through LinkedQuestline nodes. Combined with each content

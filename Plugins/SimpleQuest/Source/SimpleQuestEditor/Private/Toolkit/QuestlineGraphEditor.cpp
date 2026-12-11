@@ -277,8 +277,15 @@ void FQuestlineGraphEditor::InitQuestlineGraphEditor(const EToolkitMode::Type Mo
         UE_LOG(LogSimpleQuestCompiler, Verbose, TEXT("SourceHash OPEN '%s': stored 0x%08X, live 0x%08X — %s"),
             *QuestlineGraph->GetName(), Stored, Live, (Stored == Live) ? TEXT("MATCH") : TEXT("MISMATCH"));
 
-        CompileStatus = (Stored != 0 && Stored == Live) ? EQuestlineCompileStatus::UpToDate
-                                                        : EQuestlineCompileStatus::Unknown;
+        if (!QuestlineGraph->LastCompileErrors.IsEmpty())
+        {
+            CompileStatus = EQuestlineCompileStatus::Error;
+        }
+        else
+        {
+            CompileStatus = (Stored != 0 && Stored == Live) ? EQuestlineCompileStatus::UpToDate
+                                                            : EQuestlineCompileStatus::Unknown;
+        }
     }
 }
 
@@ -777,16 +784,9 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
         TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
         const bool bSuccess = Compiler->Compile(Graph);
 
-        // Capture rename intent regardless of compile success. Renames are detected via the GUID bridge — a
-        // structural property of the graph that's valid whether or not unrelated nodes failed validation in
-        // the same compile. Gating behind bSuccess silently drops the rename when ANY error fires elsewhere
-        // in the graph: RegisterCompiledTags still registers the new tag (so the picker updates), but the
-        // OldName → NewName redirect never lands, and loaded actor instances keep their stale tags with
-        // nothing in the redirect map to heal them.
-        AllRenames.Append(Compiler->GetDetectedRenames());
-
         if (bSuccess)
         {
+            AllRenames.Append(Compiler->GetDetectedRenames());
             ISimpleQuestEditorModule::Get().AccumulateCompiledDisplay(Graph);
             if (!bIsPrimary) ++NeighborSuccessCount;
         }
@@ -944,7 +944,15 @@ void FQuestlineGraphEditor::FillToolbar(FToolBarBuilder& ToolbarBuilder)
         FQuestlineGraphEditorCommands::Get().CompileQuestlineGraph,
         NAME_None,
         TAttribute<FText>(),
-        TAttribute<FText>(),
+        TAttribute<FText>::CreateLambda([this]()
+        {
+            if (CompileStatus == EQuestlineCompileStatus::Error && QuestlineGraph && !QuestlineGraph->LastCompileErrors.IsEmpty())
+            {
+                return FText::Format(NSLOCTEXT("SimpleQuestEditor", "LastCompileErrors", "Last compile failed\n{0}"),
+                    FText::FromString(FString::Join(QuestlineGraph->LastCompileErrors, TEXT("\n"))));
+            }
+            return FQuestlineGraphEditorCommands::Get().CompileQuestlineGraph->GetDescription();
+        }),
         TAttribute<FSlateIcon>::CreateLambda([this]() -> FSlateIcon
         {
             return GetCompileStatusIcon();

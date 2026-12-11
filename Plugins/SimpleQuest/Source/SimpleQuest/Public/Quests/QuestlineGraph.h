@@ -355,6 +355,10 @@ public:
     UPROPERTY()
     TObjectPtr<UEdGraph> QuestlineEdGraph;
 
+    /** Errors from the last failed compile. The saved runtime model and source hash belong to the last successful compile. */
+    UPROPERTY(DuplicateTransient)
+    TArray<FString> LastCompileErrors;
+
     /**
      * Compiled editor nodes, keyed by tag - mirrors CompiledNodes but holds the UEdGraphNode* for navigation.
      * Populated by the compiler alongside CompiledNodes. Serialized so navigation works without recompiling after reload.

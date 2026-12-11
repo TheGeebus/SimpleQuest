@@ -104,6 +104,8 @@ If you forget the flag, I'll say so rather than bounce the PR.
 
 Some parts of the runtime aren't unit-testable yet - anything needing a live subsystem collection is currently verified in PIE, and building a proper runtime harness is on the list. If your change lands there, describe your manual verification steps instead. That's an honest answer, not a shortfall.
 
+**Register test tags inside the test.** If a test needs Gameplay Tags of its own, register them for the length of the test with `FScopedFixtureGameplayTags` (`Plugins/SimpleCore/Source/SimpleCore/Public/Utilities/ScopedFixtureGameplayTags.h`); the tests under `Plugins/SimpleQuest/Source/SimpleQuest/Private/Tests/` that use it show the pattern. Don't declare them with `UE_DEFINE_GAMEPLAY_TAG_STATIC`. Every editor build compiles the tests in, adopters' editors included, so a static test tag sits in the tag pickers of every project that installs the plugin, whether or not a test ever runs. The helper's header covers the details, including which module names to pass.
+
 **Keep it to one thing.** A focused PR gets reviewed. A PR that fixes a bug, renames three things, and reformats a file gets deferred, because the interesting change is buried.
 
 **Note breaking changes.** If a public surface moves, say so in the PR description with the before and after. It needs a CHANGELOG entry, and I'd rather write it from your description than reverse-engineer it from the diff.

@@ -756,12 +756,13 @@ void SGraphNode_QuestlineStep::OnObjectiveClassChanged(const UClass* NewClass)
 
 	FQuestNodeSlateHelpers::CommitNodeEditDeferred(StepNode,
 		LOCTEXT("ChangeObjective", "Change Objective Class"),
-		[WeakStep, WeakClass]()
+		[WeakStep, WeakClass, bClear = NewClass == nullptr]()
 		{
 			UQuestlineNode_Step* Step = WeakStep.Get();
-			if (!Step) return;
+			const UClass* Class = WeakClass.Get();
+			if (!Step || (!bClear && !IsSelectableObjectiveClass(Class))) return;
 
-			Step->ObjectiveClass = const_cast<UClass*>(WeakClass.Get());
+			Step->ObjectiveClass = const_cast<UClass*>(Class);
 			Step->RefreshOutcomePins();
 
 			// Structural, same as LinkedQuestline: outcome pins may have changed, and the node's visual state

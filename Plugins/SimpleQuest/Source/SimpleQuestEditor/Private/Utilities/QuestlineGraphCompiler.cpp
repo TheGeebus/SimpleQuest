@@ -1084,6 +1084,13 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
                 AddError(FString::Printf(TEXT("[%s] Step node '%s' has no Objective Class assigned."), *TagPrefix, *Label), ContentNode);
                 continue;
             }
+            const UClass* Objective = StepNode->ObjectiveClass.LoadSynchronous();
+            if (!Objective || !Objective->IsChildOf(UQuestObjective::StaticClass()) || Objective->HasAnyClassFlags(CLASS_Abstract))
+            {
+                AddError(FString::Printf(TEXT("[%s] Step node '%s' cannot use Objective Class '%s'. Assign a concrete Objective class."),
+                    *TagPrefix, *Label, *StepNode->ObjectiveClass.ToString()), ContentNode);
+                continue;
+            }
             UQuestStep* StepInstance = NewObject<UQuestStep>(RootGraph);
             StepInstance->QuestObjective = StepNode->ObjectiveClass;
             StepInstance->TargetClasses = StepNode->TargetClasses;

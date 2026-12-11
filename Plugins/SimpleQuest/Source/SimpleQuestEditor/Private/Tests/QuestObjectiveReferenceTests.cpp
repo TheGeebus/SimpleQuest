@@ -13,6 +13,7 @@
 #include "HAL/PlatformTime.h"
 #include "IContentBrowserSingleton.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Logging/TokenizedMessage.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -22,6 +23,9 @@
 #include "Objectives/CountingQuestObjective.h"
 #include "Quests/QuestlineGraph.h"
 #include "SourceCodeNavigation.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "Tests/QuestGraphFixture.h"
+#include "Utilities/QuestlineGraphCompiler.h"
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/Input/SHyperlink.h"
@@ -53,7 +57,7 @@ namespace QuestObjectiveReferenceTests
 			UEdGraph* EdGraph = NewObject<UEdGraph>(Graph.Get());
 			Graph->QuestlineEdGraph = EdGraph;
 			EdGraph->Schema = UQuestlineGraphSchema::StaticClass();
-			Step = NewObject<UQuestlineNode_Step>(EdGraph);
+			Step = NewObject<UQuestlineNode_Step>(EdGraph, NAME_None, RF_Transactional);
 			Step->CreateNewGuid();
 			Step->ObjectiveClass = UCountingQuestObjective::StaticClass();
 			Step->AllocateDefaultPins();
@@ -228,6 +232,63 @@ bool FQuestObjectiveUseSelection::RunTest(const FString&)
 				static_cast<UClass*>(UCountingQuestObjective::StaticClass()));
 		}, 0.25f));
 	});
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObjectiveAssignAndOpen, "SimpleQuest.GraphEditor.ObjectiveReference.AssignAndOpen", QuestObjectiveReferenceTests::Flags)
+bool FQuestObjectiveAssignAndOpen::RunTest(const FString&)
+{
+	using namespace QuestObjectiveReferenceTests;
+	const auto Fixture = MakeShared<FFixture>();
+	if (!TestTrue(TEXT("Create a concrete Blueprint and open browser"), Fixture->CreateBlueprint(false) && Fixture->OpenBrowser())) return false;
+	GEditor->SyncBrowserToObject(Fixture->Blueprint.Get());
+	WithSelection(*this, Fixture->Blueprint.Get(), [this, Fixture]()
+	{
+		if (!TestTrue(TEXT("Use Selected for a concrete Blueprint"),
+			ClickPropertyButton(Fixture->Step, TEXT("UseSelectedObjective")))) return;
+		ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, Fixture]()
+		{
+			const auto* Native = UCountingQuestObjective::StaticClass();
+			TestEqual(TEXT("Use Selected changes the live node to the selected Blueprint"),
+				Fixture->Step->ObjectiveClass.Get(), Fixture->Blueprint->GeneratedClass.Get());
+			const auto Widget = SNew(SGraphNode_QuestlineStep, Fixture->Step);
+			const auto Link = FindVisibleWidget(Widget, [](SWidget& Widget)
+			{
+				return Widget.GetType() == TEXT("SHyperlink");
+			});
+			if (TestTrue(TEXT("Blueprint definition link exists"), Link.IsValid()))
+			{
+				StaticCastSharedPtr<SHyperlink>(Link)->SimulateClick();
+				auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				TestNotNull(TEXT("Editor opens the assigned Blueprint"), Editors->FindEditorForAsset(Fixture->Blueprint.Get(), false));
+				Editors->CloseAllEditorsForAsset(Fixture->Blueprint.Get());
+			}
+			TestTrue(TEXT("Undo Objective change"), GEditor->UndoTransaction());
+			TestTrue(TEXT("Undo restores native Objective"), Fixture->Step->ObjectiveClass.Get() == Native);
+		}, 0.25f));
+	});
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestMissingObjective, "SimpleQuest.GraphEditor.ObjectiveReference.MissingClassFailsCompile", QuestObjectiveReferenceTests::Flags)
+bool FQuestMissingObjective::RunTest(const FString&)
+{
+	QuestTestFixtures::FCompileFixture Fixture(TEXT("/Temp/Automation/SimpleQuest/QL_MissingObjective"));
+	if (!TestTrue(TEXT("Compile fixture exists"), Fixture.IsValid())) return false;
+	TArray<UQuestlineNode_Step*> Steps;
+	Fixture.Graph->QuestlineEdGraph->GetNodesOfClass(Steps);
+	if (!TestEqual(TEXT("Fixture has two steps"), Steps.Num(), 2)) return false;
+	const TCHAR* Missing = TEXT("/Game/SimpleQuestAutomation/MissingObjective.MissingObjective_C");
+	Steps[0]->ObjectiveClass = TSoftClassPtr<UQuestObjective>(FSoftObjectPath(Missing));
+	AddExpectedError(TEXT("cannot use Objective Class"), EAutomationExpectedErrorFlags::Contains, 1);
+	FQuestlineGraphCompiler Compiler;
+	TestFalse(TEXT("A missing class fails compilation"), Compiler.Compile(Fixture.Graph));
+	TestTrue(TEXT("Diagnostic names the affected step and missing class"), Compiler.GetMessages().ContainsByPredicate(
+		[Missing](const TSharedRef<FTokenizedMessage>& Message)
+		{
+			const FString Text = Message->ToText().ToString();
+			return Message->GetSeverity() == EMessageSeverity::Error && Text.Contains(TEXT("First")) && Text.Contains(Missing);
+		}));
 	return true;
 }
 

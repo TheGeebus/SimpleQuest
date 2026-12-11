@@ -55,4 +55,8 @@ struct SIMPLEQUESTEDITOR_API FIncomingSignalPinSpec
 	 */
 	UPROPERTY(EditAnywhere, Category = "Incoming Signal")
 	bool bExposed = false;
+
+	/** Stable editor pin identity for an external source. UE may rewrite ParentAsset when that asset moves. */
+	UPROPERTY()
+	FGuid PersistentPinGuid;
 };

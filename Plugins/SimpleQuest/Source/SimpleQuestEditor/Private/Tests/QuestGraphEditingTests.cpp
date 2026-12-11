@@ -22,6 +22,8 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetToolsModule.h"
+#include "IAssetTools.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "DetailLayoutBuilder.h"
 #include "EdGraphNode_Comment.h"
@@ -1083,7 +1085,7 @@ void FQuestEntryKeepsSourceWire::GetTests(TArray<FString>& Names, TArray<FString
 {
 	Names = Commands = { TEXT("ImportReturnedSources"), TEXT("ClearUnused"), TEXT("DetailsExposure"),
 		TEXT("ApplyJsonFree"), TEXT("ApplyJsonWired"), TEXT("ApplyTsvFree"), TEXT("ApplyTsvWired"),
-		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("DeactivatedOutput") };
+		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("DeactivatedOutput"), TEXT("ExternalSourceMoved") };
 }
 
 bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
@@ -1139,6 +1141,20 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	const bool bDetails = Scenario == TEXT("DetailsExposure");
 	if ((bDetails || bApply || bEntered || bDeactivated) && !TestTrue(TEXT("Hide the second signal before wiring the single visible pin"),
 		SetEntryExposure(*Entry, Second->QuestGuid, false))) return false;
+	const bool bMove = Scenario == TEXT("ExternalSourceMoved");
+	const FString ExternalFolder = FPackageName::GetLongPackagePath(PackageName);
+	const FSoftObjectPath OriginalSource(ExternalFolder + TEXT("/External.External"));
+	const FSoftObjectPath MovedSource(ExternalFolder + TEXT("/Moved.Moved"));
+	if (bMove)
+	{
+		auto* Signal = Entry->IncomingSignals.FindByPredicate([&](const FIncomingSignalPinSpec& Spec)
+		{
+			return Spec.SourceNodeGuid == First->QuestGuid;
+		});
+		if (!TestNotNull(TEXT("The linked reference can be represented as a soft path"), Signal)) return false;
+		Signal->ParentAsset = OriginalSource;
+		Entry->RefreshOutcomePins();
+	}
 	auto PinFor = [&](const UQuestlineNode_Quest& Source) -> UEdGraphPin*
 	{
 		const auto* Signal = Entry->IncomingSignals.FindByPredicate([&](const FIncomingSignalPinSpec& Spec)
@@ -1159,6 +1175,19 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 		return TestTrue(TEXT("The same pin keeps both ends of the original wire and the expected active state"),
 			Output && Output->PinId == Original && Output->bOrphanedPin == !bLive && Output->LinkedTo.Contains(Input));
 	};
+
+	if (bMove)
+	{
+		FAssetToolsModule::GetModule().Get().RenameReferencingSoftObjectPaths({Fixture.Package}, {{OriginalSource, MovedSource}});
+		TestTrue(TEXT("Unreal updated the soft reference in the signal"), Entry->IncomingSignals.ContainsByPredicate([&](const auto& Spec)
+		{
+			return Spec.ParentAsset == MovedSource && Spec.SourceNodeGuid == First->QuestGuid;
+		}));
+		Entry->RefreshOutcomePins();
+		CheckWire(true);
+		return TestTrue(TEXT("The updated source still owns the original route"), PinFor(*First)
+			&& PinFor(*First)->LinkedTo.Contains(TargetInput));
+	}
 
 	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());

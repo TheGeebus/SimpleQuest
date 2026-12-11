@@ -39,6 +39,11 @@ public:
 	 */
 	void RefreshOutcomePins();
 
+	/** The active outcome output for a spec. Execution and stale outputs are ignored. */
+	UEdGraphPin* FindActiveOutcomePin(FName Name) const;
+
+	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
+
 	/**
 	 * Computes the disambiguated output pin name for an exposed spec given all exposed specs on this Entry. Public so the compiler
 	 * can resolve pins deterministically. See implementation for the graded disambiguation rules.
@@ -56,6 +61,9 @@ public:
 	void ImportOutcomePinsFromParent();
 
 private:
+
+	/** Preserve pin objects for surviving specs before synchronizing an imported set of names. */
+	void PreserveOutcomePinsOnImport(const TArray<FName>& NewNames, const TSet<FName>& DesiredNames);
 	
 	/**
 	 * True if this pin is a spec-generated incoming signal pin on the Entry node. Spec pins are the QuestOutcome category outputs;

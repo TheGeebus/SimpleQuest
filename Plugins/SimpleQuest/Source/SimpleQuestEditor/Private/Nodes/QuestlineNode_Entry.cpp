@@ -173,6 +173,96 @@ void UQuestlineNode_Entry::RefreshOutcomePins()
 	SyncPinsByCategory(EGPD_Output, TEXT("QuestOutcome"), DesiredNames, {});
 }
 
+UEdGraphPin* UQuestlineNode_Entry::FindActiveOutcomePin(FName Name) const
+{
+	const auto* Found = Pins.FindByPredicate([Name](const UEdGraphPin* Pin)
+	{
+		return IsIncomingSignalPin(Pin) && !Pin->bOrphanedPin && Pin->PinName == Name;
+	});
+	return Found ? *Found : nullptr;
+}
+
+FText UQuestlineNode_Entry::GetPinDisplayName(const UEdGraphPin* Pin) const
+{
+	if (IsIncomingSignalPin(Pin) && Pin->bOrphanedPin && !Pin->PinFriendlyName.IsEmpty())
+	{
+		return Pin->PinFriendlyName;
+	}
+	return Super::GetPinDisplayName(Pin);
+}
+
+void UQuestlineNode_Entry::PreserveOutcomePinsOnImport(const TArray<FName>& NewNames, const TSet<FName>& DesiredNames)
+{
+	TMap<FName, TArray<UEdGraphPin*>> PinsByOldName;
+	for (UEdGraphPin* Pin : Pins)
+	{
+		if (IsIncomingSignalPin(Pin)) PinsByOldName.FindOrAdd(Pin->PinName).Add(Pin);
+	}
+
+	TMap<FName, int32> OldNameCounts;
+	TMap<FName, int32> OldActiveNameCounts;
+	TArray<FName> OldNames;
+	OldNames.SetNum(IncomingSignals.Num());
+	for (int32 Index = 0; Index < IncomingSignals.Num(); ++Index)
+	{
+		const FIncomingSignalPinSpec& Spec = IncomingSignals[Index];
+		if (!Spec.SourceNodeGuid.IsValid()) continue;
+		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
+		OldNames[Index] = Name;
+		++OldNameCounts.FindOrAdd(Name);
+		if (Spec.bExposed) ++OldActiveNameCounts.FindOrAdd(Name);
+	}
+
+	TSet<UEdGraphPin*> Preserved;
+	for (int32 Index = 0; Index < IncomingSignals.Num(); ++Index)
+	{
+		const FName OldName = OldNames[Index];
+		const FName NewName = NewNames[Index];
+		const auto* Matching = PinsByOldName.Find(OldName);
+		if (!Matching || NewName.IsNone()) continue;
+
+		UEdGraphPin* Existing = nullptr;
+		if (IncomingSignals[Index].bExposed && OldActiveNameCounts.FindRef(OldName) == 1)
+		{
+			for (UEdGraphPin* Candidate : *Matching)
+			{
+				if (Candidate->bOrphanedPin) continue;
+				if (Existing) { Existing = nullptr; break; }
+				Existing = Candidate;
+			}
+		}
+		// An old orphan can be restored only if the old data still identifies it uniquely.
+		if (!Existing && Matching->Num() == 1 && (*Matching)[0]->bOrphanedPin && OldNameCounts.FindRef(OldName) == 1)
+		{
+			Existing = (*Matching)[0];
+		}
+		if (Existing)
+		{
+			Existing->PinName = NewName;
+			Existing->bOrphanedPin = false;
+			Preserved.Add(Existing);
+		}
+	}
+
+	// A different signal may now have a retired pin's label. Keep any old wires inspectable without letting
+	// name-based synchronization claim that pin for the new signal.
+	const auto OldPins = Pins;
+	for (UEdGraphPin* Pin : OldPins)
+	{
+		if (!IsIncomingSignalPin(Pin) || Preserved.Contains(Pin) || !DesiredNames.Contains(Pin->PinName)) continue;
+		if (Pin->LinkedTo.IsEmpty())
+		{
+			RemovePin(Pin);
+		}
+		else
+		{
+			Pin->PinFriendlyName = GetPinDisplayName(Pin);
+			Pin->PinName = FName(*(TEXT("Stale Entry Output ") + Pin->PinId.ToString()));
+			Pin->bOrphanedPin = true;
+		}
+	}
+}
+
 void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -386,24 +476,25 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 	const bool bWouldRefreshLabel = IndicesToRefreshLabel.Num() > 0;
 	if (!bWouldImport && !bWouldPrune && !bWouldRefreshLabel)
 	{
-		FNotificationInfo Info(NSLOCTEXT("SimpleQuestEditor", "NoParentOutcomes",
-			"No outcome tags are routed into this graph's parent Activate pin"));
+		FNotificationInfo Info(Targets.IsEmpty()
+			? NSLOCTEXT("SimpleQuestEditor", "NoParentOutcomes", "No outcome tags are routed into this graph's parent Activate pin")
+			: NSLOCTEXT("SimpleQuestEditor", "CurrentParentOutcomes", "Incoming outcomes are up to date"));
 		Info.ExpireDuration = 3.0f;
 		FSlateNotificationManager::Get().AddNotification(Info);
 		return;
 	}
 
-	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ImportOutcomePins_Undo", "Import Outcome Pins"));
-	Modify();
-
-	for (int32 i = StaleIndices.Num() - 1; i >= 0; --i) IncomingSignals[StaleIndices[i]].bExposed = false;
-	for (int32 Index : IndicesToReEnable) IncomingSignals[Index].bExposed = true;
+	// Existing slots retain their source identity (asset, node GUID, outcome). Build the whole proposed name set
+	// before mutating any live pin: a changed sibling can affect the label of an otherwise unchanged spec.
+	TArray<FIncomingSignalPinSpec> UpdatedSignals = IncomingSignals;
+	for (int32 Index : StaleIndices) UpdatedSignals[Index].bExposed = false;
+	for (int32 Index : IndicesToReEnable) UpdatedSignals[Index].bExposed = true;
 	for (int32 Index : IndicesToRefreshLabel)
 	{
 		// Refresh label from the matching target.
 		for (const FQualifiedTarget& Target : Targets)
 		{
-			if (Target.MatchesIdentity(IncomingSignals[Index])) { IncomingSignals[Index].CachedSourceLabel = Target.SourceLabel; break; }
+			if (Target.MatchesIdentity(UpdatedSignals[Index])) { UpdatedSignals[Index].CachedSourceLabel = Target.SourceLabel; break; }
 		}
 	}
 	for (const FQualifiedTarget& Target : SpecsToAdd)
@@ -414,13 +505,37 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 		Spec.ParentAsset = Target.ParentAsset;
 		Spec.CachedSourceLabel = Target.SourceLabel;
 		Spec.bExposed = true;
-		IncomingSignals.Add(Spec);
+		UpdatedSignals.Add(Spec);
 	}
 
+	TArray<FName> NewNames;
+	NewNames.SetNum(UpdatedSignals.Num());
+	TSet<FName> DesiredNames;
+	for (int32 Index = 0; Index < UpdatedSignals.Num(); ++Index)
+	{
+		const FIncomingSignalPinSpec& Spec = UpdatedSignals[Index];
+		if (!Spec.bExposed || !Spec.SourceNodeGuid.IsValid()) continue;
+		const FName Name = BuildDisambiguatedPinName(Spec, UpdatedSignals);
+		if (DesiredNames.Contains(Name))
+		{
+			FNotificationInfo Info(FText::Format(NSLOCTEXT("SimpleQuestEditor", "AmbiguousIncomingOutput",
+				"More than one incoming signal would use '{0}'. Rename a source or choose distinct outcomes, then import again."), FText::FromName(Name)));
+			Info.ExpireDuration = 6.0f;
+			FSlateNotificationManager::Get().AddNotification(Info);
+			return;
+		}
+		NewNames[Index] = Name;
+		DesiredNames.Add(Name);
+	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ImportOutcomePins_Undo", "Import Outcome Pins"));
+	Modify();
+	PreserveOutcomePinsOnImport(NewNames, DesiredNames);
+	IncomingSignals = MoveTemp(UpdatedSignals);
+	RefreshOutcomePins();
+	GetGraph()->NotifyGraphChanged();
+
 	const int32 ImportedCount = SpecsToAdd.Num() + IndicesToReEnable.Num();
-
-	if (ImportedCount > 0 || StaleIndices.Num() > 0 || IndicesToRefreshLabel.Num() > 0) RefreshOutcomePins();
-
 	// Four-way toast matrix. Label-refresh alone falls through to a dedicated message.
 	if (ImportedCount > 0 && StaleIndices.Num() > 0)
 	{

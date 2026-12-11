@@ -19,8 +19,12 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "EdGraphNode_Comment.h"
 #include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBox.h"
 #include "GraphEditor.h"
@@ -39,6 +43,10 @@
 #include "UObject/Linker.h"
 #include "UObject/LinkerInstancingContext.h"
 #include "UObject/SavePackage.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/StructOnScope.h"
+#include "Quests/Quest.h"
+#include "Utilities/QuestlineGraphCompiler.h"
 
 namespace QuestGraphEditingTests
 {
@@ -707,6 +715,253 @@ bool FQuestPasteSignals::RunTest(const FString& Parameters)
 	FocusView(*TargetView);
 	if (TestTrue(TEXT("Paste into a different asset"), Press(*TargetView, EKeys::V, true))) CheckSelection(*TargetView);
 	TestEqual(TEXT("Original signal still uses original source"), Entries[0]->IncomingSignals[0].SourceNodeGuid, Source->QuestGuid);
+	return true;
+}
+
+// REQ-NARRATIVE-GRAPH-EDITING. Re-importing the copied Entry must preserve its real gameplay route.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestImportRetainsCopiedRoute, "SimpleQuest.GraphEditor.ImportRetainsCopiedRoute",
+	QuestGraphEditingTests::Flags)
+bool FQuestImportRetainsCopiedRoute::RunTest(const FString&)
+{
+	using namespace QuestGraphEditingTests;
+	const FString PackageName = NewPackageName();
+	FCompileFixture Fixture(*PackageName), Target(*NewPackageName());
+	for (UQuestlineGraph* Asset : { Fixture.Graph, Target.Graph })
+	{
+		Asset->SetQuestlineID(TEXT("SQ_Import_") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+		TArray<UQuestlineNode_Step*> RootSteps;
+		Asset->QuestlineEdGraph->GetNodesOfClass(RootSteps);
+		RootSteps[0]->QuestGuid = FGuid::NewGuid();
+		RootSteps[0]->NodeLabel = FText::FromString(TEXT("Source"));
+	}
+	auto GetEntry = [](UEdGraph* Graph)
+	{
+		TArray<UQuestlineNode_Entry*> Entries;
+		Graph->GetNodesOfClass(Entries);
+		return Entries.Num() == 1 ? Entries[0] : nullptr;
+	};
+	auto Wire = [](UEdGraphNode& From, FName Out, UEdGraphNode& To)
+	{
+		return From.GetGraph()->GetSchema()->TryCreateConnection(From.FindPinChecked(Out), To.FindPinChecked(TEXT("Activate")));
+	};
+
+	auto* Root = Fixture.Graph->QuestlineEdGraph.Get();
+	TArray<UQuestlineNode_Step*> Steps;
+	Root->GetNodesOfClass(Steps);
+	auto* Source = Steps[0];
+	auto* Quest = AddNode<UQuestlineNode_Quest>(*Root);
+	Quest->NodeLabel = FText::FromString(TEXT("Branch"));
+	auto* OriginalEntry = GetEntry(Quest->GetInnerGraph());
+	auto* Destination = AddNode<UQuestlineNode_Step>(*Quest->GetInnerGraph());
+	Destination->ObjectiveClass = UCountingQuestObjective::StaticClass();
+	Destination->NodeLabel = FText::FromString(TEXT("Target"));
+	if (!TestTrue(TEXT("Original source can activate its quest"), Wire(*GetEntry(Root), TEXT("Entered"), *Source)
+		&& Wire(*Source, TEXT("Any Outcome"), *Quest))) return false;
+	OriginalEntry->ImportOutcomePinsFromParent();
+	UEdGraphPin* OriginalPin = OriginalEntry->FindPin(TEXT("Any (Source)"), EGPD_Output);
+	if (!TestTrue(TEXT("Import and wire the original Entry"), OriginalPin && Wire(*OriginalEntry, OriginalPin->PinName, *Destination))) return false;
+
+	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	Editors->OpenEditorForAsset(Fixture.Graph);
+	Editors->OpenEditorForAsset(Target.Graph);
+	ON_SCOPE_EXIT { Editors->CloseAllEditorsForAsset(Fixture.Graph); Editors->CloseAllEditorsForAsset(Target.Graph); };
+	FString Clipboard;
+	FPlatformApplicationMisc::ClipboardPaste(Clipboard);
+	ON_SCOPE_EXIT { FPlatformApplicationMisc::ClipboardCopy(*Clipboard); };
+	auto View = SGraphEditor::FindGraphEditorForGraph(Root);
+	auto TargetView = SGraphEditor::FindGraphEditorForGraph(Target.Graph->QuestlineEdGraph);
+	if (!TestTrue(TEXT("Both quest editors provide live views"), View && TargetView)) return false;
+
+	auto CheckCopy = [&](SGraphEditor& Editor, bool bUndoRedo)
+	{
+		UQuestlineNode_Step* CopiedSource = nullptr;
+		UQuestlineNode_Quest* CopiedQuest = nullptr;
+		for (UObject* Object : Editor.GetSelectedNodes())
+		{
+			if (auto* Step = Cast<UQuestlineNode_Step>(Object)) CopiedSource = Step;
+			if (auto* Q = Cast<UQuestlineNode_Quest>(Object)) CopiedQuest = Q;
+		}
+		if (!TestTrue(TEXT("The pair was copied and the source was relabeled"),
+			CopiedSource && CopiedSource != Source && CopiedSource->NodeLabel.ToString() == TEXT("Source_1")
+			&& CopiedQuest && CopiedQuest != Quest)) return false;
+
+		auto* Entry = GetEntry(CopiedQuest->GetInnerGraph());
+		auto* Before = Entry ? Entry->FindPin(TEXT("Any (Source)"), EGPD_Output) : nullptr;
+		if (!TestTrue(TEXT("The copied Entry initially has a live wire"), Before && Before->LinkedTo.Num() == 1)) return false;
+		TestTrue(TEXT("The copied Entry listens to its copied source"), Entry->IncomingSignals.Num() == 1
+			&& Entry->IncomingSignals[0].SourceNodeGuid == CopiedSource->QuestGuid);
+		const FGuid PinId = Before->PinId;
+		const FGuid DestinationId = Before->LinkedTo[0]->PinId;
+
+		auto CheckWire = [&](FName Name)
+		{
+			const UEdGraphPin* Pin = Entry->FindPin(Name, EGPD_Output);
+			TestTrue(TEXT("The same active pin retains the same wire on both ends"),
+				Pin && !Pin->bOrphanedPin && Pin->PinId == PinId && Pin->LinkedTo.Num() == 1
+				&& Pin->LinkedTo[0]->PinId == DestinationId && Pin->LinkedTo[0]->LinkedTo.Contains(Pin));
+		};
+
+		Entry->ImportOutcomePinsFromParent();
+		CheckWire(TEXT("Any (Source_1)"));
+		if (bUndoRedo)
+		{
+			TestTrue(TEXT("One undo restores the old label and wiring"), GEditor->UndoTransaction());
+			CheckWire(TEXT("Any (Source)"));
+			TestTrue(TEXT("One redo restores the new label and wiring"), GEditor->RedoTransaction());
+			CheckWire(TEXT("Any (Source_1)"));
+		}
+		Entry->ImportOutcomePinsFromParent();
+		CheckWire(TEXT("Any (Source_1)"));
+		TestFalse(TEXT("The old output was not left orphaned"), Entry->HasStalePins());
+		return TestTrue(TEXT("The copied source can start at the top-level Entry"),
+			Wire(*GetEntry(Editor.GetCurrentGraph()), TEXT("Entered"), *CopiedSource));
+	};
+
+	FocusView(*View);
+	View->ClearSelectionSet();
+	View->SetNodeSelection(Source, true);
+	View->SetNodeSelection(Quest, true);
+	if (!TestTrue(TEXT("Ctrl+D handled"), Press(*View, EKeys::D, true)) || !CheckCopy(*View, true)) return false;
+	FocusView(*TargetView);
+	if (!TestTrue(TEXT("Paste into another graph with the same source label"), Press(*TargetView, EKeys::V, true))
+		|| !CheckCopy(*TargetView, false)) return false;
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Compile the original and duplicated routes"), Compiler.Compile(Fixture.Graph))
+		|| !TestTrue(TEXT("Compile the routes pasted into another asset"), Compiler.Compile(Target.Graph))) return false;
+	const FName PastedQuestTag(*(FString(TEXT("SimpleQuest.Questline.")) + Target.Graph->GetQuestlineID() + TEXT(".Branch")));
+	const UQuest* PastedQuest = Cast<UQuest>(Target.Graph->GetCompiledNodes().FindRef(PastedQuestTag).Get());
+	const FQuestEntryRouteList* PastedRoutes = PastedQuest ? PastedQuest->GetEntryStepTagsByPath().Find(NAME_None) : nullptr;
+	TestTrue(TEXT("The pasted quest keeps one source-qualified destination"), PastedRoutes && PastedRoutes->Destinations.Num() == 1);
+
+	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+	UPackage* ReadPackage = CreatePackage(*NewPackageName());
+	ON_SCOPE_EXIT
+	{
+		ResetLoaders(ReadPackage);
+		ResetLoaders(Fixture.Package);
+		FAssetRegistryModule::PackageDeleted(Fixture.Package);
+		FAssetRegistryModule::PackageDeleted(ReadPackage);
+		IFileManager::Get().Delete(*Filename);
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename));
+	};
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	if (!TestTrue(TEXT("Write the compiled copy to disk"), UPackage::SavePackage(Fixture.Package, Fixture.Graph, *Filename, Args))) return false;
+	Editors->CloseAllEditorsForAsset(Fixture.Graph);
+	View.Reset();
+
+	FLinkerInstancingContext Remap;
+	Remap.AddPackageMapping(Fixture.Package->GetFName(), ReadPackage->GetFName());
+	UPackage* Loaded = LoadPackage(ReadPackage, *PackageName, LOAD_None, nullptr, &Remap);
+	auto* Reopened = Loaded ? FindObjectFast<UQuestlineGraph>(Loaded, Fixture.Graph->GetFName()) : nullptr;
+	if (!TestTrue(TEXT("Reload the saved copy independently of the editor"), Reopened && Reopened != Fixture.Graph)) return false;
+	ON_SCOPE_EXIT { Reopened->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional); };
+
+	TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>(GEngine));
+	Instance->InitializeStandalone();
+	UWorld* World = Instance->GetWorld();
+	if (!TestNotNull(TEXT("Runtime has a world"), World)) return false;
+	ON_SCOPE_EXIT
+	{
+		Instance->Shutdown();
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	};
+
+	const FString Prefix = TEXT("SimpleQuest.Questline.") + Reopened->GetQuestlineID() + TEXT(".");
+	auto Active = [&](const TCHAR* Leaf)
+	{
+		const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName(*(Prefix + Leaf)), false);
+		return Tag.IsValid() ? USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(World, Tag) : nullptr;
+	};
+	USimpleQuestBlueprintLibrary::StartQuestline(World, Reopened);
+	auto* CopyObjective = Cast<UCountingQuestObjective>(Active(TEXT("Source_1")));
+	auto* OriginalObjective = Cast<UCountingQuestObjective>(Active(TEXT("Source")));
+	if (!TestTrue(TEXT("Both sources activate before either destination"), CopyObjective && OriginalObjective
+		&& !Active(TEXT("Branch.Target")) && !Active(TEXT("Branch_1.Target")))) return false;
+	const FGameplayTag Outcome = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"), false);
+	UFunction* Complete = CopyObjective->FindFunction(TEXT("CompleteObjectiveWithOutcome"));
+	const FStructProperty* OutcomeField = Complete ? FindFProperty<FStructProperty>(Complete, TEXT("OutcomeTag")) : nullptr;
+	if (!TestTrue(TEXT("The Blueprint completion action and test outcome are available"), OutcomeField && Outcome.IsValid())) return false;
+	FStructOnScope Completion(Complete);
+	*OutcomeField->ContainerPtrToValuePtr<FGameplayTag>(Completion.GetStructMemory()) = Outcome;
+	CopyObjective->ProcessEvent(Complete, Completion.GetStructMemory());
+	TestTrue(TEXT("Completing the copied source starts only the copied destination"),
+		Active(TEXT("Branch_1.Target")) && !Active(TEXT("Branch.Target")));
+	OriginalObjective->ProcessEvent(Complete, Completion.GetStructMemory());
+	TestTrue(TEXT("Completing the original source starts its own destination"),
+		Active(TEXT("Branch.Target")) != nullptr);
+	return true;
+}
+
+// REQ-NARRATIVE-GRAPH-EDITING. Giving two sources the same outcome changes the original pin's display name.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestImportKeepsExistingOutcome, "SimpleQuest.GraphEditor.ImportKeepsExistingOutcome",
+	QuestGraphEditingTests::Flags)
+bool FQuestImportKeepsExistingOutcome::RunTest(const FString&)
+{
+	using namespace QuestGraphEditingTests;
+	FCompileFixture Fixture(*NewPackageName());
+	auto* Root = Fixture.Graph->QuestlineEdGraph.Get();
+	const FGameplayTag Outcome = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"), false);
+	if (!TestTrue(TEXT("The test outcome is registered"), Outcome.IsValid())) return false;
+
+	auto AddSource = [&](const TCHAR* Label)
+	{
+		auto* Source = AddNode<UQuestlineNode_Quest>(*Root);
+		Source->NodeLabel = FText::FromString(Label);
+		auto* Exit = AddNode<UQuestlineNode_Exit>(*Source->GetInnerGraph());
+		Exit->OutcomeTag = Outcome;
+		Source->RebuildOutcomePinsFromInnerGraph();
+		return Source->FindPin(Outcome.GetTagName(), EGPD_Output);
+	};
+	auto* Left = AddSource(TEXT("FirstSource"));
+	auto* Right = AddSource(TEXT("SecondSource"));
+	auto* Receiver = AddNode<UQuestlineNode_Quest>(*Root);
+	auto* Activate = Receiver->FindPinChecked(TEXT("Activate"));
+	auto* Inner = Receiver->GetInnerGraph();
+	TArray<UQuestlineNode_Entry*> Entries;
+	Inner->GetNodesOfClass(Entries);
+	if (!TestTrue(TEXT("First source is connected"), Left && Right && Entries.Num() == 1
+		&& Root->GetSchema()->TryCreateConnection(Left, Activate))) return false;
+
+	auto* Entry = Entries[0];
+	Entry->ImportOutcomePinsFromParent();
+	auto* Pin = Entry->FindPin(TEXT("Solved"), EGPD_Output);
+	auto* Step = AddNode<UQuestlineNode_Step>(*Inner);
+	Step->ObjectiveClass = UCountingQuestObjective::StaticClass();
+	auto* Target = Step->FindPinChecked(TEXT("Activate"));
+	if (!TestTrue(TEXT("The single imported outcome is wired"), Pin && Inner->GetSchema()->TryCreateConnection(Pin, Target))) return false;
+	const FGuid SourcePinId = Pin->PinId;
+	Pin->bOrphanedPin = true; // A legacy pin still has its undisputed, saved label and wire.
+
+	if (!TestTrue(TEXT("Second source reaches the same quest"), Root->GetSchema()->TryCreateConnection(Right, Activate))) return false;
+	Entry->ImportOutcomePinsFromParent();
+	const auto* Existing = Entry->FindPin(TEXT("Solved (FirstSource)"), EGPD_Output);
+	const auto* Added = Entry->FindPin(TEXT("Solved (SecondSource)"), EGPD_Output);
+	TestTrue(TEXT("The known original output is recovered with its wire"), Existing && !Existing->bOrphanedPin
+		&& Existing->PinId == SourcePinId && Existing->LinkedTo.Contains(Target) && Target->LinkedTo.Contains(Existing));
+	TestTrue(TEXT("The other source gets its own unconnected pin"), Added && Added->LinkedTo.IsEmpty());
+
+	auto* LegacyPin = Entry->CreatePin(EGPD_Output, TEXT("QuestOutcome"), TEXT("Solved (Unknown)"));
+	auto* LegacyStep = AddNode<UQuestlineNode_Step>(*Inner);
+	LegacyStep->ObjectiveClass = UCountingQuestObjective::StaticClass();
+	LegacyPin->MakeLinkTo(LegacyStep->FindPinChecked(TEXT("Activate")));
+	LegacyPin->bOrphanedPin = true;
+	Entry->ImportOutcomePinsFromParent();
+	TestTrue(TEXT("A stale wire with an unknown owner remains available to recover manually"),
+		LegacyPin->bOrphanedPin && LegacyPin->LinkedTo.Num() == 1);
+
+	FQuestlineGraphCompiler Compiler;
+	TestTrue(TEXT("Compile the known routes"), Compiler.Compile(Fixture.Graph));
+	TestTrue(TEXT("The diagnostic identifies the ambiguous Entry output"), Compiler.GetMessages().ContainsByPredicate(
+		[](const TSharedRef<FTokenizedMessage>& Message)
+		{
+			const FString Text = Message->ToText().ToString();
+			return Message->GetSeverity() == EMessageSeverity::Warning && Text.Contains(TEXT("Entry output"))
+				&& Text.Contains(TEXT("Solved (Unknown)"));
+		}));
 	return true;
 }
 

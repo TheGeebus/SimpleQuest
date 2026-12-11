@@ -1841,6 +1841,13 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 		UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(Node);
 		if (!EntryNode) continue;
 
+		for (const UEdGraphPin* Pin : EntryNode->Pins)
+		{
+			if (!Pin || !Pin->bOrphanedPin || Pin->LinkedTo.IsEmpty() || Pin->PinType.PinCategory != TEXT("QuestOutcome")) continue;
+			AddWarning(FString::Printf(TEXT("[%s] Entry output '%s' has a stale wire. Reconnect it to the intended active output or remove the wire."),
+				*TagPrefix, *EntryNode->GetPinDisplayName(Pin).ToString()), EntryNode);
+		}
+
 		TArray<FQuestBoundaryCompletion> UnusedBoundaryCompletions;
 
 		
@@ -1925,7 +1932,7 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 				}
 
 				const FName PinName = UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals);
-				UEdGraphPin* SpecPin = EntryNode->FindPin(PinName, EGPD_Output);
+				UEdGraphPin* SpecPin = EntryNode->FindActiveOutcomePin(PinName);
 				if (!SpecPin)
 				{
 					AddWarning(FString::Printf(TEXT("[%s] Entry spec (outcome '%s', source '%s') has no corresponding pin '%s' - skipped."),

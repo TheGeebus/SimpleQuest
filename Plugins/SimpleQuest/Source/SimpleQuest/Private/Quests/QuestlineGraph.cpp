@@ -266,7 +266,7 @@ FGameplayTag UQuestlineGraph::GetIdentityTag() const
 {
 	// An unregistered tag is a real answer rather than an error - an uncompiled asset has no identity to give, and every
 	// caller branches on validity instead of assuming one exists.
-	return CompiledIdentityTag.IsNone() ? FGameplayTag() : FGameplayTag::RequestGameplayTag(CompiledIdentityTag, false);
+	return HasPublishedIdentity() ? FGameplayTag::RequestGameplayTag(CompiledIdentityTag, false) : FGameplayTag();
 }
 
 void UQuestlineGraph::SetQuestlineID(const FString& InQuestlineID)

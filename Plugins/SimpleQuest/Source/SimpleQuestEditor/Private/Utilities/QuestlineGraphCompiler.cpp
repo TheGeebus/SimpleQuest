@@ -555,12 +555,22 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 	TArray<FAssetData> Assets;
 	Registry.GetAssets(Filter, Assets);
 
-	const bool bOwnPublishedID = Source.GetCompiledIdentityTag() == Identity ||
-		Registry.GetAssetByObjectPath(SourcePath, true).GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) == Identity;
+	auto PublishedByGraph = [Identity](const UQuestlineGraph& Graph)
+	{
+		return Graph.GetCompiledIdentityTag() == Identity && Graph.HasPublishedIdentity();
+	};
+	auto PublishedOnDisk = [Identity](const FAssetData& Asset)
+	{
+		if (Asset.GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) != Identity) return false;
+		TArray<FString> Tags;
+		Asset.GetTagValueRef<FString>(TEXT("CompiledQuestTags")).ParseIntoArray(Tags, TEXT("|"));
+		return Tags.ContainsByPredicate([Identity](const FString& Tag) { return FName(*Tag) == Identity; });
+	};
+	const bool bOwnPublishedID = PublishedByGraph(Source) || PublishedOnDisk(Registry.GetAssetByObjectPath(SourcePath, true));
 
 	auto ClaimsDirectly = [&](const FAssetData& Asset)
 	{
-		return Asset.GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) == Identity ||
+		return PublishedOnDisk(Asset) ||
 			FQuestTagComposer::MakeIdentityTag(SanitizeTagSegment(Asset.GetTagValueRef<FString>(TEXT("QuestlineEffectiveID"))), {}) == Identity;
 	};
 	auto ReservesPlacement = [&](const FAssetData& Asset)
@@ -590,7 +600,7 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 		const auto* Loaded = Cast<UQuestlineGraph>(Path.ResolveObject());
 		const FAssetData OnDisk = Loaded ? Registry.GetAssetByObjectPath(Path, true) : Asset;
 		if (Path != SourcePath && (ClaimsDirectly(Asset) || ClaimsDirectly(OnDisk) ||
-			(Loaded && (Loaded->GetCompiledIdentityTag() == Identity ||
+			(Loaded && (PublishedByGraph(*Loaded) ||
 				FQuestTagComposer::MakeIdentityTag(SanitizeTagSegment(Loaded->GetEffectiveID()), {}) == Identity))))
 		{
 			return Reject(Path);

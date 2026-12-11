@@ -35,6 +35,7 @@
 #include "Toolkit/QuestlineGraphEditor.h"
 #include "UObject/Linker.h"
 #include "UObject/LinkerInstancingContext.h"
+#include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
@@ -638,6 +639,75 @@ bool FQuestDuplicatePublishedIdentity::RunTest(const FString&)
 	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Copy);
 	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Original.Graph);
 	return TestTrue(TEXT("Starting the unpublished copy does not block the original"), Game.IsActive(*Original.Graph, TEXT("First")));
+}
+
+// REQ-NARRATIVE-AUTHORING. v0.9.2 persisted the original identity on an otherwise uncompiled copy.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestLegacyCopyIdentity, "SimpleQuest.Compile.LegacyCopyDoesNotClaimPublishedID",
+	QuestCompilePublicationTests::Flags)
+bool FQuestLegacyCopyIdentity::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	const FString Dir = TEXT("/Game/SimpleQuestAutomation/") + UniqueName() + TEXT("/");
+	const FString OwnerName = UniqueName();
+	QuestTestFixtures::FCompileFixture Owner(*(Dir + OwnerName));
+	Owner.Graph->Rename(*OwnerName, Owner.Package, REN_DontCreateRedirectors | REN_DoNotDirty);
+	FAssetRegistryModule::AssetCreated(Owner.Graph);
+	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(Owner.Graph); };
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Publish the original under its asset name"), StartFirst(*Owner.Graph) && Compiler.Compile(Owner.Graph)))
+		return false;
+
+	auto* Package = CreatePackage(*(Dir + TEXT("Copy")));
+	auto* Copy = DuplicateObject<UQuestlineGraph>(Owner.Graph, Package, TEXT("Copy"));
+	const auto* Identity = FindFProperty<FNameProperty>(UQuestlineGraph::StaticClass(), TEXT("CompiledIdentityTag"));
+	if (!TestTrue(TEXT("Set up the exact v0.9.2 copy shape"), Identity && Copy->GetCompiledQuestTags().IsEmpty()
+		&& Copy->GetCompiledNodes().IsEmpty() && Copy->GetEffectiveID() != Owner.Graph->GetEffectiveID())) return false;
+	const FName OwnerID = Owner.Graph->GetCompiledIdentityTag();
+	Identity->SetPropertyValue_InContainer(Copy, OwnerID);
+
+	const FString Filename = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+	ON_SCOPE_EXIT
+	{
+		ResetLoaders(Package);
+		FAssetRegistryModule::PackageDeleted(Package);
+		IFileManager::Get().Delete(*Filename);
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename));
+	};
+	const FSoftObjectPath CopyPath(Copy);
+	FAssetRegistryModule::AssetCreated(Copy);
+	FSavePackageArgs Args;
+	Args.SaveFlags = SAVE_NoError;
+	if (!TestTrue(TEXT("Save the legacy copy without compiling it"), UPackage::SavePackage(Package, Copy, *Filename, Args))) return false;
+	auto& Registry = FAssetRegistryModule::GetRegistry();
+	Registry.ScanFilesSynchronous({ FPaths::ConvertRelativePathToFull(Filename) }, true);
+	const auto DiskCopy = Registry.GetAssetByObjectPath(CopyPath, true);
+	if (!TestTrue(TEXT("Saved metadata reproduces the original ID without a published tag list"),
+		DiskCopy.IsValid() && DiskCopy.GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) == OwnerID
+		&& DiskCopy.GetTagValueRef<FString>(TEXT("CompiledQuestTags")).IsEmpty())) return false;
+
+	TestTrue(TEXT("The loaded legacy copy cannot reserve the original's ID"), Compiler.Compile(Owner.Graph));
+	{
+		const FQuestWorld Game;
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Copy);
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Owner.Graph);
+		TestTrue(TEXT("Starting the legacy copy cannot take over the original run"), Game.IsActive(*Owner.Graph, TEXT("First")));
+	}
+
+	if (!TestTrue(TEXT("Leave only the saved registry record for the old copy"),
+		Copy->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty)
+		&& CopyPath.ResolveObject() == nullptr && Registry.GetAssetByObjectPath(CopyPath, true).IsValid())) return false;
+	TestTrue(TEXT("The original can publish with the old copy present only on disk"), Compiler.Compile(Owner.Graph));
+
+	QuestTestFixtures::FCompileFixture Parent(*(Dir + TEXT("Parent")));
+	Parent.Graph->SetQuestlineID(UniqueName());
+	auto* Linked = AddNode<UQuestlineNode_LinkedQuestline>(*Parent.Graph->QuestlineEdGraph);
+	Linked->NodeLabel = FText::FromString(TEXT("Placement"));
+	Linked->LinkedGraph = Owner.Graph;
+	Linked->RebuildOutcomePinsFromLinkedGraph();
+	if (!TestTrue(TEXT("Connect the original through a linked placement"),
+		Wire(EntryOf(*Parent.Graph->QuestlineEdGraph), TEXT("Entered"), Linked, TEXT("Activate")))) return false;
+	return TestTrue(TEXT("The parent can also embed the actual owner"), Compiler.Compile(Parent.Graph));
 }
 
 // REQ-NARRATIVE-AUTHORING. The saved parent keeps its embedded identity until republished.

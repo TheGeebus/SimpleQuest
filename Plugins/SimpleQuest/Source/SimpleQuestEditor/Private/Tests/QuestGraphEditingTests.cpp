@@ -1356,8 +1356,9 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			if (!TestTrue(TEXT("Read the replacement from the exported data"),
 				Module.PlanInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, Plan, Error))) return false;
 			TestTrue(TEXT("Refuse an ambiguous pin before the replacement is applied"), !Plan.Refusals.IsEmpty());
-			TestFalse(TEXT("Apply rejects the replacement even with orphan deletion enabled"),
-				Module.ApplyInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, true, Plan, Applied, Error));
+			TestTrue(TEXT("Apply reports the refusal even with orphan deletion enabled"),
+				Module.ApplyInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, true, Plan, Applied, Error)
+				&& !Applied.Refusals.IsEmpty());
 			TestTrue(TEXT("The original Entry stays in the graph"), Inner->Nodes.Contains(Entry));
 			return CheckWire(true);
 		}

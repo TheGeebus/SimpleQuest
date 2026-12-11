@@ -1845,6 +1845,12 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 	{
 		UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(Node);
 		if (!EntryNode) continue;
+		if (!EntryNode->HasConsistentSignalPinOwners())
+		{
+			AddError(FString::Printf(TEXT("[%s] Entry has a persistent pin claimed by different incoming signals."), *TagPrefix), EntryNode);
+			continue;
+		}
+
 
 		for (const UEdGraphPin* Pin : EntryNode->Pins)
 		{

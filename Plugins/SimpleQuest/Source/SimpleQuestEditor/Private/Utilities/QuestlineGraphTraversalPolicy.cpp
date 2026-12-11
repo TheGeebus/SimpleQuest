@@ -414,13 +414,20 @@ void FQuestlineGraphTraversalPolicy::CollectEntryReachingSources(const UEdGraph*
             if (!OtherAsset || OtherAsset == QuestlineAsset || !OtherAsset->QuestlineEdGraph)
                 continue;
 
-            for (const UEdGraphNode* Node : OtherAsset->QuestlineEdGraph->Nodes)
+            TArray<const UEdGraph*> Graphs{ OtherAsset->QuestlineEdGraph };
+            for (int32 Index = 0; Index < Graphs.Num(); ++Index)
             {
-                const UQuestlineNode_LinkedQuestline* LinkedNode =
-                    Cast<UQuestlineNode_LinkedQuestline>(Node);
-                if (!LinkedNode || LinkedNode->LinkedGraph.ToSoftObjectPath() != OurPath) continue;
-
-                CollectFromActivatePin(LinkedNode);
+                for (const UEdGraphNode* Node : Graphs[Index]->Nodes)
+                {
+                    if (const auto* Quest = Cast<UQuestlineNode_Quest>(Node))
+                    {
+                        if (const UEdGraph* Inner = Quest->GetInnerGraph()) Graphs.AddUnique(Inner);
+                    }
+                    if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
+                    {
+                        if (Linked->LinkedGraph.ToSoftObjectPath() == OurPath) CollectFromActivatePin(Linked);
+                    }
+                }
             }
         }
     }

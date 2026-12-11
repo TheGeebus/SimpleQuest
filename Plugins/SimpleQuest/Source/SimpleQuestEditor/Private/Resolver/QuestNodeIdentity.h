@@ -101,7 +101,7 @@ void ForEachQuestInstancedChild(
 	int32 ArrayOrdinal = INDEX_NONE);
 
 /** Wire-edge verb for a source pin category. Every edge is written output->input, and the verbs read true in that direction. */
-FString QuestEdgeVerb(FName PinCategory);
+FString QuestEdgeVerb(FName PinCategory, FName TargetCategory = NAME_None);
 
 /**
  * Knot-collapsed wire edges leaving one node, appended to OutEdges. Every output pin's terminals via the traversal policy's

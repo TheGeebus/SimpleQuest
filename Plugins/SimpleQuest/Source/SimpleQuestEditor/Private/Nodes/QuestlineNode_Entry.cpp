@@ -146,17 +146,57 @@ void UQuestlineNode_Entry::PostLoad()
 	RefreshOutcomePins();
 }
 
-FGuid UQuestlineNode_Entry::GetSignalPinGuid(const FIncomingSignalPinSpec& Spec)
+static FGuid MakeSignalPinGuid(const FIncomingSignalPinSpec& Spec, uint64 Seed = 0)
 {
-	if (!Spec.ParentAsset.IsNull() && Spec.PersistentPinGuid.IsValid()) return Spec.PersistentPinGuid;
 	const FString Key = FString::Printf(TEXT("%s|%s|%s"),
 		*Spec.ParentAsset.ToString().ToLower(), *Spec.SourceNodeGuid.ToString(EGuidFormats::Digits),
 		*Spec.Outcome.GetTagName().ToString().ToLower());
-	return FGuid::NewDeterministicGuid(Key);
+	return FGuid::NewDeterministicGuid(Key, Seed);
+}
+
+FGuid UQuestlineNode_Entry::GetSignalPinGuid(const FIncomingSignalPinSpec& Spec)
+{
+	if (!Spec.ParentAsset.IsNull() && Spec.PersistentPinGuid.IsValid()) return Spec.PersistentPinGuid;
+	return MakeSignalPinGuid(Spec);
+}
+
+bool UQuestlineNode_Entry::HasConsistentSignalPinOwners(const UQuestlineNode_Entry* Previous) const
+{
+	TMap<FGuid, const FIncomingSignalPinSpec*> Owners;
+	auto Register = [&Owners](const TArray<FIncomingSignalPinSpec>& Specs)
+	{
+		for (const FIncomingSignalPinSpec& Spec : Specs)
+		{
+			if (!Spec.SourceNodeGuid.IsValid() || (!Spec.ParentAsset.IsNull() && !Spec.PersistentPinGuid.IsValid()))
+				continue; // No persisted claim yet. Refresh allocates it after all existing claims are known.
+			const FGuid Guid = GetSignalPinGuid(Spec);
+			if (const auto* Owner = Owners.FindRef(Guid))
+			{
+				if (!Owner->IsSource(Spec.ParentAsset, Spec.SourceNodeGuid, Spec.Outcome))
+				{
+					return false;
+				}
+			}
+			Owners.Add(Guid, &Spec);
+		}
+		return true;
+	};
+	return (!Previous || Register(Previous->IncomingSignals)) && Register(IncomingSignals);
 }
 
 void UQuestlineNode_Entry::RefreshOutcomePins()
 {
+	if (!HasConsistentSignalPinOwners()) return; // Keep the existing wires until the conflict is resolved.
+
+	TSet<FGuid> Reserved;
+	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
+	{
+		if (Spec.SourceNodeGuid.IsValid() && (Spec.ParentAsset.IsNull() || Spec.PersistentPinGuid.IsValid()))
+		{
+			Reserved.Add(GetSignalPinGuid(Spec));
+		}
+	}
+
 	bool bChanged = false;
 	auto ModifyPins = [&]
 	{
@@ -169,11 +209,17 @@ void UQuestlineNode_Entry::RefreshOutcomePins()
 	for (FIncomingSignalPinSpec& Spec : IncomingSignals)
 	{
 		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		const FGuid Guid = GetSignalPinGuid(Spec);
+		FGuid Guid = GetSignalPinGuid(Spec);
 		if (!Spec.ParentAsset.IsNull() && !Spec.PersistentPinGuid.IsValid())
 		{
+			// A renamed asset retains its old GUID. A new asset can legitimately reuse its old path and node GUID.
+			for (uint64 Seed = 1; Reserved.Contains(Guid); ++Seed)
+			{
+				Guid = MakeSignalPinGuid(Spec, Seed);
+			}
 			ModifyPins();
 			Spec.PersistentPinGuid = Guid;
+			Reserved.Add(Guid);
 		}
 		if (!Spec.bExposed) continue;
 		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
@@ -597,6 +643,10 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 		Spec.ParentAsset = Target.ParentAsset;
 		Spec.CachedSourceLabel = Target.SourceLabel;
 		Spec.bExposed = true;
+		if (!Spec.ParentAsset.IsNull())
+		{
+			Spec.PersistentPinGuid = FGuid::NewGuid();
+		}
 		UpdatedSignals.Add(Spec);
 	}
 

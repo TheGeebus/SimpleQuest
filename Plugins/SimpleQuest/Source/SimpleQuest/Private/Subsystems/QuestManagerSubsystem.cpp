@@ -1968,37 +1968,32 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                 InnerForwardChain.Add(QuestNode->GetContextualTag());
             }
 
-            // Outcome-specific, source-filtered entries.
+            // Both routes belong to this arrival. A shared destination runs once per placement and arrival.
+            TSet<FName> ActivatedDestinations;
+            const auto ActivateIncomingRoutes = [&](FName Outcome)
+            {
+                const FQuestEntryRouteList* Routes = QuestNode->GetEntryStepTagsByPath().Find(Outcome);
+                if (!Routes) return;
+                for (const FQuestEntryDestination& Entry : Routes->Destinations)
+                {
+                    if (Entry.SourceFilter != IncomingSourceTag) continue;
+
+                    bool bAlreadyActivated = false;
+                    ActivatedDestinations.Add(Entry.DestTag, &bAlreadyActivated);
+                    if (bAlreadyActivated) continue;
+
+                    StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
+                    ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
+                }
+            };
+
             if (IncomingOutcomeTag.IsValid())
             {
-                if (const FQuestEntryRouteList* RouteList = QuestNode->GetEntryStepTagsByPath().Find(IncomingOutcomeTag.GetTagName()))
-                {
-                    for (const FQuestEntryDestination& Entry : RouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
+                ActivateIncomingRoutes(IncomingOutcomeTag.GetTagName());
             }
-
-            // Any-outcome-from-source entries - bucket keyed by invalid FGameplayTag. Fires when the incoming
-            // source matches, regardless of which specific outcome triggered entry.
             if (IncomingSourceTag != NAME_None)
             {
-                if (const FQuestEntryRouteList* AnyRouteList = QuestNode->GetEntryStepTagsByPath().Find(NAME_None))
-                {
-                    for (const FQuestEntryDestination& Entry : AnyRouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
+                ActivateIncomingRoutes(NAME_None);
             }
         }
     }
@@ -2101,13 +2096,14 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
         SetQuestDeactivated(CanonicalTarget, EDeactivationSource::Internal);
     }
 
+    const FQuestObjectiveRuntimeContext ForwardContext = Node->PendingActivationContext;
     for (const FName& Tag : Node->GetNextNodesOnForward())
     {
         if (UQuestNodeBase* DestInstance = LoadedNodeInstances.FindRef(Tag))
         {
-            DestInstance->PendingActivationContext = Node->PendingActivationContext;
+            DestInstance->PendingActivationContext = ForwardContext;
         }
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade);
+        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade, ForwardContext.IncomingOutcomeTag);
     }
 }
 

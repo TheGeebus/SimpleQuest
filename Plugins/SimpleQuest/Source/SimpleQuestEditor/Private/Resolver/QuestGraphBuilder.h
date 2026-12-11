@@ -43,7 +43,7 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, bool* bAmbiguous = nullptr);
 
 /** Resolve the input pin on Node that accepts a connection from a source pin of SourceCategory. Null when none fits. */
-UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory);
+UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory, const FString& EdgeType);
 
 /** Connect every edge in the bundle, resolving both endpoints by key and both pins by category. Warns and skips on a miss. */
 void WireQuestEdges(const FQuestDataBundle& Bundle, const TMap<FString, UEdGraphNode*>& NodeByKey,

@@ -225,9 +225,9 @@ void ForEachQuestInstancedChild(
 	}
 }
 
-FString QuestEdgeVerb(FName PinCategory)
+FString QuestEdgeVerb(FName PinCategory, FName TargetCategory)
 {
-	const FString Verb = QuestEdgeVerbs::VerbForPinCategory(PinCategory);
+	const FString Verb = QuestEdgeVerbs::VerbForPinCategory(PinCategory, TargetCategory);
 	// The "wire:" spelling stays HERE rather than in the shared table: it is this path's way of writing down a category it
 	// does not have a verb for, and the import direction has no matching parser for it. An asymmetry worth leaving visible
 	// rather than burying in a table that would then look bidirectional.
@@ -238,9 +238,10 @@ void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraph
 {
 	if (!Node) return;
 	const FString FromKey = Node->QuestGuid.ToString(EGuidFormats::Digits);
+	const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
 	for (const UEdGraphPin* Pin : Node->Pins)
 	{
-		if (!Pin || Pin->Direction != EGPD_Output)
+		if (!Pin || Pin->Direction != EGPD_Output || (Entry && Pin->bOrphanedPin))
 		{
 			continue;
 		}
@@ -256,9 +257,9 @@ void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraph
 			{
 				continue;   // non-questline node downstream - shouldn't occur; skip defensively
 			}
-			const FString Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
+			const FString Type = FString::Printf(TEXT("%s(%s)"),
+				*QuestEdgeVerb(Pin->PinType.PinCategory, Terminal->PinType.PinCategory), *Pin->PinName.ToString());
 			FQuestDataEdge& Edge = OutEdges.Add_GetRef({ FromKey, Type, ToNode->QuestGuid.ToString(EGuidFormats::Digits) });
-			const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
 			if (Entry && Entry->FindExposedSignal(*Pin)) Edge.EntrySignalGuid = Pin->PersistentGuid;
 		}
 	}
@@ -284,10 +285,11 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
 		if (const auto* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), Edge.Type, &bAmbiguous))
 		{
-			Result.Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
+			Result.Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory,
+				QuestEdgeVerbs::ExplicitTargetCategory(Edge.Type)), *Pin->PinName.ToString());
 			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
 		}
-		else if (bIncoming && OutRefusals && (bAmbiguous || (Entry && Edge.Type.StartsWith(TEXT("outcome(")))))
+		else if (bIncoming && OutRefusals && (bAmbiguous || Entry))
 		{
 			OutRefusals->Add(FString::Printf(TEXT("Cannot identify the output '%s' on '%s' for edge to '%s'. Check the source's pin type and signal."),
 				*Edge.Type, *Edge.From, *Edge.To));

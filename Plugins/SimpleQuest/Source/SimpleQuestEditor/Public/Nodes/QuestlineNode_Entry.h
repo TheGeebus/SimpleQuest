@@ -42,6 +42,9 @@ public:
 	UEdGraphPin* FindActiveOutcomePin(const FIncomingSignalPinSpec& Spec) const;
 	const FIncomingSignalPinSpec* FindExposedSignal(const UEdGraphPin& Pin) const;
 
+	/** Reject two sources claiming the same persistent pin, including pins inherited from a live layout. */
+	bool HasConsistentSignalPinOwners(const UQuestlineNode_Entry* Previous = nullptr) const;
+
 	/** Rebind copied pins and specs together when Unreal pastes a local source alongside this Entry. */
 	void RemapLocalIncomingSources(const TMap<FGuid, FGuid>& SourceRemap);
 

@@ -13,6 +13,7 @@
 #include "Resolver/QuestNodeIdentity.h"
 #include "Resolver/QuestRowRestore.h"
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Nodes/QuestlineNode_Entry.h"
 #include "UObject/UnrealType.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
@@ -189,9 +190,11 @@ static UEdGraphPin* ResolvePlannedOutput(UEdGraphNode* Node, const FQuestDataEdg
 {
 	if (!Edge.EntrySignalGuid.IsValid()) return ResolveQuestSourcePin(Node, Edge.Type);
 
-	auto** Match = Node->Pins.FindByPredicate([&Edge](const UEdGraphPin* Pin)
+	const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
+	if (!Entry || !Entry->HasConsistentSignalPinOwners()) return nullptr;
+	auto** Match = Node->Pins.FindByPredicate([&Edge, Entry](const UEdGraphPin* Pin)
 	{
-		return Pin && !Pin->bOrphanedPin && Pin->Direction == EGPD_Output && Pin->PersistentGuid == Edge.EntrySignalGuid;
+		return Pin && Pin->PersistentGuid == Edge.EntrySignalGuid && Entry->FindExposedSignal(*Pin);
 	});
 	return Match ? *Match : nullptr;
 }
@@ -340,7 +343,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
 
 			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
+			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory, Edge.Type) : nullptr;
 			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
 
 			// Break it ONLY when a direct link is what is actually there. The plan's edges are knot-collapsed, so this
@@ -451,7 +454,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		{
 			return C.Kind == EQuestPropertyChangeKind::Edit;
 		});
-		ApplyQuestChangesToObject(Object, Entry.Key, ValueChanges, OutResult.Skipped);
+		OutResult.PropertiesWritten += ApplyQuestChangesToObject(Object, Entry.Key, ValueChanges, OutResult.Skipped);
 	}
 
 	// Add after property writes, when Entry exposes the pins from the source.
@@ -463,7 +466,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
 
 			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
+			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory, Edge.Type) : nullptr;
 			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
 			if (SourcePin->LinkedTo.Contains(DestPin)) { continue; }   // already there; the comparison saw it through knots
 

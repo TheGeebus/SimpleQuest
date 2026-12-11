@@ -14,6 +14,7 @@
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Resolver/QuestDataBundle.h"
+#include "Resolver/QuestEdgeVerbs.h"
 #include "Resolver/QuestInstancedChildren.h"
 #include "Resolver/QuestRowRestore.h"
 #include "SimpleQuestLog.h"
@@ -260,8 +261,16 @@ static FName ResolveDestCategory(FName SourceCategory)
 	return SourceCategory;
 }
 
-UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory)
+UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory, const FString& EdgeType)
 {
+	const FName ExplicitCategory = QuestEdgeVerbs::ExplicitTargetCategory(EdgeType);
+	if (!ExplicitCategory.IsNone())
+	{
+		for (UEdGraphPin* Pin : Node->Pins)
+			if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == ExplicitCategory) return Pin;
+		return nullptr;
+	}
+
 	// 1. Combinator condition input - category-agnostic on the source side (a prereq input accepts outcome,
 	//    activation, or prereq outputs). First free Condition_N (order-free: no per-slot semantics).
 	for (UEdGraphPin* Pin : Node->Pins)
@@ -305,7 +314,7 @@ void WireQuestEdges(const FQuestDataBundle& Bundle, const TMap<FString, UEdGraph
 		}
 		UEdGraphPin* SourcePin = ResolveQuestSourcePin(*FromNode, E.Type);
 		if (!SourcePin) { Warnings.Add(FString::Printf(TEXT("no source pin for edge %s %s"), *E.From, *E.Type)); continue; }
-		UEdGraphPin* DestPin = ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory);
+		UEdGraphPin* DestPin = ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory, E.Type);
 		if (!DestPin) { Warnings.Add(FString::Printf(TEXT("no dest pin for edge -> %s (cat %s)"), *E.To, *SourcePin->PinType.PinCategory.ToString())); continue; }
 
 		SourcePin->MakeLinkTo(DestPin);   // raw link - reconstruct-known-topology, no schema side effects

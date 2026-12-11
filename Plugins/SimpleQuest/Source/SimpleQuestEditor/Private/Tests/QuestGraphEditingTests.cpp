@@ -17,6 +17,7 @@
 #include "Misc/EngineVersionComparison.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/QuestlineNode_Entry.h"
+#include "Nodes/Utility/QuestlineNode_AddFact.h"
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
@@ -1085,7 +1086,9 @@ void FQuestEntryKeepsSourceWire::GetTests(TArray<FString>& Names, TArray<FString
 {
 	Names = Commands = { TEXT("ImportReturnedSources"), TEXT("ClearUnused"), TEXT("DetailsExposure"),
 		TEXT("ApplyJsonFree"), TEXT("ApplyJsonWired"), TEXT("ApplyTsvFree"), TEXT("ApplyTsvWired"),
-		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("DeactivatedOutput"), TEXT("ExternalSourceMoved") };
+		TEXT("ApplyJsonAmbiguousCreate"), TEXT("ApplyTsvAmbiguousCreate"),
+		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("LinkedPlacementsThroughForward"),
+		TEXT("DeactivatedOutput"), TEXT("ExternalSourceMoved") };
 }
 
 bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
@@ -1096,7 +1099,9 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	FCompileFixture Fixture(*PackageName);
 	Fixture.Graph->SetQuestlineID(UniqueID);
 	const bool bApply = Scenario.StartsWith(TEXT("Apply"));
+	const bool bAmbiguousCreate = Scenario.EndsWith(TEXT("AmbiguousCreate"));
 	const bool bEntered = Scenario == TEXT("EnteredRoundTrip");
+	const bool bThroughForward = Scenario == TEXT("LinkedPlacementsThroughForward");
 	const bool bDeactivated = Scenario == TEXT("DeactivatedOutput");
 	const FGameplayTag Solved = bEntered ? TAG_TestEntryOutcome.GetTag() : bDeactivated ? TAG_TestDeactivatedOutcome.GetTag()
 		: FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
@@ -1124,9 +1129,12 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 		auto* Exit = AddNode<UQuestlineNode_Exit>(*Inner);
 		Exit->OutcomeTag = Solved;
 		Source->RebuildOutcomePinsFromInnerGraph();
-		return Wire(EntryOf(Root), TEXT("Entered"), Source) && Wire(EntryOf(Inner), TEXT("Entered"), Work)
-			&& Wire(Work, TEXT("Any Outcome"), Exit, TEXT("Outcome")) && Wire(Source, Solved.GetTagName(), Receiver)
-			? Source : nullptr;
+		if (!Wire(EntryOf(Root), TEXT("Entered"), Source) || !Wire(EntryOf(Inner), TEXT("Entered"), Work)
+			|| !Wire(Work, TEXT("Any Outcome"), Exit, TEXT("Outcome"))) return static_cast<UQuestlineNode_Quest*>(nullptr);
+		if (!bThroughForward) return Wire(Source, Solved.GetTagName(), Receiver) ? Source : nullptr;
+
+		auto* Relay = AddNode<UQuestlineNode_AddFact>(*Root);
+		return Wire(Source, Solved.GetTagName(), Relay, TEXT("Enter")) && Wire(Relay, TEXT("Forward"), Receiver) ? Source : nullptr;
 	};
 	auto* First = AddSource(TEXT("FirstSource"));
 	auto* Second = AddSource(TEXT("SecondSource"));
@@ -1185,8 +1193,24 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 		}));
 		Entry->RefreshOutcomePins();
 		CheckWire(true);
-		return TestTrue(TEXT("The updated source still owns the original route"), PinFor(*First)
-			&& PinFor(*First)->LinkedTo.Contains(TargetInput));
+		if (!TestTrue(TEXT("The updated source still owns the original route"), PinFor(*First)
+			&& PinFor(*First)->LinkedTo.Contains(TargetInput))) return false;
+
+		const auto* MovedSignal = Entry->IncomingSignals.FindByPredicate([&](const auto& Spec)
+		{
+			return Spec.ParentAsset == MovedSource && Spec.SourceNodeGuid == First->QuestGuid;
+		});
+		if (!TestNotNull(TEXT("Find the moved signal"), MovedSignal)) return false;
+		FIncomingSignalPinSpec ReusedSignal = *MovedSignal;
+		ReusedSignal.ParentAsset = OriginalSource;
+		ReusedSignal.PersistentPinGuid.Invalidate();
+		ReusedSignal.CachedSourceLabel = TEXT("ReimportedSource");
+		Entry->IncomingSignals.Add(MoveTemp(ReusedSignal));
+		Entry->RefreshOutcomePins();
+		const auto* ReusedPin = Entry->FindActiveOutcomePin(Entry->IncomingSignals.Last());
+		TestTrue(TEXT("Reusing the old asset path creates a separate unwired pin"),
+			ReusedPin && ReusedPin->PinId != Original && ReusedPin->LinkedTo.IsEmpty());
+		return CheckWire(true);
 	}
 
 	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
@@ -1228,7 +1252,7 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 		return bFirst && bSecond;
 	};
 
-	if (Scenario == TEXT("LinkedPlacements"))
+	if (Scenario == TEXT("LinkedPlacements") || bThroughForward)
 	{
 		FCompileFixture Parent(*(PackageName + TEXT("_Parent")));
 		Parent.Graph->SetQuestlineID(UniqueID + TEXT("_Parent"));
@@ -1253,7 +1277,7 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	{
 		auto* Property = FindFProperty<FBoolProperty>(UQuestlineNode_Entry::StaticClass(), TEXT("bShowDeactivationPins"));
 		if (!Property) return false;
-		for (bool bShow : {true, false})
+		for (bool bShow : {true, false, true})
 		{
 			Entry->PreEditChange(Property);
 			Property->SetPropertyValue_InContainer(Entry, bShow);
@@ -1265,10 +1289,25 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 				return Pin && Pin->PinType.PinCategory == TEXT("QuestDeactivated") && !Pin->bOrphanedPin;
 			}), bShow);
 		}
-		return true;
+		auto** Output = Entry->Pins.FindByPredicate([](const UEdGraphPin* Pin)
+		{
+			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestDeactivated");
+		});
+		auto* Start = AddNode<UQuestlineNode_Step>(*Inner);
+		auto* Stop = AddNode<UQuestlineNode_Step>(*Inner);
+		Start->NodeLabel = FText::FromString(TEXT("StartOnDeactivation"));
+		Stop->NodeLabel = FText::FromString(TEXT("StopOnDeactivation"));
+		for (auto* Step : { Start, Stop })
+		{
+			Step->ObjectiveClass = UCountingQuestObjective::StaticClass();
+			Step->EnsureDeactivationPinsForAutowire();
+		}
+		if (!TestTrue(TEXT("Author both destinations of the deactivation output"),
+			Output && Inner->GetSchema()->TryCreateConnection(*Output, Start->FindPinChecked(TEXT("Activate")))
+			&& Inner->GetSchema()->TryCreateConnection(*Output, Stop->FindPinChecked(TEXT("Deactivate"))))) return false;
 	}
 
-	if (bApply || bEntered)
+	if (bApply || bEntered || bDeactivated)
 	{
 		TFunction<void(UEdGraph*)> AssignMissingGuids = [&](UEdGraph* Level)
 		{
@@ -1285,6 +1324,9 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			}
 		};
 		AssignMissingGuids(Root);
+		if (bAmbiguousCreate && !TestTrue(TEXT("Expose both owners before export"),
+			SetEntryExposure(*Entry, Second->QuestGuid, true))) return false;
+
 		auto& Module = ISimpleQuestEditorModule::Get();
 		const FString Format = Scenario.StartsWith(TEXT("ApplyTsv")) ? TEXT("TSV") : TEXT("JSON");
 		TMap<FString, FString> Files;
@@ -1295,7 +1337,32 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 			AddError(Error);
 			return false;
 		}
-		if (bEntered)
+		if (bAmbiguousCreate)
+		{
+			const FString PreviousKey = Entry->QuestGuid.ToString(EGuidFormats::Digits);
+			const FString NewKey = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+			const FString QualifiedEdge = FString::Printf(TEXT("outcome(%s)"), *PinFor(*First)->PinName.ToString());
+			int32 ChangedKeys = 0;
+			int32 ChangedWires = 0;
+			for (auto& [Name, Text] : Files)
+			{
+				ChangedKeys += Text.ReplaceInline(*PreviousKey, *NewKey, ESearchCase::IgnoreCase);
+				ChangedWires += Text.ReplaceInline(*QualifiedEdge, TEXT("outcome(Solved)"), ESearchCase::CaseSensitive);
+			}
+			if (!TestTrue(TEXT("Export requests a new Entry with an ambiguous outcome"), ChangedKeys >= 2 && ChangedWires == 1))
+				return false;
+
+			FQuestInPlacePlan Plan, Applied;
+			if (!TestTrue(TEXT("Read the replacement from the exported data"),
+				Module.PlanInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, Plan, Error))) return false;
+			TestTrue(TEXT("Refuse an ambiguous pin before the replacement is applied"), !Plan.Refusals.IsEmpty());
+			TestFalse(TEXT("Apply rejects the replacement even with orphan deletion enabled"),
+				Module.ApplyInPlaceImport(Files, Format, Fixture.Graph, nullptr, false, true, Plan, Applied, Error));
+			TestTrue(TEXT("The original Entry stays in the graph"), Inner->Nodes.Contains(Entry));
+			return CheckWire(true);
+		}
+
+		if (bEntered || bDeactivated)
 		{
 			Fixture.Graph->SetQuestlineID(UniqueID + TEXT("_Source"));
 			FString ImportedPath;
@@ -1317,6 +1384,31 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 				IFileManager::Get().DeleteDirectory(*FPaths::GetPath(File));
 				Imported->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
 			};
+			if (bDeactivated)
+			{
+				TArray<UQuestlineNode_Quest*> Containers;
+				Imported->QuestlineEdGraph->GetNodesOfClass(Containers);
+				auto** FoundReceiver = Containers.FindByPredicate([](const UQuestlineNode_Quest* Quest)
+				{
+					return Quest->NodeLabel.ToString() == TEXT("Receiver");
+				});
+				if (!TestTrue(TEXT("Find the imported receiver"), FoundReceiver && (*FoundReceiver)->GetInnerGraph())) return false;
+				TArray<UQuestlineNode_Step*> Steps;
+				(*FoundReceiver)->GetInnerGraph()->GetNodesOfClass(Steps);
+				for (const auto& [Label, Input] : { TPair<FString, FName>{TEXT("StartOnDeactivation"), TEXT("Activate")},
+					TPair<FString, FName>{TEXT("StopOnDeactivation"), TEXT("Deactivate")} })
+				{
+					auto** Step = Steps.FindByPredicate([&Label](const UQuestlineNode_Step* Candidate)
+					{
+						return Candidate->NodeLabel.ToString() == Label;
+					});
+					const auto* Pin = Step ? (*Step)->FindPin(Input, EGPD_Input) : nullptr;
+					TestTrue(*FString::Printf(TEXT("%s keeps input %s"), *Label, *Input.ToString()),
+						Pin && Pin->LinkedTo.Num() == 1 && Pin->LinkedTo[0]->PinType.PinCategory == TEXT("QuestDeactivated"));
+				}
+				return true;
+			}
+
 			const bool bA = PlaysEntryRoute(*this, *Imported, Solved, true, true);
 			const bool bB = PlaysEntryRoute(*this, *Imported, Solved, false, false);
 			return bA && bB;

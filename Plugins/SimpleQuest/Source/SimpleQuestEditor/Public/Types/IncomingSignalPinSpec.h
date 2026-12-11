@@ -59,4 +59,9 @@ struct SIMPLEQUESTEDITOR_API FIncomingSignalPinSpec
 	/** Stable editor pin identity for an external source. UE may rewrite ParentAsset when that asset moves. */
 	UPROPERTY()
 	FGuid PersistentPinGuid;
+
+	bool IsSource(const FSoftObjectPath& Asset, const FGuid& NodeGuid, const FGameplayTag& SignalOutcome) const
+	{
+		return ParentAsset == Asset && SourceNodeGuid == NodeGuid && Outcome == SignalOutcome;
+	}
 };

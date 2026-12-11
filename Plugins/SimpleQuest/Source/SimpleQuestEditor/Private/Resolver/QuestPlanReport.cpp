@@ -196,7 +196,8 @@ namespace
 		{
 			if (A.From != B.From) return A.From < B.From;
 			if (A.Type != B.Type) return A.Type < B.Type;
-			return A.To < B.To;
+			if (A.To != B.To) return A.To < B.To;
+			return A.EntrySignalGuid < B.EntrySignalGuid;
 		});
 		Writer.WriteArrayStart(Field);
 		for (const FQuestDataEdge& Edge : Sorted)
@@ -205,6 +206,7 @@ namespace
 			Writer.WriteValue(TEXT("from"), Edge.From);
 			Writer.WriteValue(TEXT("type"), Edge.Type);
 			Writer.WriteValue(TEXT("to"),   Edge.To);
+			if (Edge.EntrySignalGuid.IsValid()) Writer.WriteValue(TEXT("entrySignal"), Edge.EntrySignalGuid.ToString(EGuidFormats::Digits));
 			Writer.WriteObjectEnd();
 		}
 		Writer.WriteArrayEnd();

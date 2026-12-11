@@ -4,6 +4,9 @@
 #include "Resolver/QuestInPlacePlanner.h"
 
 #include "Quests/QuestlineGraph.h"
+#include "Nodes/QuestlineNode_Entry.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UnrealType.h"
 #include "Resolver/QuestBundleDiff.h"
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestNodeIdentity.h"
@@ -199,7 +202,44 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 		{
 			CollectQuestWireEdges(Pair.Value, *Policy, LiveEdges);
 		}
-		CompareQuestEdges(Bundle.Edges, LiveEdges, GuidByKey, NodeByGuid, OutPlan.AddedEdges, OutPlan.RemovedEdges);
+		// Only Entry has an output whose owner changes with an importable property. Generate its proposed pins
+		// through the same property reader and pin builder as a fresh import, without touching the graph.
+		TArray<TStrongObjectPtr<UQuestlineNode_Entry>> Previews;
+		TMap<FString, UQuestlineNodeBase*> IncomingPinLayouts;
+		for (const FQuestNodePlanEntry& PlanEntry : OutPlan.Entries)
+		{
+			if (PlanEntry.Action != EQuestNodePlanAction::Update) continue;
+			const auto* Live = Cast<UQuestlineNode_Entry>(NodeByGuid.FindRef(PlanEntry.Guid));
+			if (!Live) continue;
+			const auto* Signals = PlanEntry.Changes.FindByPredicate([](const FQuestPropertyChange& Change)
+			{
+				return Change.Property == TEXT("IncomingSignals") && Change.Kind == EQuestPropertyChangeKind::Edit;
+			});
+			if (!Signals) continue;
+			auto* Preview = NewObject<UQuestlineNode_Entry>(GetTransientPackage(), Live->GetClass(), NAME_None, RF_Transient);
+			Previews.Emplace(Preview);
+			const auto* Property = FindFProperty<FArrayProperty>(Live->GetClass(), TEXT("IncomingSignals"));
+			if (!RestoreQuestCell(Property, &Preview->IncomingSignals, Signals->IncomingValue))
+			{
+				OutPlan.Refusals.Add(FString::Printf(TEXT("Cannot restore incoming signals for '%s'."), *PlanEntry.Key));
+				continue;
+			}
+			Preview->bShowDeactivationPins = Live->bShowDeactivationPins;
+			if (const auto* Deactivation = PlanEntry.Changes.FindByPredicate([](const FQuestPropertyChange& Change)
+				{ return Change.Property == TEXT("bShowDeactivationPins") && Change.Kind == EQuestPropertyChangeKind::Edit; }))
+			{
+				const auto* Toggle = FindFProperty<FBoolProperty>(Live->GetClass(), TEXT("bShowDeactivationPins"));
+				if (!RestoreQuestCell(Toggle, &Preview->bShowDeactivationPins, Deactivation->IncomingValue))
+				{
+					OutPlan.Refusals.Add(FString::Printf(TEXT("Cannot restore the deactivation output for '%s'."), *PlanEntry.Key));
+					continue;
+				}
+			}
+			Preview->AllocateDefaultPins();
+			IncomingPinLayouts.Add(PlanEntry.Guid, Preview);
+		}
+		CompareQuestEdges(Bundle.Edges, LiveEdges, GuidByKey, NodeByGuid, OutPlan.AddedEdges, OutPlan.RemovedEdges,
+			&IncomingPinLayouts, &OutPlan.Refusals);
 	}
 
 	/**

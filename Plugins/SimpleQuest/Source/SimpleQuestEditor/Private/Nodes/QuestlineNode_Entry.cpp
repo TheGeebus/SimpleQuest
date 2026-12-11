@@ -358,10 +358,15 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, bShowDeactivationPins))
 	{
 		Modify();
+		UEdGraphPin** Deactivation = Pins.FindByPredicate([](const UEdGraphPin* Pin)
+		{
+			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestDeactivated");
+		});
+		UEdGraphPin* DeactivationPin = Deactivation ? *Deactivation : nullptr;
 
 		if (bShowDeactivationPins)
 		{
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
+			if (UEdGraphPin* Pin = DeactivationPin)
 			{
 				Pin->bOrphanedPin = false;
 			}
@@ -372,7 +377,7 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 		}
 		else
 		{
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
+			if (UEdGraphPin* Pin = DeactivationPin)
 			{
 				if (Pin->LinkedTo.Num() > 0)
 				{

@@ -265,6 +265,7 @@ private:
 	 * SourceFilter on entry destinations so runtime routing can discriminate per-source. Returns NAME_None when the source
 	 * cannot be located (unresolvable asset, missing node, etc.) - caller emits a warning and skips the spec.
 	 */
+	TMap<const UQuestlineGraph*, FString> ActivePlacementPrefixes;
 	FName ResolveSourceFilterTag(const FIncomingSignalPinSpec& Spec, const UQuestlineGraph* ChildAsset) const;
 
 	/**

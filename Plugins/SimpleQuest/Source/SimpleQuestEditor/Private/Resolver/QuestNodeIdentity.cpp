@@ -9,6 +9,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "Graph/QuestlineGraphSchema.h"
 #include "Nodes/QuestlineNodeBase.h"
+#include "Nodes/QuestlineNode_Entry.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Resolver/QuestEdgeVerbs.h"
 #include "Rewards/QuestRewardBase.h"
@@ -256,59 +257,60 @@ void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraph
 				continue;   // non-questline node downstream - shouldn't occur; skip defensively
 			}
 			const FString Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
-			OutEdges.Add({ FromKey, Type, ToNode->QuestGuid.ToString(EGuidFormats::Digits) });
+			FQuestDataEdge& Edge = OutEdges.Add_GetRef({ FromKey, Type, ToNode->QuestGuid.ToString(EGuidFormats::Digits) });
+			const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
+			if (Entry && Entry->FindExposedSignal(*Pin)) Edge.EntrySignalGuid = Pin->PersistentGuid;
 		}
 	}
 }
 
 void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQuestDataEdge>& Live, const TMap<FString, FString>& GuidByKey,
-					   const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FQuestDataEdge>& OutAdded, TArray<FQuestDataEdge>& OutRemoved)
+					   const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FQuestDataEdge>& OutAdded, TArray<FQuestDataEdge>& OutRemoved,
+					   const TMap<FString, UQuestlineNodeBase*>* IncomingPinLayouts, TArray<FString>* OutRefusals)
 {
-	auto Canonical = [&GuidByKey, &NodeByGuid](const FQuestDataEdge& Edge)
+	auto Canonical = [&](const FQuestDataEdge& Edge, bool bIncoming)
 	{
 		const FString* From = GuidByKey.Find(Edge.From);
-		const FString* To   = GuidByKey.Find(Edge.To);
-		const FString FromGuid = From ? *From : Edge.From;
+		const FString* To = GuidByKey.Find(Edge.To);
+		FQuestDataEdge Result{From ? *From : Edge.From, Edge.Type, To ? *To : Edge.To, Edge.EntrySignalGuid};
+		if (Result.EntrySignalGuid.IsValid()) return Result;
 
-		// RESOLVE THE QUALIFIER THE WAY APPLY WILL. A qualifier is a SELECTOR, not a value: "outcome(Solved)" names a
-		// pin by its authored label and "activates()" names a node's primary forward pin, while an edge read off the
-		// graph carries the pin's real FName - which for an outcome is the full tag. Compared as text those never
-		// agree, so a clean re-import reported every wire-bound edge as a removal AND an addition.
-		// Going through ResolveQuestSourcePin is the point rather than an implementation detail: QuestInPlaceApply
-		// calls that same function to execute both the added and the removed edges, so "the differ sees no change"
-		// and "apply would wire the same pin" cannot come apart. Any normalization written fresh here could.
-		// The verb is recomposed from the RESOLVED pin's category rather than reused from the incoming text, so both
-		// sides land on the byte-identical string CollectQuestWireEdges builds.
-		FString Type = Edge.Type;
-		if (const UQuestlineNodeBase* const* Node = NodeByGuid.Find(FromGuid))
+		// Text selectors name a pin in the incoming layout. Existing links already know the physical pin they use.
+		const UQuestlineNodeBase* Node = bIncoming && IncomingPinLayouts ? IncomingPinLayouts->FindRef(Result.From) : nullptr;
+		if (!Node) Node = NodeByGuid.FindRef(Result.From);
+		if (!Node) return Result;
+
+		bool bAmbiguous = false;
+		const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
+		if (const auto* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), Edge.Type, &bAmbiguous))
 		{
-			if (const UEdGraphPin* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(*Node), Edge.Type))
-			{
-				Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
-				if (Type != Edge.Type)
-				{
-					UE_LOG(LogSimpleQuestResolver, Verbose, TEXT("CompareQuestEdges: qualifier '%s' resolved to '%s' on node %s."),
-						*Edge.Type,
-						*Type,
-						*FromGuid);
-				}
-			}
+			Result.Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
+			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
 		}
-		return FQuestDataEdge{ FromGuid, Type, To ? *To : Edge.To };
+		else if (bIncoming && OutRefusals && (bAmbiguous || (Entry && Edge.Type.StartsWith(TEXT("outcome(")))))
+		{
+			OutRefusals->Add(FString::Printf(TEXT("Cannot identify the output '%s' on '%s' for edge to '%s'. Check the source's pin type and signal."),
+				*Edge.Type, *Edge.From, *Edge.To));
+		}
+		return Result;
 	};
-	
-	auto Id       = [](const FQuestDataEdge& E) { return FString::Printf(TEXT("%s|%s|%s"), *E.From, *E.Type, *E.To); };
-	auto IsWiring = [](const FQuestDataEdge& E) { return !E.Type.StartsWith(TEXT("contains(")); };
+
+	auto Id = [](const FQuestDataEdge& Edge)
+	{
+		const FString Source = Edge.EntrySignalGuid.IsValid() ? Edge.EntrySignalGuid.ToString(EGuidFormats::Digits) : Edge.Type;
+		return FString::Printf(TEXT("%s|%s|%s"), *Edge.From, *Source, *Edge.To);
+	};
+	auto IsWiring = [](const FQuestDataEdge& Edge) { return !Edge.Type.StartsWith(TEXT("contains(")); };
 
 	TMap<FString, FQuestDataEdge> LiveById;
 	for (const FQuestDataEdge& Edge : Live)
 	{
-		if (IsWiring(Edge)) { const FQuestDataEdge C = Canonical(Edge); LiveById.Add(Id(C), C); }
+		if (IsWiring(Edge)) { const FQuestDataEdge C = Canonical(Edge, false); LiveById.Add(Id(C), C); }
 	}
 	TMap<FString, FQuestDataEdge> IncomingById;
 	for (const FQuestDataEdge& Edge : Incoming)
 	{
-		if (IsWiring(Edge)) { const FQuestDataEdge C = Canonical(Edge); IncomingById.Add(Id(C), C); }
+		if (IsWiring(Edge)) { const FQuestDataEdge C = Canonical(Edge, true); IncomingById.Add(Id(C), C); }
 	}
 
 	for (const TPair<FString, FQuestDataEdge>& Pair : IncomingById) { if (!LiveById.Contains(Pair.Key))     { OutAdded.Add(Pair.Value); } }

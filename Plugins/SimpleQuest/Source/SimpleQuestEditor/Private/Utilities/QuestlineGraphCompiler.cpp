@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Misc/ScopeExit.h"
 
 #include "GameplayTagsManager.h"
 #include "ISimpleQuestEditorModule.h"
@@ -876,6 +877,10 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 	TArray<FString>& VisitedAssetPaths, TMap<FName, FQuestEntryRouteList>* OutEntryTagsByPath, bool bIncomingResettable)		
 {
     if (!Graph) return {};
+
+	const auto* AssetRoot = Cast<UQuestlineGraph>(Graph->GetOuter());
+	if (AssetRoot) ActivePlacementPrefixes.Add(AssetRoot, TagPrefix);
+	ON_SCOPE_EXIT { if (AssetRoot) ActivePlacementPrefixes.Remove(AssetRoot); };
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_CompileGraph);
 	
@@ -2287,7 +2292,8 @@ FName FQuestlineGraphCompiler::ComputeCompiledTagForContentNode(const UQuestline
 
 	if (LabelsTopDown.IsEmpty()) return NAME_None;
 
-	const FString AssetPrefix = SanitizeTagSegment(ContainingAsset->GetQuestlineID().IsEmpty() ? ContainingAsset->GetName() : ContainingAsset->GetQuestlineID());
+	const FString* PlacementPrefix = ActivePlacementPrefixes.Find(ContainingAsset);
+	const FString AssetPrefix = PlacementPrefix ? *PlacementPrefix : SanitizeTagSegment(ContainingAsset->GetEffectiveID());
 	return FQuestTagComposer::MakeIdentityTag(AssetPrefix, LabelsTopDown);
 }
 

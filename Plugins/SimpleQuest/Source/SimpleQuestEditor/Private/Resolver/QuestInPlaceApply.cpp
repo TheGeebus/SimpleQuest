@@ -185,6 +185,17 @@ static UEdGraph* ResolveLevelGraph(UQuestlineGraph& Target, const FString& Level
 	return nullptr;
 }
 
+static UEdGraphPin* ResolvePlannedOutput(UEdGraphNode* Node, const FQuestDataEdge& Edge)
+{
+	if (!Edge.EntrySignalGuid.IsValid()) return ResolveQuestSourcePin(Node, Edge.Type);
+
+	auto** Match = Node->Pins.FindByPredicate([&Edge](const UEdGraphPin* Pin)
+	{
+		return Pin && !Pin->bOrphanedPin && Pin->Direction == EGPD_Output && Pin->PersistentGuid == Edge.EntrySignalGuid;
+	});
+	return Match ? *Match : nullptr;
+}
+
 void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle, const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestApplyResult& OutResult, const FQuestApplyOptions& Options)
 {
 	// A plan carrying refusals or contested keys is untrustworthy in ANY part - those say the planner could not describe
@@ -320,7 +331,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 	}
 	OutResult.Skipped.Append(SpawnWarnings);
 
-	// WIRING, after creation so both endpoints of a new relationship exist.
+	// Remove old wires while their Entry pins still describe the original graph.
 	{
 		for (const FQuestDataEdge& Edge : Plan.RemovedEdges)
 		{
@@ -328,7 +339,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
 			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
 
-			UEdGraphPin* SourcePin = ResolveQuestSourcePin(*FromNode, Edge.Type);
+			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
 			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
 			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
 
@@ -348,25 +359,9 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			++OutResult.EdgesChanged;
 		}
 
-		for (const FQuestDataEdge& Edge : Plan.AddedEdges)
-		{
-			UEdGraphNode* const* FromNode = NodeByKey.Find(Edge.From);
-			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
-			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
-
-			UEdGraphPin* SourcePin = ResolveQuestSourcePin(*FromNode, Edge.Type);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
-			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
-			if (SourcePin->LinkedTo.Contains(DestPin)) { continue; }   // already there; the comparison saw it through knots
-
-			(*FromNode)->Modify();
-			(*ToNode)->Modify();
-			SourcePin->MakeLinkTo(DestPin);
-			++OutResult.EdgesChanged;
-		}
 	}
 
-	// DELETION LAST, and only when explicitly permitted. This is the one operation here that destroys authored work, so
+	// Delete orphaned nodes only when explicitly permitted. This is the one operation here that destroys authored work, so
 	// it is opt-in twice: the plan reports an orphan whatever the setting, and removal happens only if asked. The plan has
 	// already scoped orphans to levels the source DECLARES - a source describing one container says nothing about the
 	// rest of the asset - and this honours that scoping rather than re-deriving it, which is where it would drift.
@@ -457,6 +452,26 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			return C.Kind == EQuestPropertyChangeKind::Edit;
 		});
 		ApplyQuestChangesToObject(Object, Entry.Key, ValueChanges, OutResult.Skipped);
+	}
+
+	// Add after property writes, when Entry exposes the pins from the source.
+	{
+		for (const FQuestDataEdge& Edge : Plan.AddedEdges)
+		{
+			UEdGraphNode* const* FromNode = NodeByKey.Find(Edge.From);
+			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
+			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
+
+			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
+			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
+			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
+			if (SourcePin->LinkedTo.Contains(DestPin)) { continue; }   // already there; the comparison saw it through knots
+
+			(*FromNode)->Modify();
+			(*ToNode)->Modify();
+			SourcePin->MakeLinkTo(DestPin);
+			++OutResult.EdgesChanged;
+		}
 	}
 
 	// ONE notify for the whole apply, rather than one per pass. Only AddNode / RemoveNode tell the editor anything on

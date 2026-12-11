@@ -128,5 +128,7 @@ void CompareQuestEdges(
     const TMap<FString, FString>& GuidByKey,
     const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid,
     TArray<FQuestDataEdge>& OutAdded,
-    TArray<FQuestDataEdge>& OutRemoved);
+    TArray<FQuestDataEdge>& OutRemoved,
+    const TMap<FString, UQuestlineNodeBase*>* IncomingPinLayouts = nullptr,
+    TArray<FString>* OutRefusals = nullptr);
 

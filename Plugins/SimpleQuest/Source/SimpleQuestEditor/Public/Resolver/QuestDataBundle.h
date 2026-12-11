@@ -51,6 +51,9 @@ struct FQuestDataEdge
 	FString From;
 	FString Type;
 	FString To;
+
+	/** In-place planning only. The wire formats continue to store the selector in Type. */
+	FGuid EntrySignalGuid;
 };
 
 // Everything a provider produces/consumes and the routing core emits/ingests. TablesByType is keyed by the snake_cased

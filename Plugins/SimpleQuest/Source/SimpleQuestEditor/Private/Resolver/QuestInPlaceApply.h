@@ -3,7 +3,7 @@
 
 #pragma once
 
-// Execute a plan against the asset it was computed for: create, move, refresh, wire, delete, write - in that order,
+// Execute a plan against the asset it was computed for: create, move, refresh, disconnect, delete, write, connect - in that order,
 // because each pass depends on the previous one having finished. Refuses wholesale on any refusal or contested key
 // rather than applying the clean part, so a rejected import leaves the asset exactly as it was.
 

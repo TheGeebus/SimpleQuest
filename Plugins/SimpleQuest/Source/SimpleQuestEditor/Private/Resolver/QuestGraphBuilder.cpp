@@ -193,11 +193,9 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 	}
 }
 
-UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType)
+UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, bool* bAmbiguous)
 {
-	// EdgeType is "verb(PinName)" - split it. An EMPTY PinName means "the node's default output of this verb's kind",
-	// which is how a studio's row-adjacent wire column ("next") addresses Entry/Step/Exit uniformly without knowing
-	// that each names its forward pin differently.
+	if (bAmbiguous) *bAmbiguous = false;
 	FString Verb = EdgeType;
 	FString PinName;
 	int32 Open, Close;
@@ -206,40 +204,45 @@ UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType)
 		Verb = EdgeType.Left(Open);
 		PinName = EdgeType.Mid(Open + 1, Close - Open - 1);
 	}
+	const FName Category = FSimpleQuestEditorUtilities::PinCategoryForEdgeVerb(Verb);
+	if (Category.IsNone()) return nullptr;
 
-	if (!PinName.IsEmpty())
+	bool bMultiple = false;
+	auto FindOutput = [&](auto Matches) -> UEdGraphPin*
 	{
-		// Exact pin name first - that's what our own export writes, so the round-trip is untouched.
+		UEdGraphPin* Match = nullptr;
 		for (UEdGraphPin* Pin : Node->Pins)
 		{
-			if (Pin && Pin->Direction == EGPD_Output && Pin->PinName.ToString() == PinName) return Pin;
-		}
-		// Legacy spelling: exports written before the AND combinator's output was renamed carry "feeds-prereq(Out)".
-		// Resolve it to the pin that now holds that name, so old data still wires without an edit pass.
-		if (PinName == TEXT("Out"))
-		{
-			for (UEdGraphPin* Pin : Node->Pins)
+			if (!Pin || Pin->Direction != EGPD_Output || Pin->bOrphanedPin || Pin->PinType.PinCategory != Category || !Matches(*Pin)) continue;
+			if (PinName.IsEmpty()) return Pin; // Unqualified selectors still mean the primary output of this type.
+			if (Match)
 			{
-				if (Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestPrerequisite") && Pin->PinName == TEXT("PrereqOut")) return Pin;
+				bMultiple = true;
+				return nullptr;
 			}
+			Match = Pin;
 		}
+		return Match;
+	};
 
-		// Then the OUTCOME LABEL form: an outcome pin's name is the full tag, but a studio authors (and the mapping
-		// panel offers) the namespace-stripped label. Computing the same label from each pin makes the two agree,
-		// and keeping the authored sub-hierarchy means "Combat.Won" never collides with "Social.Won".
-		for (UEdGraphPin* Pin : Node->Pins)
-			if (Pin && Pin->Direction == EGPD_Output
-				&& FSimpleQuestEditorUtilities::GetOutcomeLabel(Pin->PinName).ToString() == PinName) return Pin;
-
-		return nullptr;
+	UEdGraphPin* Match = FindOutput([&](const UEdGraphPin& Pin)
+	{
+		return PinName.IsEmpty() || Pin.PinName.ToString() == PinName;
+	});
+	if (!Match && !bMultiple && PinName == TEXT("Out") && Category == TEXT("QuestPrerequisite"))
+	{
+		// Exports preceding the AND combinator rename used feeds-prereq(Out).
+		Match = FindOutput([](const UEdGraphPin& Pin) { return Pin.PinName == TEXT("PrereqOut"); });
 	}
-
-	// Unqualified: first output pin of the verb's category - the node's primary forward wire by pin-creation order.
-	const FName WantCategory = FSimpleQuestEditorUtilities::PinCategoryForEdgeVerb(Verb);
-	if (WantCategory.IsNone()) return nullptr;
-	for (UEdGraphPin* Pin : Node->Pins)
-		if (Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == WantCategory) return Pin;
-	return nullptr;
+	if (!Match && !bMultiple && Category == TEXT("QuestOutcome"))
+	{
+		Match = FindOutput([&](const UEdGraphPin& Pin)
+		{
+			return FSimpleQuestEditorUtilities::GetOutcomeLabel(Pin.PinName).ToString() == PinName;
+		});
+	}
+	if (bAmbiguous) *bAmbiguous = bMultiple;
+	return Match;
 }
 
 /**

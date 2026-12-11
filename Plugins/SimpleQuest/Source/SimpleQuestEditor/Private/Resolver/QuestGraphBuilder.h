@@ -40,7 +40,7 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 						  const TMap<FString, UEdGraphNode*>& NodeByKey, TArray<FString>& Warnings);
 
 /** Resolve an edge's "verb(qualifier)" form to the output pin on Node that it names. Null when no pin matches. */
-UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType);
+UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, bool* bAmbiguous = nullptr);
 
 /** Resolve the input pin on Node that accepts a connection from a source pin of SourceCategory. Null when none fits. */
 UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory);

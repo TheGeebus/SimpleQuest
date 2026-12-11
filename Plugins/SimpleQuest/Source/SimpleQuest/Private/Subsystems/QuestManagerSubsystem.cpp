@@ -358,6 +358,13 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
 {
     if (!Graph) return;
 
+    FQuestlineRegistration& Registration = RegisteredQuestlines.FindOrAdd(Graph);
+    if (Registration.NodeKeys.IsEmpty())
+    {
+        Registration.Identity = Graph->GetIdentityTag();
+        Registration.bReplay = Graph->IsCompiledResettableReplay();
+    }
+
     // Register this graph under its identity tag so questline-level reward delivery (PublishGraphResolutions) can resolve
     // a resolution's GraphTag back to the asset and read its QuestlineRewards. Read the identity the compiler stamped
     // rather than recomposing it: the old composition used the RAW QuestlineID, so a questline relying on the documented
@@ -429,6 +436,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
                 }
             }
             RegisterLoadedNodeInstance(Pair.Key, Instance);
+            RegisteredQuestlines.FindChecked(Graph).NodeKeys.Add(Pair.Key);
             Instance->RegisterWithGameInstance(GetGameInstance());
             Instance->OnRegisteredWithManager();
             Instance->OnNodeCompleted.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeCompleted);
@@ -820,14 +828,13 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
         return;
     }
 
-    // This graph's REGISTERED instances only. A key registered to a different instance belongs to whichever graph
-    // registered it first (a rule monitor shared across graphs), so it is that graph's to end.
+    const FQuestlineRegistration* Registration = RegisteredQuestlines.Find(Graph);
     TArray<UQuestNodeBase*> Instances;
-    for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Graph->GetCompiledNodes())
+    if (Registration)
     {
-        if (Pair.Value && LoadedNodeInstances.FindRef(Pair.Key) == Pair.Value)
+        for (const FName Tag : Registration->NodeKeys)
         {
-            Instances.AddUnique(Pair.Value.Get());
+            if (UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(Tag)) Instances.AddUnique(Instance);
         }
     }
     if (Instances.IsEmpty())
@@ -837,7 +844,8 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
         return;
     }
 
-    const FGameplayTag IdentityTag = Graph->GetIdentityTag();
+    const FGameplayTag IdentityTag = Registration->Identity;
+    const bool bReplay = Registration->bReplay;
     TArray<FGameplayTag> IdentityTags;
     if (IdentityTag.IsValid()) IdentityTags.Add(IdentityTag);
 
@@ -855,7 +863,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 
     // The run is over; whether the questline can START again is its own setting, not this call's. Said here, where the
     // designer acted, and not only in the skip line a later Start Questline prints.
-    if (!Graph->IsCompiledResettableReplay() && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
+    if (!bReplay && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
     {
         UE_LOG(LogSimpleQuestActivation, Log,
             TEXT("EndQuestlineRun: '%s' has Resettable Replay off, so a later Start Questline will skip it as already started. ")

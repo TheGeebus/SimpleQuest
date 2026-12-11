@@ -365,6 +365,10 @@ public:
      */
     UPROPERTY(Transient)
     TMap<FName, TObjectPtr<UEdGraphNode>> CompiledEditorNodes;
+
+    /** Source assets of the identities embedded by the last successful compile. Used by editor validation only. */
+    UPROPERTY()
+    TMap<FName, FSoftObjectPath> CompiledPlacementOwners;
 #endif
 
 };

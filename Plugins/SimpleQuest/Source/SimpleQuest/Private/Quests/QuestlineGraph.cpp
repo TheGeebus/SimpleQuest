@@ -30,6 +30,19 @@ void UQuestlineGraph::GetAssetRegistryTags(FAssetRegistryTagsContext Context) co
 		Context.AddTag(FAssetRegistryTag(TEXT("CompiledIdentityTag"), CompiledIdentityTag.ToString(), FAssetRegistryTag::TT_Hidden));
 	}
 
+#if WITH_EDITORONLY_DATA
+	if (!CompiledPlacementOwners.IsEmpty())
+	{
+		TArray<FString> Owners;
+		for (const auto& [Identity, Path] : CompiledPlacementOwners)
+		{
+			Owners.Add(Identity.ToString() + TEXT("=") + Path.ToString());
+		}
+		Owners.Sort();
+		Context.AddTag(FAssetRegistryTag(TEXT("CompiledPlacementOwners"), FString::Join(Owners, TEXT("|")), FAssetRegistryTag::TT_Hidden));
+	}
+#endif
+
 	// Publish DisplayName so content-browser tooltips and similar surfaces can show it without loading the asset.
 	// Empty when no DisplayName is set - consumers fall back to the asset's short name.
 	Context.AddTag(FAssetRegistryTag(TEXT("DisplayName"), DisplayName.ToString(), FAssetRegistryTag::TT_Alphabetical));

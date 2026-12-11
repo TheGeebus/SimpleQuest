@@ -922,9 +922,7 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 
 			if (bSuccess)
 			{
-				AllRenames.Append(Compiler->GetDetectedRenames());
 				++SuccessCount;
-				AccumulateCompiledDisplay(Graph);   // in-memory; coalesced to one ini write in EndCompileBatch
 
 				UPackage* Package = Graph->GetOutermost();
 				Package->MarkPackageDirty();
@@ -940,6 +938,9 @@ void FSimpleQuestEditor::CompileAllQuestlineGraphs()
 
 				if (bSaved)
 				{
+					FAssetRegistryModule::AssetsSaved({FAssetData(Graph)});
+					AllRenames.Append(Compiler->GetDetectedRenames());
+					AccumulateCompiledDisplay(Graph);
 					QuestlineCompiledDelegate.Broadcast(Package->GetName(), true);
 				}
 				else

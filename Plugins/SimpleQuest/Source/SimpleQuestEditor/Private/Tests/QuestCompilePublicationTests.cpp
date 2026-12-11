@@ -22,6 +22,7 @@
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Nodes/Utility/QuestlineNode_AddFact.h"
 #include "Quests/QuestNodeBase.h"
 #include "Quests/Types/QuestResolutionRecord.h"
 #include "Rewards/XPReward.h"
@@ -123,6 +124,60 @@ namespace QuestCompilePublicationTests
 		const auto Save = FInputBindingManager::Get().FindCommandInContext(TEXT("AssetEditor"), TEXT("SaveAsset"));
 		TGuardValue<bool> ScriptSave(GIsRunningUnattendedScript, true);
 		return Instance && Save && static_cast<FQuestlineGraphEditor*>(Instance)->GetToolkitCommands()->TryExecuteAction(Save.ToSharedRef());
+	}
+}
+
+
+namespace QuestCompilePublicationTests
+{
+	UEdGraphNode* EntryOf(UEdGraph& Graph)
+	{
+		TArray<UQuestlineNode_Entry*> Entries;
+		Graph.GetNodesOfClass(Entries);
+		return Entries.Num() == 1 ? Entries[0] : nullptr;
+	}
+
+	bool Wire(UEdGraphNode* From, FName Output, UEdGraphNode* To, FName Input)
+	{
+		return From && To && From->GetSchema()->TryCreateConnection(
+			From->FindPin(Output, EGPD_Output), To->FindPin(Input, EGPD_Input));
+	}
+
+	UQuestlineNode_Step* StartFirst(UQuestlineGraph& Graph)
+	{
+		auto* Root = Graph.QuestlineEdGraph.Get();
+		TArray<UQuestlineNode_Step*> Steps;
+		Root->GetNodesOfClass(Steps);
+		return Steps.Num() == 2 && Wire(EntryOf(*Root), TEXT("Entered"), Steps[0], TEXT("Activate")) ? Steps[0] : nullptr;
+	}
+
+	FGuid AddXP(UQuestlineGraph& Graph, FGameplayTag Outcome, int32 Amount)
+	{
+		auto* Reward = NewObject<UXPReward>(&Graph);
+		Reward->RewardGuid = FGuid::NewGuid();
+		FindFProperty<FIntProperty>(UXPReward::StaticClass(), TEXT("Amount"))->SetPropertyValue_InContainer(Reward, Amount);
+		Graph.QuestlineRewards.FindOrAdd(Outcome).Rewards.Add(Reward);
+		return Reward->RewardGuid;
+	}
+
+	bool Complete(const FQuestWorld& Game, const UQuestlineGraph& Graph, const TCHAR* Label, FGameplayTag Solved)
+	{
+		auto* Objective = USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(Game.World, StepTag(Graph, Label));
+		auto* Function = Objective ? Objective->FindFunction(TEXT("CompleteObjectiveWithOutcome")) : nullptr;
+		const auto* Field = Function ? FindFProperty<FStructProperty>(Function, TEXT("OutcomeTag")) : nullptr;
+		if (!Field) return false;
+		FStructOnScope Arguments(Function);
+		*Field->ContainerPtrToValuePtr<FGameplayTag>(Arguments.GetStructMemory()) = Solved;
+		Objective->ProcessEvent(Function, Arguments.GetStructMemory());
+		return true;
+	}
+
+	void ObserveXP(const FQuestWorld& Game, UQuestCompileRewardObserver& Observer, FGuid Reward)
+	{
+		Observer.ExpectedReward = Reward;
+		Game.Instance->GetSubsystem<USignalSubsystem>()->SubscribeMessage(
+			FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Reward.Experience")),
+			&Observer, &UQuestCompileRewardObserver::OnReward);
 	}
 }
 
@@ -472,6 +527,315 @@ bool FQuestCompileReservesPublishedID::RunTest(const FString&)
 		TestTrue(TEXT("The new owner's step starts independently"), Game.IsActive(*B.Graph, TEXT("Second")));
 	}
 	return true;
+}
+
+
+// REQ-NARRATIVE-AUTHORING. A linked placement cannot publish another asset's identity or reward.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestLinkedIdentityOwnership, "SimpleQuest.Compile.LinkedIdentityOwnership",
+	QuestCompilePublicationTests::Flags)
+bool FQuestLinkedIdentityOwnership::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	const FString Dir = TEXT("/Game/SimpleQuestAutomation/") + UniqueName() + TEXT("/");
+	QuestTestFixtures::FCompileFixture Owner(*(Dir + TEXT("Owner")));
+	QuestTestFixtures::FCompileFixture Child(*(Dir + TEXT("Child")));
+	QuestTestFixtures::FCompileFixture Parent(*(Dir + TEXT("Parent")));
+	const FString OwnerID = UniqueName();
+	const FString OldID = UniqueName();
+	Owner.Graph->SetQuestlineID(OwnerID);
+	Child.Graph->SetQuestlineID(OldID);
+	Parent.Graph->SetQuestlineID(UniqueName());
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto Build = [&](UQuestlineGraph& Graph)
+	{
+		auto* Step = StartFirst(Graph);
+		auto* Exit = AddNode<UQuestlineNode_Exit>(*Graph.QuestlineEdGraph);
+		Exit->OutcomeTag = Solved;
+		return Wire(Step, TEXT("Any Outcome"), Exit, TEXT("Outcome"));
+	};
+	if (!TestTrue(TEXT("Independent reward routes"), Build(*Owner.Graph) && Build(*Child.Graph))) return false;
+	const FGuid OwnerReward = AddXP(*Owner.Graph, Solved, 10);
+	const FGuid ChildReward = AddXP(*Child.Graph, Solved, 50);
+	auto* ParentRoot = Parent.Graph->QuestlineEdGraph.Get();
+	for (const TCHAR* Label : {TEXT("FirstPlacement"), TEXT("SecondPlacement")})
+	{
+		auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(*ParentRoot);
+		Placement->NodeLabel = FText::FromString(Label);
+		Placement->LinkedGraph = Child.Graph;
+		Placement->RebuildOutcomePinsFromLinkedGraph();
+		if (FCString::Strcmp(Label, TEXT("FirstPlacement")) == 0
+			&& !TestTrue(TEXT("Enter the linked quest"), Wire(EntryOf(*ParentRoot), TEXT("Entered"), Placement, TEXT("Activate")))) return false;
+	}
+	FAssetRegistryModule::AssetCreated(Owner.Graph);
+	FAssetRegistryModule::AssetCreated(Child.Graph);
+	FAssetRegistryModule::AssetCreated(Parent.Graph);
+	ON_SCOPE_EXIT
+	{
+		FAssetRegistryModule::AssetDeleted(Parent.Graph);
+		FAssetRegistryModule::AssetDeleted(Child.Graph);
+		FAssetRegistryModule::AssetDeleted(Owner.Graph);
+	};
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Published owner and two placements of the same child"), Compiler.Compile(Owner.Graph)
+		&& Compiler.Compile(Child.Graph) && Compiler.Compile(Parent.Graph))) return false;
+	const auto OldNodes = Parent.Graph->GetCompiledNodes();
+	Child.Graph->SetQuestlineID(OwnerID);
+	AddExpectedError(TEXT("is already used"), EAutomationExpectedErrorFlags::Contains, 0);
+	TestFalse(TEXT("The direct compile rejects the occupied identity"), Compiler.Compile(Child.Graph));
+	TestFalse(TEXT("The parent also rejects the occupied identity"), Compiler.Compile(Parent.Graph));
+	for (const auto& Pair : OldNodes)
+		TestTrue(TEXT("The parent keeps its published nodes"), Parent.Graph->GetCompiledNodes().FindRef(Pair.Key) == Pair.Value);
+
+	for (bool bOwnerFirst : {true, false})
+	{
+		const FQuestWorld Game;
+		TStrongObjectPtr<UQuestCompileRewardObserver> OwnerXP(NewObject<UQuestCompileRewardObserver>());
+		TStrongObjectPtr<UQuestCompileRewardObserver> ChildXP(NewObject<UQuestCompileRewardObserver>());
+		ObserveXP(Game, *OwnerXP, OwnerReward);
+		ObserveXP(Game, *ChildXP, ChildReward);
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, bOwnerFirst ? Owner.Graph : Parent.Graph);
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, bOwnerFirst ? Parent.Graph : Owner.Graph);
+		TestTrue(TEXT("The existing run completes"), Complete(Game, *Owner.Graph, TEXT("First"), Solved));
+		TestEqual(TEXT("Only the owner's reward is granted for its completion"), OwnerXP->Grants, 1);
+		TestEqual(TEXT("No reward from the linked graph yet"), ChildXP->Grants, 0);
+		TestTrue(TEXT("The last working linked route completes"), Complete(Game, *Parent.Graph, TEXT("FirstPlacement.First"), Solved));
+		TestEqual(TEXT("The linked graph still grants its own reward"), ChildXP->Grants, 1);
+	}
+	return true;
+}
+
+// REQ-NARRATIVE-AUTHORING. The saved parent keeps its embedded identity until republished.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestSavedPlacementOwnsID, "SimpleQuest.Compile.SavedPlacementReservesIdentity",
+	QuestCompilePublicationTests::Flags)
+bool FQuestSavedPlacementOwnsID::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	const FString Dir = TEXT("/Game/SimpleQuestAutomation/") + UniqueName() + TEXT("/");
+	QuestTestFixtures::FCompileFixture Child(*(Dir + TEXT("Child")));
+	QuestTestFixtures::FCompileFixture Parent(*(Dir + TEXT("Parent")));
+	QuestTestFixtures::FCompileFixture Applicant(*(Dir + TEXT("Applicant")));
+	const FString OldID = UniqueName();
+	Child.Graph->SetQuestlineID(OldID);
+	TArray<UQuestlineNode_Step*> ChildSteps;
+	Child.Graph->QuestlineEdGraph->GetNodesOfClass(ChildSteps);
+	for (auto* Step : ChildSteps) Step->DisplayData = nullptr;
+	Parent.Graph->SetQuestlineID(UniqueName());
+	Applicant.Graph->SetQuestlineID(UniqueName());
+	auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(*Parent.Graph->QuestlineEdGraph);
+	Placement->NodeLabel = FText::FromString(TEXT("Placement"));
+	Placement->LinkedGraph = Child.Graph;
+	Placement->RebuildOutcomePinsFromLinkedGraph();
+	const FString Filename = FPackageName::LongPackageNameToFilename(Parent.Package->GetName(),
+		FPackageName::GetAssetPackageExtension());
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+	FAssetRegistryModule::AssetCreated(Parent.Graph);
+	FAssetRegistryModule::AssetCreated(Child.Graph);
+	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	ON_SCOPE_EXIT
+	{
+		Editors->CloseAllEditorsForAsset(Parent.Graph);
+		FAssetRegistryModule::AssetDeleted(Child.Graph);
+		ResetLoaders(Parent.Package);
+		FAssetRegistryModule::PackageDeleted(Parent.Package);
+		IFileManager::Get().Delete(*Filename);
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename));
+	};
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Save the old placement from the editor"), Editors->OpenEditorForAsset(Parent.Graph)
+		&& SaveThroughEditor(*Editors, *Parent.Graph) && FPaths::FileExists(Filename))) return false;
+	Child.Graph->SetQuestlineID(UniqueName());
+	if (!TestTrue(TEXT("The child can publish under a new ID"), Compiler.Compile(Child.Graph))) return false;
+	Applicant.Graph->SetQuestlineID(OldID);
+	AddExpectedError(TEXT("is already used"), EAutomationExpectedErrorFlags::Contains, 0);
+	TestFalse(TEXT("Another asset cannot steal the ID of the saved placement"), Compiler.Compile(Applicant.Graph));
+	if (!TestTrue(TEXT("Republish and save the parent"), SaveThroughEditor(*Editors, *Parent.Graph))) return false;
+	TestTrue(TEXT("The retired ID is usable after its last placement is saved"), Compiler.Compile(Applicant.Graph));
+	return true;
+}
+
+// REQ-NARRATIVE-AUTHORING. A completion crossing a utility node is still the same completion.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompileOverlappingForwardExit, "SimpleQuest.Compile.RefusesOverlappingForwardExit",
+	QuestCompilePublicationTests::Flags)
+bool FQuestCompileOverlappingForwardExit::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	QuestTestFixtures::FCompileFixture Fixture(*(TEXT("/Temp/") + UniqueName()));
+	Fixture.Graph->SetQuestlineID(UniqueName());
+	UEdGraph* Root = Fixture.Graph->QuestlineEdGraph;
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto* Step = StartFirst(*Fixture.Graph);
+	auto* DirectExit = AddNode<UQuestlineNode_Exit>(*Root);
+	auto* ForwardExit = AddNode<UQuestlineNode_Exit>(*Root);
+	auto* AddFact = AddNode<UQuestlineNode_AddFact>(*Root);
+	DirectExit->OutcomeTag = ForwardExit->OutcomeTag = Solved;
+	if (!Step) return false;
+	Step->ObjectiveClass = UQuestCompileSolvedObjective::StaticClass();
+	Step->RefreshOutcomePins();
+	auto* Specific = Step->FindPin(Solved.GetTagName(), EGPD_Output);
+	if (!TestNotNull(TEXT("The objective exposes the named Solved output"), Specific)) return false;
+	if (!TestTrue(TEXT("Different exit nodes use the same authored outcome"),
+		Wire(Step, TEXT("Any Outcome"), DirectExit, TEXT("Outcome")) &&
+		Wire(Step, Solved.GetTagName(), AddFact, TEXT("Enter")) &&
+		Wire(AddFact, TEXT("Forward"), ForwardExit, TEXT("Outcome")))) return false;
+
+	const FGuid Reward = AddXP(*Fixture.Graph, Solved, 5);
+	FQuestlineGraphCompiler Compiler;
+	AddExpectedError(TEXT("reaches a questline end node"), EAutomationExpectedErrorFlags::Contains, 0);
+	for (int32 Attempt = 0; Attempt != 2; ++Attempt)
+	{
+		TestFalse(TEXT("The overlapping routes must be rejected before publication"), Compiler.Compile(Fixture.Graph));
+		TestTrue(TEXT("A failed first compile never publishes its ID"), Fixture.Graph->GetCompiledIdentityTag().IsNone());
+	}
+
+	auto* Any = Step->FindPinChecked(TEXT("Any Outcome"));
+	Any->BreakAllPinLinks();
+	for (bool bThroughForward : {true, false})
+	{
+		if (!bThroughForward)
+		{
+			Specific->BreakAllPinLinks();
+			if (!Wire(Step, TEXT("Any Outcome"), DirectExit, TEXT("Outcome"))) return false;
+		}
+		if (!TestTrue(TEXT("Either route compiles on its own"), Compiler.Compile(Fixture.Graph))) return false;
+		const FQuestWorld Game;
+		TStrongObjectPtr<UQuestCompileRewardObserver> Observer(NewObject<UQuestCompileRewardObserver>());
+		ObserveXP(Game, *Observer, Reward);
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Fixture.Graph);
+		TestTrue(TEXT("Complete the active objective"), Complete(Game, *Fixture.Graph, TEXT("First"), Solved));
+		auto* State = Game.Instance->GetSubsystem<UQuestStateSubsystem>();
+		const auto* Record = State->GetQuestResolution(Fixture.Graph->GetIdentityTag());
+		TestTrue(TEXT("One completion under the questline identity"), Record && Record->GetCount() == 1);
+		TestEqual(TEXT("One reward for one completion"), Observer->Grants, 1);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestEndAfterRecompile, "SimpleQuest.Compile.EndRunAfterRecompile",
+	QuestCompilePublicationTests::Flags)
+bool FQuestEndAfterRecompile::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	QuestTestFixtures::FCompileFixture A(*(TEXT("/Temp/") + UniqueName()));
+	QuestTestFixtures::FCompileFixture B(*(TEXT("/Temp/") + UniqueName()));
+	A.Graph->SetQuestlineID(UniqueName());
+	B.Graph->SetQuestlineID(UniqueName());
+	SetReplay(*A.Graph, true);
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Two independent quests have playable entries"), StartFirst(*A.Graph) && StartFirst(*B.Graph)
+		&& Compiler.Compile(A.Graph) && Compiler.Compile(B.Graph))) return false;
+	const FQuestWorld Game;
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, A.Graph);
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, B.Graph);
+	if (!TestTrue(TEXT("Both objectives are active"), Game.IsActive(*A.Graph, TEXT("First")) && Game.IsActive(*B.Graph, TEXT("First")))) return false;
+	if (!TestTrue(TEXT("The same asset can be compiled again"), Compiler.Compile(A.Graph))) return false;
+	USimpleQuestBlueprintLibrary::EndQuestlineRun(Game.World, A.Graph);
+	TestFalse(TEXT("End releases the objective held by the current game instance"), Game.IsActive(*A.Graph, TEXT("First")));
+	TestTrue(TEXT("The other quest is still playing"), Game.IsActive(*B.Graph, TEXT("First")));
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, A.Graph);
+	return TestTrue(TEXT("The replayable quest can start again"), Game.IsActive(*A.Graph, TEXT("First")));
+}
+
+namespace QuestCompilePublicationTests
+{
+	class FFilteringCompiler : public FQuestlineGraphCompiler
+	{
+	public:
+		explicit FFilteringCompiler(UQuestlineGraph& InAsset) : Asset(InAsset) {}
+		UQuestlineGraph& Asset;
+		bool bReceivedAsset = false;
+
+	protected:
+		void RegisterCompiledTags(UQuestlineGraph* Graph) override
+		{
+			bReceivedAsset = Graph == &Asset && !Graph->HasAnyFlags(RF_Transient) && Graph->QuestlineEdGraph != nullptr;
+			FQuestlineGraphCompiler::RegisterCompiledTags(Graph);
+		}
+
+		void ResolvePinToTags(UEdGraphPin* Pin, const FString& Prefix,
+			const TMap<FName, TArray<FQuestBoundaryCompletion>>& Boundaries, TArray<FString>& Visited,
+			TArray<FName>& Tags, TArray<FQuestBoundaryCompletion>& Completions,
+			TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* Exits,
+			TArray<FQuestGraphResolution>* Resolutions, TArray<FName>* Deactivations) override
+		{
+			FQuestlineGraphCompiler::ResolvePinToTags(Pin, Prefix, Boundaries, Visited, Tags, Completions, Exits, Resolutions, Deactivations);
+			if (Resolutions) Resolutions->RemoveAll([](const auto& Exit)
+			{
+				return Exit.OutcomeTag.GetTagName() == TEXT("SimpleQuest.Outcome.Solved");
+			});
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompilerHooks, "SimpleQuest.Compile.PreservesCompilerHooks",
+	QuestCompilePublicationTests::Flags)
+bool FQuestCompilerHooks::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	QuestTestFixtures::FCompileFixture Fixture(*(TEXT("/Temp/") + UniqueName()));
+	Fixture.Graph->SetQuestlineID(UniqueName());
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto* Exit = AddNode<UQuestlineNode_Exit>(*Fixture.Graph->QuestlineEdGraph);
+	Exit->OutcomeTag = Solved;
+	if (!TestTrue(TEXT("There is a completion for the override to filter"),
+		Wire(StartFirst(*Fixture.Graph), TEXT("Any Outcome"), Exit, TEXT("Outcome")))) return false;
+	const FGuid Reward = AddXP(*Fixture.Graph, Solved, 5);
+	FFilteringCompiler Compiler(*Fixture.Graph);
+	for (int32 Attempt = 0; Attempt != 2; ++Attempt)
+	{
+		if (!TestTrue(TEXT("Compile with the public extension"), Compiler.Compile(Fixture.Graph))) return false;
+		TestTrue(TEXT("The registrar receives the original asset"), Compiler.bReceivedAsset);
+		const FQuestWorld Game;
+		TStrongObjectPtr<UQuestCompileRewardObserver> Observer(NewObject<UQuestCompileRewardObserver>());
+		ObserveXP(Game, *Observer, Reward);
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Fixture.Graph);
+		TestTrue(TEXT("The objective completes through the public API"), Complete(Game, *Fixture.Graph, TEXT("First"), Solved));
+		TestEqual(TEXT("The filtered Exit never rewards on the first or subsequent compile"), Observer->Grants, 0);
+	}
+	return true;
+}
+
+
+// REQ-NARRATIVE-AUTHORING. Failure after Rename preflight leaves the previous quest and rewards playable.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompileMoveFailure, "SimpleQuest.Compile.FailedMovePreservesPublication",
+	QuestCompilePublicationTests::Flags)
+bool FQuestCompileMoveFailure::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	QuestTestFixtures::FCompileFixture Fixture(*(TEXT("/Temp/") + UniqueName()));
+	Fixture.Graph->SetQuestlineID(UniqueName());
+	auto* Step = StartFirst(*Fixture.Graph);
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	auto* Exit = AddNode<UQuestlineNode_Exit>(*Fixture.Graph->QuestlineEdGraph);
+	Exit->OutcomeTag = Solved;
+	if (!Wire(Step, TEXT("Any Outcome"), Exit, TEXT("Outcome"))) return false;
+	const FGuid Reward = AddXP(*Fixture.Graph, Solved, 10);
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Publish the first graph"), Compiler.Compile(Fixture.Graph))) return false;
+	const auto Previous = Fixture.Graph->GetCompiledNodes();
+	const auto Tags = Fixture.Graph->GetCompiledQuestTags();
+	Fixture.Graph->QuestlineRewards.FindChecked(Solved).Rewards = {NewObject<UQuestCompileUnmovableReward>(Fixture.Graph)};
+	Step->NodeLabel = FText::FromString(TEXT("Replacement"));
+	const FName NewTag(Fixture.Graph->GetCompiledIdentityTag().ToString() + TEXT(".Replacement"));
+
+	AddExpectedError(TEXT("cannot move compiled subobject"), EAutomationExpectedErrorFlags::Contains, 0);
+	TestFalse(TEXT("An export that cannot move makes publication fail"), Compiler.Compile(Fixture.Graph));
+	TestEqual(TEXT("The previous published tag list remains"), Fixture.Graph->GetCompiledQuestTags(), Tags);
+	TestFalse(TEXT("The candidate is not left in the tag registry"), FGameplayTag::RequestGameplayTag(NewTag, false).IsValid());
+	for (const auto& Pair : Previous)
+	{
+		const auto* Retained = Fixture.Graph->GetCompiledNodes().FindRef(Pair.Key).Get();
+		TestTrue(TEXT("The original export is still stored in the original asset"), Retained && Retained == Pair.Value
+			&& Retained->GetOuter() == Fixture.Graph);
+	}
+
+	const FQuestWorld Game;
+	TStrongObjectPtr<UQuestCompileRewardObserver> Observer(NewObject<UQuestCompileRewardObserver>());
+	ObserveXP(Game, *Observer, Reward);
+	USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Fixture.Graph);
+	TestTrue(TEXT("The previously published objective can complete"), Complete(Game, *Fixture.Graph, TEXT("First"), Solved));
+	return TestEqual(TEXT("It still grants the originally published reward"), Observer->Grants, 1);
 }
 
 #endif

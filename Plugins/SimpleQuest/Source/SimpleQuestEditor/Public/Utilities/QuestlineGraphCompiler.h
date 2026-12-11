@@ -218,7 +218,8 @@ private:
 
 	TMap<FName, FGraphExitRoutes> GraphExitRoutes;
 	TMap<UQuest*, FName> LinkedAssetIdentities;
-	TArray<FNamedGraphResolution>* UnregisteredGraphResolutions = nullptr;
+	TMap<FName, FSoftObjectPath> CompileIdentityOwners;
+	bool ValidateIdentityOwner(const UQuestlineGraph& Source, const FString& Prefix, const UEdGraphNode* Placement = nullptr);
 
 	TArray<FNamedGraphResolution> ResolveCompilePin(
 		UEdGraphPin* Pin, const FString& TagPrefix,
@@ -227,7 +228,7 @@ private:
 		TArray<FName>& OutTags, TArray<FQuestBoundaryCompletion>& OutBoundaries,
 		TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* OutVisitedExits,
 		TArray<FName>& OutDeactivations);
-	void MaterializeGraphIdentities(UQuestlineGraph& Pending);
+	bool MaterializeGraphIdentities(UQuestlineGraph& Pending);
 
 	/**
 	 * Per-compile accumulators for ActivationGroup signal-side dependencies. Populated during CompileNode-

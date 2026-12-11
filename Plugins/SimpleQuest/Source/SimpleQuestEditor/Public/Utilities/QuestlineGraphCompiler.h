@@ -200,7 +200,34 @@ private:
 	 * recursion (containers don't change the asset). Read by the Exit-visit branch of ResolvePinToTags to
 	 * attribute root-scope Exit reaches to the right asset for graph-resolution publishing.
 	 */
-	FGameplayTag CurrentAssetIdentityTag;
+	FName CurrentAssetIdentityName;
+
+	struct FNamedGraphResolution
+	{
+		FName Identity;
+		FGameplayTag Outcome;
+		bool operator==(const FNamedGraphResolution&) const = default;
+	};
+
+	struct FGraphExitRoutes
+	{
+		TArray<FNamedGraphResolution> AnyOutcome;
+		TArray<FNamedGraphResolution> Forward;
+		TMap<FName, TArray<FNamedGraphResolution>> ByPath;
+	};
+
+	TMap<FName, FGraphExitRoutes> GraphExitRoutes;
+	TMap<UQuest*, FName> LinkedAssetIdentities;
+	TArray<FNamedGraphResolution>* UnregisteredGraphResolutions = nullptr;
+
+	TArray<FNamedGraphResolution> ResolveCompilePin(
+		UEdGraphPin* Pin, const FString& TagPrefix,
+		const TMap<FName, TArray<FQuestBoundaryCompletion>>& BoundaryCompletionsByPath,
+		TArray<FString>& VisitedAssetPaths,
+		TArray<FName>& OutTags, TArray<FQuestBoundaryCompletion>& OutBoundaries,
+		TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* OutVisitedExits,
+		TArray<FName>& OutDeactivations);
+	void MaterializeGraphIdentities(UQuestlineGraph& Pending);
 
 	/**
 	 * Per-compile accumulators for ActivationGroup signal-side dependencies. Populated during CompileNode-

@@ -110,8 +110,8 @@ void UQuestlineNode_Quest::RegenerateInnerGraphIdentitiesRecursive(UEdGraph* Gra
 		// carrying its source's identity, which is the one thing this walk exists to prevent.
 		if (UQuestlineNodeBase* QuestlineNode = Cast<UQuestlineNodeBase>(Node))
 		{
-			QuestlineNode->QuestGuid = FGuid::NewGuid();
-			if (bClearImportKeys) { QuestlineNode->ImportSourceKey.Reset(); }
+			if (bClearImportKeys) QuestlineNode->AssignPastedIdentity();
+			else QuestlineNode->QuestGuid = FGuid::NewGuid();
 		}
 
 		// Recurse into nested Quest's inner graph + re-wire subscription and outcome pins.

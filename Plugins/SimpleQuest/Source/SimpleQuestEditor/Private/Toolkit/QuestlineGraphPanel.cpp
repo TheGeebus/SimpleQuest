@@ -4,6 +4,7 @@
 #include "Toolkit/QuestlineGraphPanel.h"
 #include "Toolkit/QuestGraphEditing.h"
 #include "EdGraph/EdGraphSchema.h"
+#include "GraphEditorActions.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/QuestlineNode_Knot.h"
 #include "Nodes/QuestlineNode_Exit.h"
@@ -114,6 +115,22 @@ FReply SQuestlineGraphPanel::SpawnByShortcut(FInputChord Chord, const FVector2f&
     auto* Template = NewObject<UEdGraphNode>(GetTransientPackage(), Type);
     FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate(Graph, Template, Position, true);
     return FReply::Handled();
+}
+
+FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event)
+{
+    if (GraphEditor.IsValid() && !GraphEditor->GetGraphPanel()->IsGraphEditable())
+    {
+        // SGraphEditor binds this native command without a read-only check.
+        const FInputChord Pressed(Event.GetKey(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown(), Event.IsCommandDown());
+        const auto& Command = FGraphEditorCommands::Get().StraightenConnections;
+        if (Pressed == *Command->GetActiveChord(EMultipleKeyBindingIndex::Primary)
+            || Pressed == *Command->GetActiveChord(EMultipleKeyBindingIndex::Secondary))
+        {
+            return FReply::Handled();
+        }
+    }
+    return SCompoundWidget::OnPreviewKeyDown(Geometry, Event);
 }
 
 void SQuestlineGraphPanel::JumpToNodeWhenReady(UEdGraphNode* Node)

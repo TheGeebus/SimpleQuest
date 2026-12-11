@@ -37,4 +37,10 @@ public:
 
 	/** Scans the linked graph's Exit nodes and syncs QuestOutcome output pins to match. */
 	void RebuildOutcomePinsFromLinkedGraph();
+
+protected:
+	virtual void AllocateOutcomePins() override;
+
+private:
+	TArray<FName> CollectLinkedOutcomes() const;
 };

@@ -236,10 +236,12 @@ void UQuestlineGraphSchema::CreateDefaultNodesForGraph(UEdGraph& Graph) const
 
 void UQuestlineGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
-	if (!PinA || !PinB) return;
+	if (!PinA || !PinB || PinA->Direction == PinB->Direction || !PinA->LinkedTo.Contains(PinB)) return;
 
 	UEdGraph* Graph = PinA->GetOwningNode()->GetGraph();
-	if (!Graph || !Graph->bEditable) return;
+	if (Graph != PinB->GetOwningNode()->GetGraph()
+		|| !UQuestlineNodeBase::CanEditInGraph(PinA->GetOwningNode())
+		|| !UQuestlineNodeBase::CanEditInGraph(PinB->GetOwningNode())) return;
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "CreateRerouteNode", "Create Reroute Node"));
 	Graph->Modify();

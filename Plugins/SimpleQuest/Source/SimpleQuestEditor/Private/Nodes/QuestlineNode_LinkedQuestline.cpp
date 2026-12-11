@@ -47,7 +47,7 @@ void UQuestlineNode_LinkedQuestline::PostLoad()
 	RebuildOutcomePinsFromLinkedGraph();
 }
 
-void UQuestlineNode_LinkedQuestline::RebuildOutcomePinsFromLinkedGraph()
+TArray<FName> UQuestlineNode_LinkedQuestline::CollectLinkedOutcomes() const
 {
 	UEdGraph* Graph = nullptr;
 	if (!LinkedGraph.IsNull())
@@ -60,7 +60,17 @@ void UQuestlineNode_LinkedQuestline::RebuildOutcomePinsFromLinkedGraph()
 
 	TArray<FName> DesiredOutcomes = FSimpleQuestEditorUtilities::CollectExitOutcomeTagNames(Graph);
 	FSimpleQuestEditorUtilities::SortPinNamesAlphabetical(DesiredOutcomes);
-	SyncPinsByCategory(EGPD_Output, TEXT("QuestOutcome"), DesiredOutcomes, { TEXT("QuestDeactivate"), TEXT("QuestDeactivated") });
+	return DesiredOutcomes;
+}
+
+void UQuestlineNode_LinkedQuestline::AllocateOutcomePins()
+{
+	for (const FName Outcome : CollectLinkedOutcomes()) CreatePin(EGPD_Output, TEXT("QuestOutcome"), Outcome);
+}
+
+void UQuestlineNode_LinkedQuestline::RebuildOutcomePinsFromLinkedGraph()
+{
+	SyncPinsByCategory(EGPD_Output, TEXT("QuestOutcome"), CollectLinkedOutcomes(), { TEXT("QuestDeactivate"), TEXT("QuestDeactivated") });
 }
 
 

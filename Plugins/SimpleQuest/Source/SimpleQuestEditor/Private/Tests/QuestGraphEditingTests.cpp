@@ -13,6 +13,11 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/EngineVersionComparison.h"
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Nodes/QuestlineNode_Entry.h"
+#include "Nodes/QuestlineNode_Exit.h"
+#include "Nodes/QuestlineNode_LinkedQuestline.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "EdGraphNode_Comment.h"
 #include "Editor.h"
@@ -27,6 +32,7 @@
 #include "SGraphPanel.h"
 #include "SGraphNode.h"
 #include "SGraphPin.h"
+#include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ToolMenu.h"
 #include "Widgets/SWindow.h"
@@ -42,6 +48,15 @@ namespace QuestGraphEditingTests
 	FString NewPackageName()
 	{
 		return TEXT("/Temp/Automation/SimpleQuest/") + FGuid::NewGuid().ToString() + TEXT("/QL_CompileFixture");
+	}
+
+	template <typename T>
+	T* AddNode(UEdGraph& Graph)
+	{
+		FGraphNodeCreator<T> Creator(Graph);
+		T* Node = Creator.CreateNode();
+		Creator.Finalize();
+		return Node;
 	}
 
 	TArray<UEdGraphNode_Comment*> Comments(UEdGraph* Graph)
@@ -561,6 +576,24 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Graph respects asset edit permission"), View->GetGraphPanel()->IsGraphEditable());
 	Press(*View, EKeys::Delete);
 	TestEqual(TEXT("Read-only Delete leaves nodes intact"), Graph->Nodes.Num(), Before);
+	auto* ReadOnlyLink = Steps[1]->FindPinChecked(TEXT("Any Outcome"));
+	Steps[1]->NodePosX = 0;
+	Steps[1]->NodePosY = 32;
+	Unique->NodePosX = 500;
+	Unique->NodePosY = 384;
+	Graph->bEditable = true;
+	const bool bWired = Graph->GetSchema()->TryCreateConnection(ReadOnlyLink, Unique->FindPinChecked(TEXT("Activate")));
+	Graph->bEditable = false;
+#if !UE_VERSION_OLDER_THAN(5, 8, 0)
+	View->GetGraphPanel()->UpdateAllAttributes();
+#endif
+	if (TestTrue(TEXT("Read-only alignment fixture has a wire"), bWired))
+	{
+		View->SetNodeSelection(Unique, true);
+		Press(*View, EKeys::Q);
+		TestEqual(TEXT("Q keeps source position in read-only mode"), Steps[1]->NodePosY, 32);
+		TestEqual(TEXT("Q keeps destination position in read-only mode"), Unique->NodePosY, 384);
+	}
 	TestEqual(TEXT("Other graph selection unchanged"), Other->GetSelectedNodes().Num(), 1);
 	TestEqual(TEXT("Other graph contents unchanged"), GraphB->Nodes.Num(), OtherCount);
 	Graph->bEditable = true;
@@ -589,9 +622,195 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
 	if (Navigation.Commands && Navigation.Commands->CanExecuteAction(Go))
 	{
 		Navigation.Commands->TryExecuteAction(Go);
-		TestTrue(TEXT("Native navigation opened the nested graph"), SGraphEditor::FindGraphEditorForGraph(Nested->GetInnerGraph()).IsValid());
+		View.Reset();
+		auto Inside = SGraphEditor::FindGraphEditorForGraph(Nested->GetInnerGraph());
+		if (TestTrue(TEXT("Native navigation opened the nested graph"), Inside.IsValid()))
+		{
+			Press(*Inside, EKeys::LeftBracket, true);
+			auto Root = SGraphEditor::FindGraphEditorForGraph(Graph);
+			if (!TestTrue(TEXT("Back returned to the root graph"), Root.IsValid())) return false;
+			Inside.Reset();
+			Graph->RemoveNode(Nested);
+			FocusView(*Root);
+			Press(*Root, EKeys::RightBracket, true);
+			TestFalse(TEXT("Forward skips the removed quest"), SGraphEditor::FindGraphEditorForGraph(Nested->GetInnerGraph()).IsValid());
+		}
 	}
 	else AddError(TEXT("Native command cannot reach the nested graph"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestPasteSignals, "SimpleQuest.GraphEditor.PasteRemapsLocalSignals", QuestGraphEditingTests::Flags)
+bool FQuestPasteSignals::RunTest(const FString& Parameters)
+{
+	using namespace QuestGraphEditingTests;
+	FCompileFixture Fixture(*NewPackageName()), Target(*NewPackageName());
+	auto* Graph = Fixture.Graph->QuestlineEdGraph.Get();
+	auto* Outer = AddNode<UQuestlineNode_Quest>(*Graph);
+	auto* Source = AddNode<UQuestlineNode_Step>(*Outer->GetInnerGraph());
+	auto* Inner = AddNode<UQuestlineNode_Quest>(*Outer->GetInnerGraph());
+	TArray<UQuestlineNode_Entry*> Entries;
+	Inner->GetInnerGraph()->GetNodesOfClass(Entries);
+	if (!TestEqual(TEXT("Nested graph has one entry"), Entries.Num(), 1)) return false;
+	FIncomingSignalPinSpec& Local = Entries[0]->IncomingSignals.AddDefaulted_GetRef();
+	Local.SourceNodeGuid = Source->QuestGuid;
+	Local.CachedSourceLabel = TEXT("Source");
+	Local.bExposed = true;
+	FIncomingSignalPinSpec& External = Entries[0]->IncomingSignals.AddDefaulted_GetRef();
+	External.SourceNodeGuid = Source->QuestGuid;
+	External.ParentAsset = FSoftObjectPath(Fixture.Graph);
+	External.CachedSourceLabel = TEXT("External");
+	Inner->GetInnerGraph()->GetSchema()->ReconstructNode(*Entries[0]);
+	auto* Destination = AddNode<UQuestlineNode_Step>(*Inner->GetInnerGraph());
+	if (!TestTrue(TEXT("Source-qualified entry leads to a destination"),
+		Inner->GetInnerGraph()->GetSchema()->TryCreateConnection(Entries[0]->FindPinChecked(TEXT("Any (Source)")),
+			Destination->FindPinChecked(TEXT("Activate"))))) return false;
+
+	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	Editors->OpenEditorForAsset(Fixture.Graph);
+	Editors->OpenEditorForAsset(Target.Graph);
+	ON_SCOPE_EXIT { Editors->CloseAllEditorsForAsset(Fixture.Graph); Editors->CloseAllEditorsForAsset(Target.Graph); };
+	FString Clipboard;
+	FPlatformApplicationMisc::ClipboardPaste(Clipboard);
+	ON_SCOPE_EXIT { FPlatformApplicationMisc::ClipboardCopy(*Clipboard); };
+	auto View = SGraphEditor::FindGraphEditorForGraph(Graph);
+	auto TargetView = SGraphEditor::FindGraphEditorForGraph(Target.Graph->QuestlineEdGraph);
+	if (!TestTrue(TEXT("Both assets open real graph views"), View && TargetView)) return false;
+	FocusView(*View);
+	View->SetNodeSelection(Outer, true);
+	if (!TestTrue(TEXT("Duplicate command handled"), Press(*View, EKeys::D, true))) return false;
+
+	auto CheckSelection = [&](SGraphEditor& Editor)
+	{
+		const auto& Selected = Editor.GetSelectedNodes();
+		if (!TestEqual(TEXT("Only the copied quest is selected"), Selected.Num(), 1)) return;
+		auto* Copy = Cast<UQuestlineNode_Quest>(*Selected.CreateConstIterator());
+		if (!TestTrue(TEXT("Copied outer quest exists"), Copy && Copy != Outer && Copy->GetInnerGraph())) return;
+		TArray<UQuestlineNode_Step*> Steps;
+		TArray<UQuestlineNode_Quest*> Quests;
+		Copy->GetInnerGraph()->GetNodesOfClass(Steps);
+		Copy->GetInnerGraph()->GetNodesOfClass(Quests);
+		if (Steps.Num() != 1 || Quests.Num() != 1) { AddError(TEXT("Nested copy is incomplete")); return; }
+		TArray<UQuestlineNode_Entry*> CopiedEntries;
+		Quests[0]->GetInnerGraph()->GetNodesOfClass(CopiedEntries);
+		if (CopiedEntries.Num() != 1 || CopiedEntries[0]->IncomingSignals.Num() != 2)
+		{ AddError(TEXT("Copied entry lost a source")); return; }
+		TestNotEqual(TEXT("Copied step has its own identity"), Steps[0]->QuestGuid, Source->QuestGuid);
+		TestEqual(TEXT("Copied entry listens to copied source"), CopiedEntries[0]->IncomingSignals[0].SourceNodeGuid, Steps[0]->QuestGuid);
+		TestEqual(TEXT("External source keeps its original identity"), CopiedEntries[0]->IncomingSignals[1].SourceNodeGuid, Source->QuestGuid);
+		const auto* Pin = CopiedEntries[0]->FindPin(TEXT("Any (Source)"));
+		TestTrue(TEXT("Copied entry keeps its outgoing wire"), Pin && Pin->LinkedTo.Num() == 1);
+	};
+	CheckSelection(*View);
+	TestTrue(TEXT("Undo duplicate"), GEditor->UndoTransaction());
+	TestTrue(TEXT("Redo duplicate"), GEditor->RedoTransaction());
+	FocusView(*TargetView);
+	if (TestTrue(TEXT("Paste into a different asset"), Press(*TargetView, EKeys::V, true))) CheckSelection(*TargetView);
+	TestEqual(TEXT("Original signal still uses original source"), Entries[0]->IncomingSignals[0].SourceNodeGuid, Source->QuestGuid);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestRefreshLinkedPins, "SimpleQuest.GraphEditor.RefreshLinkedOutcomes", QuestGraphEditingTests::Flags)
+bool FQuestRefreshLinkedPins::RunTest(const FString& Parameters)
+{
+	using namespace QuestGraphEditingTests;
+	FCompileFixture Caller(*NewPackageName()), Library(*NewPackageName());
+	auto* Graph = Caller.Graph->QuestlineEdGraph.Get();
+	auto* Linked = AddNode<UQuestlineNode_LinkedQuestline>(*Graph);
+	Linked->LinkedGraph = Library.Graph;
+	const auto Outcome = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"), false);
+	const auto OtherOutcome = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Victory"), false);
+	if (!TestTrue(TEXT("Fixture outcomes available"), Outcome.IsValid() && OtherOutcome.IsValid())) return false;
+	auto* FirstExit = AddNode<UQuestlineNode_Exit>(*Library.Graph->QuestlineEdGraph);
+	auto* SecondExit = AddNode<UQuestlineNode_Exit>(*Library.Graph->QuestlineEdGraph);
+	FirstExit->OutcomeTag = Outcome;
+	SecondExit->OutcomeTag = OtherOutcome;
+	Linked->RebuildOutcomePinsFromLinkedGraph();
+	auto* Connected = Linked->FindPinChecked(Outcome.GetTagName());
+	auto* Free = Linked->FindPinChecked(OtherOutcome.GetTagName());
+	const FGuid ConnectedId = Connected->PinId;
+	const FGuid FreeId = Free->PinId;
+	auto* Destination = AddNode<UQuestlineNode_Step>(*Graph)->FindPinChecked(TEXT("Activate"));
+	if (!TestTrue(TEXT("Linked exit is wired"), Graph->GetSchema()->TryCreateConnection(Connected, Destination))) return false;
+	for (int32 Refresh = 0; Refresh < 2; ++Refresh)
+	{
+		Graph->GetSchema()->ReconstructNode(*Linked);
+		Connected = Linked->FindPin(Outcome.GetTagName());
+		Free = Linked->FindPin(OtherOutcome.GetTagName());
+		TestTrue(TEXT("Connected exit keeps identity and edge before compile"),
+			Connected && Connected->PinId == ConnectedId && !Connected->bOrphanedPin && Connected->LinkedTo.Contains(Destination));
+		TestTrue(TEXT("Unconnected exit stays active before compile"), Free && Free->PinId == FreeId && !Free->bOrphanedPin);
+	}
+	Library.Graph->QuestlineEdGraph->RemoveNode(FirstExit);
+	Graph->GetSchema()->ReconstructNode(*Linked);
+	Connected = Linked->FindPin(Outcome.GetTagName());
+	TestTrue(TEXT("A genuinely removed linked exit becomes stale"), Connected && Connected->bOrphanedPin);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestConditionUndo, "SimpleQuest.GraphEditor.ConditionPinUndo", QuestGraphEditingTests::Flags)
+bool FQuestConditionUndo::RunTest(const FString& Parameters)
+{
+	using namespace QuestGraphEditingTests;
+	FCompileFixture Fixture(*NewPackageName());
+	auto* Graph = Fixture.Graph->QuestlineEdGraph.Get();
+	auto* Marker = Graph->Nodes.Last().Get();
+	auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	Editors->OpenEditorForAsset(Fixture.Graph);
+	ON_SCOPE_EXIT { Editors->CloseAllEditorsForAsset(Fixture.Graph); };
+	auto View = SGraphEditor::FindGraphEditorForGraph(Graph);
+	if (!TestTrue(TEXT("Quest graph view exists"), View.IsValid())) return false;
+	auto Check = [this, Graph, Marker, &View](auto* Gate)
+	{
+		const int32 X = Marker->NodePosX;
+		{
+			const FScopedTransaction Move(INVTEXT("Move test marker"));
+			Marker->Modify();
+			Marker->NodePosX += 160;
+		}
+		Gate->AddConditionPin();
+		TestNotNull(TEXT("Third condition added"), Gate->FindPin(TEXT("Condition_2")));
+		TestTrue(TEXT("Undo add condition"), GEditor->UndoTransaction());
+		TestNull(TEXT("Undo removes third condition"), Gate->FindPin(TEXT("Condition_2")));
+		TestEqual(TEXT("Undo leaves preceding user action in place"), Marker->NodePosX, X + 160);
+		if (!TestTrue(TEXT("Redo add condition"), GEditor->RedoTransaction())) return;
+		if (!Gate->FindPin(TEXT("Condition_2"))) return;
+		const auto* Schema = Graph->GetSchema();
+		TArray<UEdGraphNode*> Sources;
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			auto* Source = AddNode<UQuestlineNode_PrerequisiteAnd>(*Graph);
+			Sources.Add(Source);
+			if (!TestTrue(TEXT("Each condition accepts a separate source"), Schema->TryCreateConnection(Source->FindPinChecked(TEXT("PrereqOut")),
+				Gate->FindPinChecked(*FString::Printf(TEXT("Condition_%d"), Index))))) return;
+		}
+		FocusView(*View);
+		View->GetGraphPanel()->Update();
+		if (!TestTrue(TEXT("Remove the middle condition from the real pin menu"),
+			VisitMenu(*View, Gate, Gate->FindPin(TEXT("Condition_1")), [](const FMultiBox& Menu)
+			{
+				for (const auto& Block : Menu.GetBlocks())
+					if (Block->GetExtensionHook() == TEXT("RemoveConditionPin")) return Block->GetDirectActions().Execute();
+				return false;
+			}))) return;
+		TestNull(TEXT("Only two conditions remain after removal"), Gate->FindPin(TEXT("Condition_2")));
+		auto CheckSource = [this, Gate](const TCHAR* PinName, const UEdGraphNode* Source)
+		{
+			const auto* Pin = Gate->FindPin(PinName);
+			TestTrue(PinName, Pin && Pin->LinkedTo.Num() == 1 && Pin->LinkedTo[0]->GetOwningNode() == Source);
+		};
+		CheckSource(TEXT("Condition_1"), Sources[2]);
+		TestTrue(TEXT("Undo remove condition"), GEditor->UndoTransaction());
+		TestNotNull(TEXT("Undo restores three conditions"), Gate->FindPin(TEXT("Condition_2")));
+		CheckSource(TEXT("Condition_0"), Sources[0]);
+		CheckSource(TEXT("Condition_1"), Sources[1]);
+		CheckSource(TEXT("Condition_2"), Sources[2]);
+		TestTrue(TEXT("Redo remove condition"), GEditor->RedoTransaction());
+		TestNull(TEXT("Redo removes third pin"), Gate->FindPin(TEXT("Condition_2")));
+		CheckSource(TEXT("Condition_1"), Sources[2]);
+	};
+	Check(AddNode<UQuestlineNode_PrerequisiteAnd>(*Graph));
+	Check(AddNode<UQuestlineNode_PrerequisiteOr>(*Graph));
 	return true;
 }
 

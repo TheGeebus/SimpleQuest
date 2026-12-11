@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/Slate/SGraphNode_QuestContentHelpers.h"
+#include "Nodes/QuestlineNodeBase.h"
 
 #include "SGraphNode.h"
 #include "SGraphPin.h"
@@ -159,14 +160,14 @@ namespace FQuestNodeSlateHelpers
 
 	void FQuestNodeSlateHelpers::CommitNodeEditDeferred(UEdGraphNode* Node, const FText& TransactionText, TFunction<void()> Apply)
 	{
-		if (!Node || !GEditor) return;
+		if (!UQuestlineNodeBase::CanEditInGraph(Node) || !GEditor) return;
 
 		TWeakObjectPtr<UEdGraphNode> WeakNode = Node;
 		GEditor->GetTimerManager()->SetTimerForNextTick(FTimerDelegate::CreateLambda(
 			[WeakNode, TransactionText, Apply = MoveTemp(Apply)]()
 			{
 				UEdGraphNode* LiveNode = WeakNode.Get();
-				if (!LiveNode) return;
+				if (!UQuestlineNodeBase::CanEditInGraph(LiveNode)) return;
 
 				const FScopedTransaction Transaction(TransactionText);
 				LiveNode->Modify();

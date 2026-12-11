@@ -256,14 +256,20 @@ private:
 	void OnNodeDoubleClicked(UEdGraphNode* Node);
 
 	bool CanNavigateBack() const { return GraphBackwardStack.Num() > 1 || CrossAssetBackEditor.IsValid(); }
-	bool CanNavigateForward() const { return GraphForwardStack.Num() > 0; }
+	bool CanNavigateForward() const;
+	bool IsOwnedGraph(const UEdGraph* Graph) const;
+	bool CanEditActiveGraph() const;
+	void AddGraphEditorPinActionsToContextMenu(FToolMenuSection& InSection) const override;
 	
-	TArray<UEdGraph*> GraphBackwardStack;						// backwards-looking stack of opened graphs
-	TArray<UEdGraph*> GraphForwardStack;						// populates when using 'back' button, cleared on NavigateTo
-	TArray<FDelegateHandle> GraphChangedHandles;				// one per graph in stack
+	TArray<TWeakObjectPtr<UEdGraph>> GraphBackwardStack;						// backwards-looking stack of opened graphs
+	TArray<TWeakObjectPtr<UEdGraph>> GraphForwardStack;			// populates when using 'back' button, cleared on NavigateTo
+	TMap<TWeakObjectPtr<UEdGraph>, FDelegateHandle> GraphChangedHandles;				// one per graph in stack
 	TSharedPtr<SBox> GraphPanelContainer;						// swapped by NavigateTo
 	TSharedPtr<SQuestlineBreadcrumbBar> BreadcrumbBar;			// updated by NavigateTo
 	TWeakPtr<FQuestlineGraphEditor> CrossAssetBackEditor;		// manages navigation to and from linked questline assets 
+	TWeakObjectPtr<UEdGraphNode> CrossAssetBackNode;
+	int32 CrossAssetArrivalDepth = 0;
+	void NavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode = nullptr, UEdGraphNode* CallSite = nullptr);
 	bool bIsNavigatingHistory = false;
 
 	bool bSuppressDirtyOnGraphChange = false;					// set true across RefreshAllNodeWidgets — a compile-triggered

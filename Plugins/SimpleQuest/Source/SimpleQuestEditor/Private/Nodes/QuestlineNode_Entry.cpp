@@ -226,6 +226,7 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
 	Super::GetNodeContextMenuActions(Menu, Context);
+	if (!CanEditInGraph(this)) return;
 
 	/**
 	 * Two context surfaces: when right-clicking a spec pin, offer Remove Incoming Pin (disabled if wired). When right-clicking
@@ -285,6 +286,7 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 
 void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 {
+	if (!CanEditInGraph(this)) return;
 	if (!GetGraph()) return;
 
 	/**
@@ -463,6 +465,7 @@ bool UQuestlineNode_Entry::IsIncomingSignalPin(const UEdGraphPin* Pin)
 
 void UQuestlineNode_Entry::RemoveIncomingPinByName(FName PinName)
 {
+	if (!CanEditInGraph(this)) return;
 	UEdGraphPin* Pin = FindPin(PinName, EGPD_Output);
 	if (!Pin) return;
 
@@ -503,6 +506,7 @@ void UQuestlineNode_Entry::RemoveIncomingPinByName(FName PinName)
 
 void UQuestlineNode_Entry::ClearUnusedIncomingPins()
 {
+	if (!CanEditInGraph(this)) return;
 	TArray<int32> UnusedIndices;
 	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
 	{

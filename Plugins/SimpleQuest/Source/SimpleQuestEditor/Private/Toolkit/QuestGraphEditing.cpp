@@ -6,6 +6,8 @@
 #include "Framework/Commands/GenericCommands.h"
 #include "GraphEditorActions.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "Nodes/QuestlineNode_Entry.h"
+#include "Nodes/QuestlineNode_Quest.h"
 #include "SGraphPanel.h"
 #include "ScopedTransaction.h"
 #include "ToolMenu.h"
@@ -14,6 +16,23 @@
 
 namespace
 {
+	void CollectPastedIdentities(UEdGraphNode* Node, TMap<FGuid, FGuid>& Identities, TArray<UQuestlineNode_Entry*>& Entries)
+	{
+		if (auto* QuestNode = Cast<UQuestlineNodeBase>(Node))
+		{
+			const FGuid Previous = QuestNode->TakePrePasteQuestGuid();
+			if (Previous.IsValid()) Identities.Add(Previous, QuestNode->QuestGuid);
+		}
+		if (auto* Entry = Cast<UQuestlineNode_Entry>(Node)) Entries.Add(Entry);
+		if (auto* Quest = Cast<UQuestlineNode_Quest>(Node))
+		{
+			if (const UEdGraph* Inner = Quest->GetInnerGraph())
+			{
+				for (UEdGraphNode* Child : Inner->Nodes) CollectPastedIdentities(Child, Identities, Entries);
+			}
+		}
+	}
+
 	struct FLayoutCommand
 	{
 		TSharedPtr<FUICommandInfo> Command;
@@ -42,7 +61,7 @@ void FQuestGraphEditing::PopulateMenu(UToolMenu* Menu, const UGraphNodeContextMe
 	const auto& G = FGenericCommands::Get();
 	const auto& C = FGraphEditorCommands::Get();
 	auto& Actions = Menu->FindOrAddSection("EdGraphSchemaNodeActions", LOCTEXT("Actions", "Node Actions"));
-	if (!Context.bIsDebugging)
+	if (!Context.bIsDebugging && UQuestlineNodeBase::CanEditInGraph(Context.Node))
 	{
 		for (const auto& Command : {G.Delete, G.Cut, G.Copy, G.Duplicate, C.ReconstructNodes, C.BreakNodeLinks, G.Rename})
 			Actions.AddMenuEntry(Command);
@@ -163,6 +182,23 @@ void FQuestGraphEditing::Paste()
 	TSet<UEdGraphNode*> Pasted;
 	FEdGraphUtilities::ImportNodesFromText(Graph, Text, Pasted);
 	if (Pasted.IsEmpty()) return;
+	TMap<FGuid, FGuid> Identities;
+	TArray<UQuestlineNode_Entry*> Entries;
+	for (UEdGraphNode* Node : Pasted) CollectPastedIdentities(Node, Identities, Entries);
+	for (auto* Entry : Entries)
+	{
+		for (FIncomingSignalPinSpec& Signal : Entry->IncomingSignals)
+		{
+			if (Signal.ParentAsset.IsNull())
+			{
+				if (const FGuid* Replacement = Identities.Find(Signal.SourceNodeGuid))
+				{
+					Entry->Modify();
+					Signal.SourceNodeGuid = *Replacement;
+				}
+			}
+		}
+	}
 	View->ClearSelectionSet();
 	FVector2f Center = FVector2f::ZeroVector;
 	for (const auto* Node : Pasted) Center += FVector2f(Node->NodePosX, Node->NodePosY);

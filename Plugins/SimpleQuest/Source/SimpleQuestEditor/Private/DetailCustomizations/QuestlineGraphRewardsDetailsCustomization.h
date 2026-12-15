@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "EditorUndoClient.h"
 #include "IDetailCustomization.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -21,11 +22,17 @@ class SWidget;
  * a direct, transacted mutation of QuestlineRewards (the engine map handle's AddItem can't add a chosen key); each row's
  * reward array is still edited through the property-handle system so Undo/Redo + PostEditChangeProperty fire naturally.
  */
-class FQuestlineGraphRewardsDetailsCustomization : public IDetailCustomization
+class FQuestlineGraphRewardsDetailsCustomization : public IDetailCustomization, public FSelfRegisteringEditorUndoClient
 {
 public:
 	static TSharedRef<IDetailCustomization> MakeInstance();
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
+	
+	// FEditorUndoClient: undo and redo change the reward map without telling this panel, so it rebuilds itself when they
+	// touch this questline asset.
+	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
+	virtual void PostUndo(bool bSuccess) override;
+	virtual void PostRedo(bool bSuccess) override;
 
 private:
 	TWeakObjectPtr<UQuestlineGraph> CustomizedGraph;
@@ -35,6 +42,7 @@ private:
 	 *  in QuestlineRewards — the valid choices for a new reward outcome. */
 	TArray<FGameplayTag> GetAvailableOutcomes() const;
 	bool IsOutcomeStale(const FGameplayTag& OutcomeKey) const;
+	FText GetStaleOutcomeTooltip(const FGameplayTag& OutcomeKey) const;
 
 	TSharedRef<SWidget> BuildAddOutcomeMenu();
 	void OnAddOutcome(FGameplayTag Outcome);

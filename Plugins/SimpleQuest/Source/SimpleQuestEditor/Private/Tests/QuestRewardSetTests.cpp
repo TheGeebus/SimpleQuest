@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 #include "Nodes/Utility/QuestlineNode_Reward.h"
 #include "Quests/QuestRewardNode.h"
+#include "Quests/Types/QuestOutcomeTags.h"
 #include "Rewards/CurrencyReward.h"
 #include "Rewards/GenericReward.h"
 #include "Rewards/RewardSetDataAsset.h"
@@ -251,6 +252,70 @@ bool FQuestRewardSet_SelfIncludingSetRefused::RunTest(const FString& Parameters)
 		}
 	}
 
+	return true;
+}
+
+/**
+ * A questline-level reward entry that holds only referenced sets is still checked against the questline's Exit outcomes.
+ *
+ * The compile check used to skip every entry with no inline rewards, so a sets-only entry keyed on an outcome no Exit
+ * produces compiled clean and then never granted. The first compile is the control: the same entry, keyed on Any Outcome,
+ * compiles and its set's reward is harvested. That shows the second compile fails because of the key, not the set.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestRewardSet_SetsOnlyEntryOnStaleOutcomeFails, "SimpleQuest.Reward.SetsOnlyEntryOnStaleOutcomeFails", RewardSetTestFlags)
+bool FQuestRewardSet_SetsOnlyEntryOnStaleOutcomeFails::RunTest(const FString& Parameters)
+{
+	QuestTestFixtures::FCompileFixture Fixture(TEXT("/Temp/QuestStaleSetKeyFixture"));
+	if (!TestTrue(TEXT("fixture built"), Fixture.IsValid()))
+	{
+		return false;
+	}
+
+	UPackage* SetPackage = CreatePackage(TEXT("/Temp/QuestStaleSetKeyAsset"));
+	URewardSetDataAsset* Set = NewObject<URewardSetDataAsset>(SetPackage, URewardSetDataAsset::StaticClass(), TEXT("DA_StaleKeyBundle"), RF_Public);
+	Set->Rewards.Add(NewObject<UXPReward>(Set));
+
+	// Sets only. The empty inline Rewards array is the shape the old check skipped.
+	FQuestRewardSet SetsOnly;
+	SetsOnly.RewardSets.Add(Set);
+
+	// CONTROL. Any Outcome is always a valid key, so this compiles and the set's reward lands in the compiled rewards.
+	const FGameplayTag AnyOutcome = TAG_Outcome_AnyOutcome.GetTag();
+	Fixture.Graph->QuestlineRewards.Add(AnyOutcome, SetsOnly);
+
+	const TUniquePtr<FQuestlineGraphCompiler> ControlCompiler = ISimpleQuestEditorModule::Get().CreateCompiler();
+	if (!TestTrue(TEXT("a sets-only entry on a valid key compiles"), ControlCompiler->Compile(Fixture.Graph)))
+	{
+		return false;
+	}
+
+	// The fixture links no other questline, so the graph's own entry is the only one.
+	const TMap<FName, FQuestCompiledQuestlineRewards>& Harvested = Fixture.Graph->GetCompiledQuestlineRewards();
+	if (TestEqual(TEXT("one questline's rewards were compiled"), Harvested.Num(), 1))
+	{
+		for (const TPair<FName, FQuestCompiledQuestlineRewards>& Pair : Harvested)
+		{
+			const FQuestRewardSet* Granted = Pair.Value.RewardsByOutcome.Find(AnyOutcome);
+			if (TestNotNull(TEXT("Any Outcome has compiled rewards"), Granted)
+				&& TestEqual(TEXT("...holding the set's one reward"), Granted->Rewards.Num(), 1)
+				&& TestNotNull(TEXT("...which is not null"), Granted->Rewards[0].Get()))
+			{
+				TestEqual(TEXT("...and is the set's XP reward"), Granted->Rewards[0]->GetClass()->GetName(), FString(TEXT("XPReward")));
+			}
+		}
+	}
+
+	// THE CASE UNDER TEST. The same entry, re-keyed onto an outcome no top-level Exit produces. The fixture has no Exit
+	// nodes, so every key except Any Outcome is stale. Any Outcome's parent tag is registered whenever Any Outcome is, so
+	// the test needs no Gameplay Tags of its own.
+	Fixture.Graph->QuestlineRewards.Reset();
+	Fixture.Graph->QuestlineRewards.Add(AnyOutcome.RequestDirectParent(), SetsOnly);
+
+	// Expecting the compile error is half the assertion, and it also stops the logged error from failing the test.
+	AddExpectedMessagePlain(TEXT("Questline-level rewards are keyed on outcome"), ELogVerbosity::Error);
+
+	const TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
+	TestFalse(TEXT("a sets-only entry on a stale key fails the compile"), Compiler->Compile(Fixture.Graph));
 	return true;
 }
 

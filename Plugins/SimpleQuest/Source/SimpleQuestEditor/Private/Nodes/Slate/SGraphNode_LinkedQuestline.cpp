@@ -15,6 +15,7 @@
 #include "Quests/Types/QuestOutcomeTags.h"
 #include "Quests/Types/QuestRewardPreview.h"
 #include "Rewards/QuestRewardBase.h"
+#include "Rewards/RewardSetDataAsset.h"
 #include "Styling/AppStyle.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
@@ -31,6 +32,8 @@ static const FLinearColor LINKED_REWARD_COLOR(0.85f, 0.70f, 0.25f);
 
 // "Outcome: TypeA, TypeB" lines for a linked questline's QuestlineRewards - surfaces what the linked questline grants on
 // completion (authored on the OTHER asset) so it isn't invisible where the questline is USED. Viewer-free (editor context).
+// Referenced reward sets are listed by asset name, not opened: listing their contents would need a second copy of the
+// compiler's nested-set walk, cycle guard included, for a one-line summary.
 static TArray<FString> BuildLinkedRewardSummaryLines(const UQuestlineGraph* LinkedGraph)
 {
 	TArray<FString> Lines;
@@ -38,22 +41,28 @@ static TArray<FString> BuildLinkedRewardSummaryLines(const UQuestlineGraph* Link
 
 	for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : LinkedGraph->GetQuestlineRewards())
 	{
-		if (Pair.Value.Rewards.IsEmpty()) continue;
+		// Same two questions as the compiler: an entry holding only referenced sets still grants.
+		if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
 
 		const FString OutcomeLabel = (!Pair.Key.IsValid() || Pair.Key == TAG_Outcome_AnyOutcome.GetTag())
 			? TEXT("Any")
 			: FQuestTagComposer::GetLeafSegment(Pair.Key.GetTagName());
 
-		TArray<FString> Types;
+		// Sets first, the order the compiler grants them in, then the inline rewards' types.
+		TArray<FString> Entries;
+		for (const TSoftObjectPtr<URewardSetDataAsset>& SetRef : Pair.Value.RewardSets)
+		{
+			if (!SetRef.IsNull()) Entries.AddUnique(FString::Printf(TEXT("%s (set)"), *SetRef.GetAssetName()));
+		}
 		for (const TObjectPtr<UQuestRewardBase>& Reward : Pair.Value.Rewards)
 		{
 			if (!Reward) continue;
 			for (const FQuestRewardPreview& P : Reward->DispatchDescribeReward(nullptr, LinkedGraph->GetIdentityTag()))
 			{
-				Types.AddUnique(FQuestTagComposer::GetLeafSegment(P.RewardType.GetTagName()));
+				Entries.AddUnique(FQuestTagComposer::GetLeafSegment(P.RewardType.GetTagName()));
 			}
 		}
-		Lines.Add(FString::Printf(TEXT("%s: %s"), *OutcomeLabel, Types.Num() ? *FString::Join(Types, TEXT(", ")) : TEXT("(unset)")));
+		Lines.Add(FString::Printf(TEXT("%s: %s"), *OutcomeLabel, Entries.Num() ? *FString::Join(Entries, TEXT(", ")) : TEXT("(unset)")));
 	}
 	return Lines;
 }

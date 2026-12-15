@@ -605,7 +605,10 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 
 		for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : InGraph->QuestlineRewards)
 		{
-			if (Pair.Value.Rewards.IsEmpty()) continue;
+			// An entry grants through its inline rewards, its referenced sets, or both, the same two questions
+			// HarvestQuestlineRewards asks. Checking only the inline array let an entry holding only sets, on a stale key,
+			// compile clean and then never grant.
+			if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
 			if (!TopLevelExitOutcomes.Contains(Pair.Key))
 			{
 				AddError(FString::Printf(

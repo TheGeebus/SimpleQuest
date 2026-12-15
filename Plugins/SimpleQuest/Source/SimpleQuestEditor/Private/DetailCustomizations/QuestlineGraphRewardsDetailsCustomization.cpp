@@ -20,6 +20,8 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Misc/TransactionObjectEvent.h"
+#include "SimpleQuestLog.h"
 
 #define LOCTEXT_NAMESPACE "SimpleQuestEditor"
 
@@ -121,9 +123,9 @@ void FQuestlineGraphRewardsDetailsCustomization::CustomizeDetails(IDetailLayoutB
 
 		IDetailGroup& Group = Category.AddGroup(FName(*OutcomeKey.ToString()), OutcomeLabel);
 
-		// Group header: outcome label + remove button (right).
-		const bool bStale = IsOutcomeStale(OutcomeKey);
-
+		// Group header: outcome label + remove button (right). The stale flag is BOUND, not computed once here: an Exit's
+		// outcome can change on the node itself while this panel stays on screen, and that edit sends no change notice
+		// this panel could listen for. Asking on each paint costs one walk of the graph's top-level nodes per row.
 		Group.HeaderRow()
 			.NameContent()
 			[
@@ -131,16 +133,19 @@ void FQuestlineGraphRewardsDetailsCustomization::CustomizeDetails(IDetailLayoutB
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
 				[
 					SNew(SImage)
-					.Visibility(bStale ? EVisibility::Visible : EVisibility::Collapsed)
+					.Visibility_Lambda([this, OutcomeKey]() { return IsOutcomeStale(OutcomeKey) ? EVisibility::Visible : EVisibility::Collapsed; })
 					.Image(FAppStyle::GetBrush("Icons.Warning"))
-					.ToolTipText(LOCTEXT("StaleOutcomeTip", "No top-level Exit on this questline resolves with this outcome. These rewards will never grant. Re-key to a current outcome (the rewards carry over) or remove the entry. This is a compile error."))
+					.ToolTipText_Lambda([this, OutcomeKey]() { return GetStaleOutcomeTooltip(OutcomeKey); })
 				]
 				+ SHorizontalBox::Slot().VAlign(VAlign_Center)
 				[
 					SNew(STextBlock)
 					.Text(OutcomeLabel)
 					.Font(IDetailLayoutBuilder::GetDetailFontBold())
-					.ColorAndOpacity(bStale ? FSlateColor(FLinearColor(1.f, 0.7f, 0.1f)) : FSlateColor::UseForeground())
+					.ColorAndOpacity_Lambda([this, OutcomeKey]()
+					{
+						return IsOutcomeStale(OutcomeKey) ? FSlateColor(FLinearColor(1.f, 0.7f, 0.1f)) : FSlateColor::UseForeground();
+					})
 				]
 			]
 			.ValueContent()
@@ -209,8 +214,9 @@ TArray<FGameplayTag> FQuestlineGraphRewardsDetailsCustomization::GetAvailableOut
 
 bool FQuestlineGraphRewardsDetailsCustomization::IsOutcomeStale(const FGameplayTag& OutcomeKey) const
 {
-	// Stale = has rewards keyed on an outcome no current top-level Exit produces (and isn't Any Outcome). Same
-	// predicate the compiler errors on - computed live here from the graph, so it flags the instant an Exit changes.
+	// Stale = keyed on an outcome no current top-level Exit produces (and isn't Any Outcome). This is the compiler's key
+	// check, computed live from the graph so it flags the instant an Exit changes. Unlike the compiler, it also flags an
+	// EMPTY entry: the key is wrong either way, and the tooltip says whether it stops the compile yet.
 	UQuestlineGraph* Graph = CustomizedGraph.Get();
 	if (!Graph || !Graph->QuestlineEdGraph) return false;
 	if (OutcomeKey == GetAnyOutcomeTag()) return false;
@@ -219,10 +225,25 @@ bool FQuestlineGraphRewardsDetailsCustomization::IsOutcomeStale(const FGameplayT
 	{
 		if (const UQuestlineNode_Exit* Exit = Cast<UQuestlineNode_Exit>(Node))
 		{
-			if (Exit->OutcomeTag == OutcomeKey) return false;   // a current Exit produces it - not stale
+			// An Exit with no outcome set yet produces nothing, so it can't make a parked (no-key) entry current. The
+			// compiler gathers only valid Exit outcomes for the same reason.
+			if (Exit->OutcomeTag.IsValid() && Exit->OutcomeTag == OutcomeKey) return false;
 		}
 	}
 	return true;
+}
+
+FText FQuestlineGraphRewardsDetailsCustomization::GetStaleOutcomeTooltip(const FGameplayTag& OutcomeKey) const
+{
+	// Read when the tooltip opens, not when the panel was built, so it follows reward edits made after the build. Same two
+	// questions the compiler asks: an entry holding only reward sets still grants, so it still fails the compile.
+	const UQuestlineGraph* Graph = CustomizedGraph.Get();
+	const FQuestRewardSet* Entry = Graph ? Graph->QuestlineRewards.Find(OutcomeKey) : nullptr;
+	const bool bGrantsSomething = Entry && (!Entry->Rewards.IsEmpty() || !Entry->RewardSets.IsEmpty());
+
+	return bGrantsSomething
+		? LOCTEXT("StaleOutcomeTip", "No top-level Exit on this questline resolves with this outcome. These rewards will never grant. Re-key to a current outcome (the rewards carry over) or remove the entry. This is a compile error.")
+		: LOCTEXT("StaleEmptyOutcomeTip", "No top-level Exit on this questline resolves with this outcome. The entry is empty, so it doesn't stop the compile yet, but adding a reward or a reward set will. Re-key it to a current outcome or remove it.");
 }
 
 TSharedRef<SWidget> FQuestlineGraphRewardsDetailsCustomization::BuildAddOutcomeMenu()
@@ -365,8 +386,9 @@ void FQuestlineGraphRewardsDetailsCustomization::OnClearOutcome(FGameplayTag Out
 	if (!Graph || !Outcome.IsValid() || !Graph->QuestlineRewards.Contains(Outcome)) return;
 	if (Graph->QuestlineRewards.Contains(FGameplayTag())) return;   // a parked (None-key) entry already exists
 
-	// Park: free the outcome tag but keep the rewards, re-keyed onto the invalid/None tag. Leaves the entry stale
-	// (flagged + a compile error) until it's re-keyed to a valid outcome - intentional; parking is a mid-edit state.
+	// Park: free the outcome tag but keep the rewards, re-keyed onto the invalid/None tag. Leaves the entry stale (flagged,
+	// and a compile error if it holds any rewards or sets) until it's re-keyed to a valid outcome - intentional; parking
+	// is a mid-edit state.
 	const FScopedTransaction Transaction(LOCTEXT("ClearQuestlineRewardKey", "Free Questline Reward Outcome"));
 	Graph->Modify();
 	FQuestRewardSet Moved = MoveTemp(Graph->QuestlineRewards.FindChecked(Outcome));
@@ -424,6 +446,39 @@ void FQuestlineGraphRewardsDetailsCustomization::ForceRefresh()
 	{
 		Utils->ForceRefresh();
 	}
+}
+
+bool FQuestlineGraphRewardsDetailsCustomization::MatchesContext(const FTransactionContext& InContext,
+	const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const
+{
+	// Only transactions that touched this questline asset itself, where the reward map lives. An undone edit to a node,
+	// such as an Exit's outcome, needs no rebuild: the stale flag already re-reads the graph on every paint.
+	const UQuestlineGraph* Graph = CustomizedGraph.Get();
+	if (!Graph) return false;
+
+	for (const TPair<UObject*, FTransactionObjectEvent>& Touched : TransactionObjectContexts)
+	{
+		if (Touched.Key == Graph) return true;
+	}
+	return false;
+}
+
+void FQuestlineGraphRewardsDetailsCustomization::PostUndo(bool bSuccess)
+{
+	// The rows are built once per reward entry, each holding its outcome key, so an undo that adds, removes, re-keys, or
+	// parks an entry leaves them wrong until the panel is rebuilt. Rebuild on the NEXT tick: rebuilding now would destroy
+	// this customization from inside its own PostUndo.
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("Questline Rewards panel: undo/redo touched '%s'; rebuilding the panel next tick."),
+		*GetNameSafe(CustomizedGraph.Get()));
+	if (const TSharedPtr<IPropertyUtilities> Utils = PropertyUtilities.Pin())
+	{
+		Utils->RequestForceRefresh();
+	}
+}
+
+void FQuestlineGraphRewardsDetailsCustomization::PostRedo(bool bSuccess)
+{
+	PostUndo(bSuccess);
 }
 
 #undef LOCTEXT_NAMESPACE

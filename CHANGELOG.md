@@ -7,6 +7,41 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixes
+
+- **Questline rewards that hold only Reward Sets are now checked when the
+  questline compiles.** Questline-level rewards keyed on an outcome that none
+  of the questline's Exits produce are refused at compile, but the check
+  skipped any entry with no rewards of its own. An entry holding only Reward
+  Sets could sit on a stale outcome, compile cleanly, and never grant. Rewards
+  keyed on a current outcome were always granted.
+
+- **A Linked Questline node now lists the Reward Sets the linked questline
+  grants.** Its Grants list skipped entries that held only sets, so a
+  questline rewarded entirely through sets showed no Grants list at all. Each
+  set is listed by asset name, ahead of the inline reward types, in the order
+  they are granted.
+
+- **The questline Rewards panel's stale-outcome warning updates as you
+  edit.** The warning was worked out once, when the panel was built, so
+  changing an Exit's outcome with the picker on the node, undoing, or deleting
+  an Exit left it out of date until you clicked away and back. It now follows
+  the graph as it changes.
+
+- **Undo and redo now update the questline Rewards panel.** Undoing or
+  redoing an added or removed reward outcome, or a change to an entry's
+  outcome, changed the questline but left the panel showing the old rows
+  until you clicked away and back. A row left over from an undone outcome
+  change also had buttons that did nothing. The panel now rebuilds after any
+  undo or redo that changes the questline's rewards.
+
+- **The stale-outcome warning is also more accurate.** Its tooltip called
+  every stale entry a compile error, but the compile skips empty entries. For
+  an empty entry it now says the compile will fail once the entry holds a
+  reward or a Reward Set. And an entry whose outcome was set to (none) is now
+  flagged even while the questline has an Exit with no outcome chosen yet; the
+  compile already refused one that held rewards.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

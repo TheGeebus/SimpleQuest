@@ -289,7 +289,9 @@ protected:
      * satisfied condition flips false again (e.g., UPrereqGateNode under the Path-vs-Fact ontology - Facts are
      * reversible state; Paths are append-only history).
      */
-    virtual bool UseSymmetricPrereqSubscription() const { return true; }
+    // Alternative for graphs with reversible leaves: opt in on that node type, as Prereq Gate does.
+	// virtual bool UseSymmetricPrereqSubscription() const { return true; }
+	virtual bool UseSymmetricPrereqSubscription() const { return false; }
     
     /**
      * Called by utility nodes instead of the normal activation/completion lifecycle. Default implementation fires OnNodeForwardActivated

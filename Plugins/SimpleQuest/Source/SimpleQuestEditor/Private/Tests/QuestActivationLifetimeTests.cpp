@@ -2611,6 +2611,78 @@ bool FQuestImmediateCycleTest::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestActivationSubscriptionTest, "SimpleQuest.Runtime.Wait.Activation", QuestCompilePublicationTests::Flags)
+bool FQuestActivationSubscriptionTest::RunTest(const FString&)
+{
+    using namespace QuestCompilePublicationTests;
+    enum class ECase { Default, Explicit, Gate, Positive };
+    for (auto Case : {ECase::Default, ECase::Explicit, ECase::Gate, ECase::Positive})
+    {
+        QuestTestFixtures::FCompileFixture Source(*(TEXT("/Temp/") + UniqueName()));
+        auto& Graph = *Source.Graph;
+        Graph.SetQuestlineID(UniqueName());
+        auto& Root = *Graph.QuestlineEdGraph;
+        const auto Tag = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+        auto* Fact = AddNode<UQuestlineNode_PrerequisiteFactTag>(Root);
+        Fact->FactTag = Tag;
+        auto* Wrapper = AddNode<UQuestlineNode_Quest>(Root);
+        Wrapper->NodeLabel = FText::FromString(TEXT("Wrapper"));
+        auto& Inner = *Wrapper->GetInnerGraph();
+        auto* Step = AddNode<UQuestlineNode_Step>(Inner);
+        Step->NodeLabel = FText::FromString(TEXT("First"));
+        Step->ObjectiveClass = UCountingQuestObjective::StaticClass();
+        if (!Wire(EntryOf(Inner), TEXT("Entered"), Step, TEXT("Activate"))) return false;
+        auto* Gate = Case == ECase::Gate ? AddNode<UQuestlineNode_PrereqGate>(Root) : nullptr;
+        if (Gate)
+        {
+            if (!Wire(EntryOf(Root), TEXT("Entered"), Gate, TEXT("Enter"))
+                || !Wire(Gate, TEXT("Forward"), Wrapper, TEXT("Activate"))) return false;
+        }
+        else if (!Wire(EntryOf(Root), TEXT("Entered"), Wrapper, TEXT("Activate"))) return false;
+        if (Case == ECase::Positive)
+        {
+            if (!Wire(Fact, TEXT("Exit"), Wrapper, TEXT("Prerequisites"))) return false;
+        }
+        else
+        {
+            auto* Not = AddNode<UQuestlineNode_PrerequisiteNot>(Root);
+            if (!Wire(Fact, TEXT("Exit"), Not, TEXT("Condition_0"))
+                || !Wire(Not, TEXT("PrereqOut"), Gate ? static_cast<UEdGraphNode*>(Gate) : Wrapper, TEXT("Prerequisites"))) return false;
+        }
+        FQuestlineGraphCompiler Compiler;
+        if (!Compiler.Compile(&Graph)) return false;
+        if (Case == ECase::Explicit)
+        {
+            // Supply the same compiled wrapper with just the downstream policy override.
+            using FNodes = TMap<FName, TObjectPtr<UQuestNodeBase>>;
+            auto* Nodes = FindFProperty<FMapProperty>(Graph.GetClass(), TEXT("CompiledNodes"))->ContainerPtrToValuePtr<FNodes>(&Graph);
+            auto& Definition = Nodes->FindChecked(StepTag(Graph, TEXT("Wrapper")).GetTagName());
+            auto* Subscriber = NewObject<UQuestRemovalSubscriber>(&Graph);
+            UEngine::CopyPropertiesForUnrelatedObjects(Definition.Get(), Subscriber);
+            Definition = Subscriber;
+        }
+        const FQuestWorld Game;
+        auto* Facts = Game.Instance->GetSubsystem<UWorldStateSubsystem>();
+        auto* State = Game.Instance->GetSubsystem<UQuestStateSubsystem>();
+        const auto Target = StepTag(Graph, TEXT("Wrapper.First"));
+        if (Case != ECase::Positive) { Facts->AddFact(Tag); Facts->AddFact(Tag); }
+        USimpleQuestBlueprintLibrary::StartQuestline(Game.World, &Graph);
+        TestFalse(TEXT("Activation waits for its condition"), Game.IsActive(Graph, TEXT("Wrapper.First")));
+        if (Case == ECase::Positive) Facts->AddFact(Tag);
+        else
+        {
+            Facts->RemoveFact(Tag);
+            TestEqual(TEXT("One reference still blocks the wrapper"), State->GetEntryCount(Target), 0);
+            Facts->RemoveFact(Tag);
+        }
+        TestEqual(TEXT("Only explicit removal listeners and the positive control start"),
+            State->GetEntryCount(Target), Case == ECase::Default ? 0 : 1);
+        TestEqual(TEXT("The inner objective belongs to that activation"),
+            Game.IsActive(Graph, TEXT("Wrapper.First")), Case != ECase::Default);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNegatedWaitTest, "SimpleQuest.Runtime.Wait.NegatedCompletion", QuestCompilePublicationTests::Flags)
 bool FQuestNegatedWaitTest::RunTest(const FString&)
 {

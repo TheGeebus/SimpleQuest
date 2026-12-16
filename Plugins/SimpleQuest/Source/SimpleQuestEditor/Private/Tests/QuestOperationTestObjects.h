@@ -12,6 +12,7 @@
 #include "GameplayTagContainer.h"
 #include "Objectives/CountingQuestObjective.h"
 #include "Nodes/QuestlineNode_Step.h"
+#include "Quests/Quest.h"
 #include "QuestOperationTestObjects.generated.h"
 
 struct FWorldStateFactAddedEvent;
@@ -251,4 +252,12 @@ public:
 		}
 		Super::OnObjectiveDeactivated_Implementation();
 	}
+};
+
+UCLASS()
+class UQuestRemovalSubscriber final : public UQuest
+{
+    GENERATED_BODY()
+protected:
+    virtual bool UseSymmetricPrereqSubscription() const override { return true; }
 };

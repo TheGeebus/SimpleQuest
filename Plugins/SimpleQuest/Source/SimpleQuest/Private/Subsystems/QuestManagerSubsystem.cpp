@@ -552,6 +552,10 @@ bool UQuestManagerSubsystem::ApplySession(const FSimpleQuestSaveSnapshot& Source
         // on retry, while leaving a running, healthy session completely intact.
         if (!Restore.IsBusy() && (!Restore.Failed.IsEmpty() || !Restore.Failure.IsEmpty()))
             EndAllQuestlineRuns();
+        // No slot identity reaches this API. All capture paths must fail closed, even for an intact session.
+        // Alternative once every adapter owns destination protection: record the rejected logical slot
+        // and all physical aliases there, then let an intact session write elsewhere. A partial restore
+        // must still block the whole session until recovery.
         RejectedSnapshot = Error;
         UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Quest snapshot rejected: %s"), *Error);
         return false;

@@ -384,12 +384,14 @@ public:
 
     /**
      * Write a save only on Captured. On Busy retry once the quest dispatch or restore has finished. Blueprint can
-     * use Delay Until Next Tick before checking again. Unavailable requires a valid world and a successful restore.
+     * use Delay Until Next Tick before checking again. A rejected snapshot makes capture Unavailable for
+     * all slots until a successful restore or explicit ResetQuestState, even if the prior world is still playable.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Save Load", meta = (WorldContext = "WorldContext", ExpandEnumAsExecs = "ReturnValue"))
     static EQuestSnapshotCaptureResult TryCaptureQuestState(const UObject* WorldContext, FSimpleQuestSaveSnapshot& OutSnapshot);
 
-    /** Strict capture for gameplay. Neither drains holds nor advances the graph. */
+    /** Strict capture for gameplay. Neither drains holds nor advances the graph.
+     * The same session-wide refusal as TryCaptureQuestState applies. Write only on Captured. */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Save Load", meta = (WorldContext = "WorldContext", ExpandEnumAsExecs = "ReturnValue"))
     static EQuestSnapshotCaptureResult TryCaptureWithoutAdvancing(const UObject* WorldContext, FSimpleQuestSaveSnapshot& OutSnapshot);
 

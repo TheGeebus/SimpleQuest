@@ -502,6 +502,9 @@ public:
 	 * Pure read. Lower-level C++ primitive: the Blueprint entry point is USimpleQuestBlueprintLibrary::CaptureQuestState,
 	 * which pairs this with the active-graph list + deferred-activation set that restore needs. Native callers composing
 	 * their own save flow may still call this directly.
+     * Check Version before writing. If the manager rejected a snapshot, even before replacing a playable
+     * session, capture returns InvalidVersion for every destination until a successful restore or ResetQuestState.
+     * A file rejected by an adapter before it calls the manager does not change capture readiness.
 	 */
 	FSimpleQuestSaveSnapshot CaptureSnapshot() const;
 

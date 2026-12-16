@@ -2423,6 +2423,103 @@ bool FQuestSlotOwner::RunTest(const FString&)
 			TestTrue(TEXT("A refused write preserves every byte"), Image == Bytes(B));
 		}
 	}
+    // Use the same optional Write/Read pair as Schema.Continuation. Without a token
+    // the test runs in one process and removes only its own fresh slots.
+    using API = USimpleQuestBlueprintLibrary;
+    FString Arg, Mode, Token;
+    FGuid Key = FGuid::NewGuid();
+    if (FParse::Value(FCommandLine::Get(), TEXT("QuestProbe="), Arg) &&
+        (!Arg.Split(TEXT(":"), &Mode, &Token) || (Mode != TEXT("Write") && Mode != TEXT("Read"))
+            || !FGuid::ParseExact(Token, EGuidFormats::Digits, Key))) return false;
+    const FString Prefix = TEXT("QuestRefusal_") + Key.ToString(EGuidFormats::Digits);
+    const FString A = Prefix + TEXT("_A"), B = Prefix + TEXT("_B"), C = Prefix + TEXT("_C");
+    const FString FileA = A + TEXT(".v2"), FileB = B + TEXT(".v2");
+    const TArray<FString> EmptyPaths{A, B, C, C + TEXT(".v2"), FileA + TEXT(".v2"), FileB + TEXT(".v2")};
+    auto CheckPaths = [&]
+    {
+        for (const auto& Path : EmptyPaths)
+            if (!TestFalse(*Path, UGameplayStatics::DoesSaveGameExist(Path, 0))) return false;
+        return true;
+    };
+    FCountingGraph Graph(Key);
+    if (!CheckPaths() || !Graph.Build()) return false;
+    if (Mode != TEXT("Read"))
+    {
+        if (UGameplayStatics::DoesSaveGameExist(FileA, 0) || UGameplayStatics::DoesSaveGameExist(FileB, 0)) return false;
+        ON_SCOPE_EXIT
+        {
+            if (Mode.IsEmpty())
+                for (const auto& Path : {FileA, FileB})
+                    if (UGameplayStatics::DoesSaveGameExist(Path, 0)) UGameplayStatics::DeleteGameInSlot(Path, 0);
+        };
+        auto* Live = Graph.Start(Game);
+        if (!Live) return false;
+        Live->SetCurrentElements(2);
+        FSimpleQuestSaveSnapshot Snapshot;
+        const TArray<uint8> Unreadable{0, 0, 0, 0};
+        if (!UGameplayStatics::SaveDataToSlot(Unreadable, FileB, 0)) return false;
+        AddExpectedMessagePlain(TEXT("RequestLoad: no save in slot"), EAutomationExpectedMessageFlags::Contains, 1);
+        Command(TEXT("RequestLoad"), B);
+        TestTrue(TEXT("An unreadable file remains intact"), Bytes(FileB) == Unreadable);
+        TestEqual(TEXT("An adapter refusal never reaches the manager"), API::TryCaptureWithoutAdvancing(Game.World, Snapshot),
+            EQuestSnapshotCaptureResult::Captured);
+        Command(TEXT("RequestSave"), A);
+        const auto Good = Bytes(FileA);
+        auto* File = UGameplayStatics::CreateSaveGameObject(Type);
+        if (!File || Good.IsEmpty() || Snapshot.ObjectiveStates.IsEmpty()) return false;
+        for (auto& Pair : Snapshot.ObjectiveStates) Pair.Value.bHasState = false;
+        *Field->ContainerPtrToValuePtr<FSimpleQuestSaveSnapshot>(File) = Snapshot;
+        auto* Owner = FindFProperty<FStrProperty>(Type, TEXT("LogicalSlot"));
+        if (!Owner) return false;
+        *Owner->ContainerPtrToValuePtr<FString>(File) = B;
+        if (!UGameplayStatics::SaveGameToSlot(File, FileB, 0)) return false;
+        const auto Rejected = Bytes(FileB);
+        if (Rejected.IsEmpty() || !Command(TEXT("HasSave"), B)) return false;
+        int32 Attempt = 0;
+        auto Verify = [&]
+        {
+            const auto CurrentA = Bytes(FileA), CurrentB = Bytes(FileB);
+            if (!CheckPaths() || !TestTrue(TEXT("Both physical images unchanged"), CurrentA == Good && CurrentB == Rejected)) return false;
+            if (Mode == TEXT("Write"))
+            {
+                const auto Stem = FPaths::ProjectSavedDir() / TEXT("Automation") / (Prefix + FString::FromInt(Attempt++));
+                if (!FFileHelper::SaveArrayToFile(CurrentA, *(Stem + TEXT("_A.bin")), &IFileManager::Get(), FILEWRITE_NoReplaceExisting)
+                    || !FFileHelper::SaveArrayToFile(CurrentB, *(Stem + TEXT("_B.bin")), &IFileManager::Get(), FILEWRITE_NoReplaceExisting)) return false;
+            }
+            return true;
+        };
+        if (!Verify()) return false;
+        AddExpectedMessagePlain(TEXT("Quest snapshot rejected: Missing objective state marker"), EAutomationExpectedMessageFlags::Contains, 1);
+        Command(TEXT("RequestLoad"), B);
+        if (!TestTrue(TEXT("Manager refused B before replacing A"), Graph.Get(Game) == Live && Live->GetCurrentElements() == 2)) return false;
+        TestEqual(TEXT("Session-wide refusal"), API::TryCaptureWithoutAdvancing(Game.World, Snapshot), EQuestSnapshotCaptureResult::Unavailable);
+        AddExpectedMessagePlain(TEXT("RequestSave: no quest state available"), EAutomationExpectedMessageFlags::Contains, 3);
+        for (const auto& Destination : {B, B, C})
+        {
+            Command(TEXT("RequestSave"), Destination);
+            if (!Verify()) return false;
+        }
+    }
+    else
+    {
+        for (const auto& Name : {A, B})
+        {
+            if (!Command(TEXT("HasSave"), Name)) return false;
+            auto* File = UGameplayStatics::LoadGameFromSlot(Name + TEXT(".v2"), 0);
+            if (!File || !File->IsA(Type)) return false;
+            const auto& Saved = *Field->ContainerPtrToValuePtr<FSimpleQuestSaveSnapshot>(File);
+            if (Name == A)
+            {
+                if (!RestoreChecked(*this, Game.World, Saved)) return false;
+                TestTrue(TEXT("A resumes after restart"), Graph.Get(Game) && Graph.Get(Game)->GetCurrentElements() == 2);
+            }
+            else
+            {
+                AddExpectedMessagePlain(TEXT("Quest snapshot rejected: Missing objective state marker"), EAutomationExpectedMessageFlags::Contains, 1);
+                TestFalse(TEXT("B still fails for its original reason"), API::TryApplyQuestSnapshot(Game.World, Saved));
+            }
+        }
+    }
 	return !HasAnyErrors();
 }
 
@@ -2858,13 +2955,31 @@ bool FQuestRestoreVersionContract::RunTest(const FString&)
 		for (auto& Pair : Ambiguous.ObjectiveStates) Pair.Value.bHasState = false;
 		const FQuestWorld Previous;
 		auto* Live = Graph.Start(Previous);
+        if (!Live) return false;
+        Live->SetCurrentElements(2);
+        const auto* Registry = Previous.Instance->GetSubsystem<UQuestStateSubsystem>();
+        const auto Session = Registry->GetSessionGeneration();
 		TestFalse(TEXT("Missing v3 marker refused"), USimpleQuestBlueprintLibrary::TryApplyQuestSnapshot(Previous.World, Ambiguous));
 		FSimpleQuestSaveSnapshot Refused;
-		TestTrue(TEXT("Ambiguous state cannot be overwritten"),
-			USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Previous.World, Refused) != EQuestSnapshotCaptureResult::Captured);
-		TestTrue(TEXT("Refusal keeps previous instance"), Graph.Get(Previous) == Live);
+        // 		TestTrue(TEXT("Ambiguous state cannot be overwritten"),
+        // 			USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Previous.World, Refused) != EQuestSnapshotCaptureResult::Captured);
+        // 		TestTrue(TEXT("Refusal keeps previous instance"), Graph.Get(Previous) == Live);
+        TestEqual(TEXT("Ambiguous input blocks every destination until recovery"),
+            USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Previous.World, Refused), EQuestSnapshotCaptureResult::Unavailable);
+        TestEqual(TEXT("Strict result cannot be written"), Refused.Version, FSimpleQuestSaveSnapshot::InvalidVersion);
+        TestEqual(TEXT("Legacy C++ capture cannot escape the refusal"), Registry->CaptureSnapshot().Version, FSimpleQuestSaveSnapshot::InvalidVersion);
+        TestEqual(TEXT("Blueprint capture also refuses"), USimpleQuestBlueprintLibrary::TryCaptureQuestState(Previous.World, Refused),
+            EQuestSnapshotCaptureResult::Unavailable);
+        TestTrue(TEXT("No replacement or lost progress"), Registry->GetSessionGeneration() == Session
+            && Graph.Get(Previous) == Live && Live->GetCurrentElements() == 2);
 		TestTrue(TEXT("Valid retry restores the original count"), RestoreChecked(*this, Previous.World, Saved) &&
 			Graph.Get(Previous) && Graph.Get(Previous)->GetCurrentElements() == 2);
+        TestEqual(TEXT("Recovery reopens capture"), USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Previous.World, Refused),
+            EQuestSnapshotCaptureResult::Captured);
+        TestFalse(TEXT("Refuse the malformed input again"), USimpleQuestBlueprintLibrary::TryApplyQuestSnapshot(Previous.World, Ambiguous));
+        USimpleQuestBlueprintLibrary::ResetQuestState(Previous.World);
+        TestEqual(TEXT("Explicit reset also reopens capture"), USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Previous.World, Refused),
+            EQuestSnapshotCaptureResult::Captured);
 	}
 	const auto HoldA = USimpleQuestBlueprintLibrary::HoldQuestAdvancement(Game.World, Graph.Tag, TEXT("A"), true);
 	const auto HoldB = USimpleQuestBlueprintLibrary::HoldQuestAdvancement(Game.World, Graph.Tag, TEXT("B"), true);

@@ -3149,7 +3149,8 @@ bool FQuestContributionOwnership::RunTest(const FString&)
 	TestEqual(TEXT("No public write of a derived fact"), Facts->GetFactValue(Live), 1);
 	Facts->ClearFact(Live);
 	TestTrue(TEXT("The owner alone can revoke it"), Facts->HasFact(Live));
-	Facts->RestoreFacts({{Plain, 2}});
+	// Facts->RestoreFacts({{Plain, 2}});
+	Facts->RestoreSharedFacts({{Plain, 2}});
 	TestTrue(TEXT("Bulk update preserves the derived state"), Facts->HasFact(Live));
 	TestEqual(TEXT("Ordinary data is writable"), Facts->GetFactValue(Plain), 2);
 	for (int32 Count : {0, 2})
@@ -4110,6 +4111,109 @@ bool FQuestOwnerAccessTest::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestWholeMapTest, "SimpleQuest.Ownership.BulkRestore", QuestCompilePublicationTests::Flags)
+bool FQuestWholeMapTest::RunTest(const FString&)
+{
+    using namespace QuestCompilePublicationTests;
+    using API = USimpleQuestBlueprintLibrary;
+    FCountingGraph Graph;
+    if (!Graph.Build()) return false;
+    const FQuestWorld Game;
+    auto* World = Game.Instance->GetSubsystem<UWorldStateSubsystem>();
+    auto* Bus = Game.Instance->GetSubsystem<USignalSubsystem>();
+    const auto Shared = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+    const auto Live = FQuestTagComposer::ResolveStateFactTag(Graph.Tag, EQuestStateLeaf::Live);
+    const FString Prefix = TEXT("SimpleQuest.Automation.") + UniqueName() + TEXT(".");
+    FGameplayTag Other, Absent;
+    const FScopedFixtureGameplayTags Tags(TEXT("SimpleQuest"), TEXT("SimpleQuest"),
+        {{Other, *(Prefix + TEXT("Other"))}, {Absent, *(Prefix + TEXT("Absent"))}});
+    const auto Writer = World->ReserveProjection(Prefix);
+    if (!Writer.IsValid() || !Graph.Start(Game)) return false;
+    World->AddFact(Shared);
+    World->CommitProjection(Writer, {Other}, 1);
+    const auto Before = World->GetAllFacts();
+    if (!TestTrue(TEXT("Both owners and a shared fact are present"),
+        Before.Contains(Live) && Before.Contains(Other) && Before.Contains(Shared))) return false;
+    int32 Changes = 0, Transitions = 0, PendingDeliveries = 0;
+    TStrongObjectPtr<UQuestExtensionListener> Listener(NewObject<UQuestExtensionListener>());
+    Listener->Callback = [&] { ++Transitions; };
+    FOnSignalReceived Event;
+    Event.BindDynamic(Listener.Get(), &UQuestExtensionListener::ReceiveDynamic);
+    Bus->SubscribeMessageDynamic(Shared, Event, FSignalRoutingDefaults::ExactOnly);
+    TStrongObjectPtr<UQuestExtensionListener> Peer(NewObject<UQuestExtensionListener>());
+    Peer->Callback = [&] { ++PendingDeliveries; };
+    Bus->SubscribeMessage(Absent, Peer.Get(), &UQuestExtensionListener::Receive, FSignalRoutingDefaults::ExactOnly);
+
+    const auto Watch = World->OnAnyFactChanged.AddLambda([&] { ++Changes; });
+    ON_SCOPE_EXIT
+    {
+        World->OnAnyFactChanged.Remove(Watch);
+        Bus->UnsubscribeListener(Listener.Get());
+        Bus->UnsubscribeListener(Peer.Get());
+    };
+    AddExpectedMessage(TEXT("RestoreFacts rejected. Reserved fact"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+    World->RestoreFacts({});
+    TestTrue(TEXT("A rejected full restore cannot partially clear shared facts"),
+        World->GetAllFacts().OrderIndependentCompareEqual(Before));
+    FString Reason;
+    for (auto Key : {Live, Other, Absent})
+    {
+        auto Invalid = Before;
+        Invalid.Remove(Shared);
+        if (Key == Live) Invalid.Remove(Key);
+        else Invalid.Add(Key, Key == Other ? 2 : 0);
+        TestFalse(TEXT("No protected removal, counter edit or insertion"), World->TryRestoreFacts(Invalid, Reason));
+        TestTrue(TEXT("Conflict names its key"), Reason.Contains(Key.ToString()));
+        TestTrue(TEXT("No partial writes"), World->GetAllFacts().OrderIndependentCompareEqual(Before));
+    }
+    TestFalse(TEXT("Explicit empty map also conflicts"), World->TryRestoreFacts({}, Reason));
+    TestEqual(TEXT("Rejection is silent to observers"), Changes, 0);
+
+    auto WithoutShared = Before;
+    WithoutShared.Remove(Shared);
+    bool Reentered = false;
+    const auto Nested = World->OnAnyFactChanged.AddLambda([&]
+    {
+        if (Reentered) return;
+        Reentered = true;
+        TestTrue(TEXT("First notification sees the complete map"), World->GetAllFacts().OrderIndependentCompareEqual(WithoutShared));
+        World->RestoreFacts(Before);
+    });
+    const bool Restored = World->TryRestoreFacts(WithoutShared, Reason);
+    World->OnAnyFactChanged.Remove(Nested);
+    TestTrue(TEXT("Reserved counts matched and stale diagnostic cleared"), Restored && Reason.IsEmpty() && Reentered);
+    TestTrue(TEXT("The nested replacement remains current"), World->GetAllFacts().OrderIndependentCompareEqual(Before));
+    TestEqual(TEXT("One bulk event per successful operation"), Changes, 2);
+    TestEqual(TEXT("No single-fact addition or removal"), Transitions, 0);
+
+    {
+        UWorldStateSubsystem::FProjectionBatch Batch(World, Writer);
+        World->CommitProjection(Writer, {Absent}, 1);
+        auto Busy = World->GetAllFacts();
+        Busy.Add(Shared, 7);
+        TestFalse(TEXT("Pending owner blocks full replacement even at matching counts"), World->TryRestoreFacts(Busy, Reason));
+        TestTrue(TEXT("Busy reported without publishing"), Reason.Contains(TEXT("Busy")) && Changes == 2 && World->GetFactValue(Shared) == 1);
+        World->RestoreSharedFacts({{Shared, 3}, {Live, 9}, {Other, 9}});
+        TestTrue(TEXT("Partial import touches only shared facts"), World->GetFactValue(Shared) == 3
+            && World->GetFactValue(Live) == 1 && World->GetFactValue(Other) == 1 && World->HasFact(Absent));
+        TestEqual(TEXT("No early delivery from the open batch"), PendingDeliveries, 0);
+    }
+    TestEqual(TEXT("The reserved change is delivered once"), PendingDeliveries, 1);
+    TestEqual(TEXT("Bulk import also skipped individual signals"), Transitions, 0);
+    FSimpleQuestSaveSnapshot Checkpoint;
+    if (!TestEqual(TEXT("The live session can still save"), API::TryCaptureWithoutAdvancing(Game.World, Checkpoint),
+        EQuestSnapshotCaptureResult::Captured)) return false;
+    API::ResetQuestState(Game.World);
+    TestTrue(TEXT("Reset releases only the quest"), !World->HasFact(Live) && World->HasFact(Other) && World->GetFactValue(Shared) == 3);
+    World->CommitProjection(Writer, {Other}, 1);
+    World->RestoreSharedFacts({});
+    if (!RestoreChecked(*this, Game.World, Checkpoint)) return false;
+    TestTrue(TEXT("The session restores its history and shared facts without reverting a peer"),
+        Graph.Get(Game) && World->HasFact(Live) && World->GetFactValue(Shared) == 3 && World->GetFactValue(Other) == 2);
+    TestEqual(TEXT("No redelivery during restore"), PendingDeliveries, 1);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestPendingFactTest, "SimpleQuest.Ownership.IndependentProjection", QuestCompilePublicationTests::Flags)
 bool FQuestPendingFactTest::RunTest(const FString&)
 {
@@ -4168,14 +4272,16 @@ bool FQuestPendingFactTest::RunTest(const FString&)
 	{
 		UWorldStateSubsystem::FProjectionBatch Commit(World, Writer);
 		World->CommitProjection(Writer, {Tag}, 1);
-		World->RestoreFacts({});
+		// World->RestoreFacts({});
+		World->RestoreSharedFacts({});
 		TestFalse(TEXT("No early publication"), Observed);
 	}
 	TestTrue(TEXT("Unrelated restore preserves the value"), World->HasFact(Tag));
 	TestTrue(TEXT("Unrelated restore also preserves its delivery"), Observed);
 	for (const auto& Conflict : {Prefix, Prefix + TEXT("Child."), FString(TEXT("SimpleQuest.Automation."))})
 	{
-		World->RestoreFacts({{Shared, 2}});
+		// World->RestoreFacts({{Shared, 2}});
+		World->RestoreSharedFacts({{Shared, 2}});
 		const auto FailedWriter = World->ReserveProjection(Conflict);
 		TestFalse(TEXT("Conflicting registration is rejected"), FailedWriter.IsValid());
 		for (const auto Rejected : {FailedWriter, FGuid::NewGuid()})
@@ -4187,7 +4293,8 @@ bool FQuestPendingFactTest::RunTest(const FString&)
 			TestEqual(TEXT("The registered owner's contribution survives"), World->GetFactValue(Tag), 1);
 		}
 	}
-	World->RestoreFacts({});
+	// World->RestoreFacts({});
+	World->RestoreSharedFacts({});
 	TestFalse(TEXT("The shared restore API still owns shared facts"), World->HasFact(Shared));
 	World->AddFact(Shared);
 	FSimpleQuestSaveSnapshot Checkpoint;
@@ -4276,7 +4383,8 @@ bool FQuestFactOwnershipTest::RunTest(const FString&)
 		Signals->UnsubscribeFromChannel(RootTag, Sink.Get());
 	});
 	TestEqual(TEXT("Unsubscribed replay stops"), Seen.Num(), 1);
-	World->RestoreFacts({});
+	// World->RestoreFacts({});
+	World->RestoreSharedFacts({});
 	TestTrue(TEXT("Full shared load respects projections"), !World->HasFact(Common) && World->HasFact(B) && World->HasFact(A));
 	return !HasAnyErrors();
 }

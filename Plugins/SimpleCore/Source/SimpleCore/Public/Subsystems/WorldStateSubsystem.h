@@ -206,8 +206,17 @@ public:
      * facts in one shot and fires OnAnyFactChanged once; per-tag FWorldStateFactAdded/RemovedEvents are NOT
      * published, since restore is a bulk state swap, not a sequence of gameplay transitions (post-load
      * subscribers re-read via the late-registration catch-up).
+     * A protected mismatch or open batch rejects the entire request and logs a warning.
+     * Use TryRestoreFacts to handle rejection or RestoreSharedFacts for a partial import.
      */
     void RestoreFacts(const TMap<FGameplayTag, int32>& InFacts);
+
+    /** Full replacement. Reject pending writers and any change to their reserved counts.
+     *  On rejection the map, pending deliveries and subscriptions are unchanged. */
+    bool TryRestoreFacts(const TMap<FGameplayTag, int32>& InFacts, FString& OutReason);
+
+    /** Intentionally replace only unreserved facts, including during another writer's batch. */
+    void RestoreSharedFacts(const TMap<FGameplayTag, int32>& InFacts);
 
     /** 
      * Multicast fired after any mutation to WorldFacts (AddFact, RemoveFact, or ClearFact), regardless of the
@@ -232,7 +241,8 @@ private:
 	TMap<FString, FGuid> Projections;
 	FGuid WriterFor(FGameplayTag Key) const;
 	void PublishFact(class USignalSubsystem& Signals, FGameplayTag Tag, bool Added);
-	void ReplaceFacts(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, bool bIncludeShared);
+	enum class EFactScope : uint8 { Full, Shared, Writer, WriterAndShared };
+    bool ReplaceFacts(EFactScope Scope, FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, FString* Reason = nullptr);
 	TMap<FGuid, uint64> ProjectionGenerations;
 	struct FPendingProjection
 	{

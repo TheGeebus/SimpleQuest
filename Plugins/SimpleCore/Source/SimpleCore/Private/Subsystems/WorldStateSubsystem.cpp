@@ -144,8 +144,22 @@ void UWorldStateSubsystem::GetFactsMatching(const FGameplayTag Channel, const ES
 
 void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts)
 {
-	// Only the public shared-data operation may use the unreserved namespace.
-	ReplaceFacts({}, InFacts, false);
+    // Previous implicit partial restore, retained as the explicit shared operation below.
+    // ReplaceFacts({}, InFacts, false);
+    FString Reason;
+    if (!TryRestoreFacts(InFacts, Reason))
+        UE_LOG(LogSimpleCore, Warning, TEXT("RestoreFacts rejected. %s"), *Reason);
+}
+
+bool UWorldStateSubsystem::TryRestoreFacts(const TMap<FGameplayTag, int32>& InFacts, FString& OutReason)
+{
+    OutReason.Reset();
+    return ReplaceFacts(EFactScope::Full, {}, InFacts, &OutReason);
+}
+
+void UWorldStateSubsystem::RestoreSharedFacts(const TMap<FGameplayTag, int32>& InFacts)
+{
+    ReplaceFacts(EFactScope::Shared, {}, InFacts);
 }
 
 FGuid UWorldStateSubsystem::WriterFor(FGameplayTag Key) const
@@ -167,33 +181,97 @@ FGuid UWorldStateSubsystem::ReserveProjection(const FString& Prefix)
 
 void UWorldStateSubsystem::RestoreProjection(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot)
 {
-	if (Writer.IsValid()) ReplaceFacts(Writer, Snapshot, false);
+    ReplaceFacts(EFactScope::Writer, Writer, Snapshot);
 }
 
 void UWorldStateSubsystem::RestoreSnapshot(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot)
 {
-	if (Writer.IsValid()) ReplaceFacts(Writer, Snapshot, true);
+    ReplaceFacts(EFactScope::WriterAndShared, Writer, Snapshot);
 }
 
-void UWorldStateSubsystem::ReplaceFacts(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, bool bIncludeShared)
+bool UWorldStateSubsystem::ReplaceFacts(EFactScope Scope, FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, FString* Reason)
 {
-	if (Writer.IsValid() && !Projections.FindKey(Writer)) return;
-	auto Owns = [&](FGameplayTag Tag)
-	{
-		const auto Owner = WriterFor(Tag);
-		return Owner == Writer || (bIncludeShared && !Owner.IsValid());
-	};
-	auto Candidate = WorldFacts;
-	for (auto It = Candidate.CreateIterator(); It; ++It)
-		if (Owns(It.Key())) It.RemoveCurrent();
-	for (const auto& Pair : Snapshot)
-		if (Owns(Pair.Key)) Candidate.Add(Pair.Key, Pair.Value);
-	++ProjectionGenerations.FindOrAdd(Writer);
-	if (Writer.IsValid() && bIncludeShared) ++ProjectionGenerations.FindOrAdd(FGuid{});
-	PendingProjections.Remove(Writer);
-	WorldFacts = MoveTemp(Candidate);
-	OnAnyFactChanged.Broadcast();
+    const bool bWriter = Scope == EFactScope::Writer || Scope == EFactScope::WriterAndShared;
+    if (bWriter && (!Writer.IsValid() || !Projections.FindKey(Writer))) return false;
+    if (Scope == EFactScope::Full)
+    {
+        if (!PendingProjections.IsEmpty())
+        {
+            if (Reason) *Reason = TEXT("Busy. A reserved writer has an open batch.");
+            return false;
+        }
+        // Counts cannot recreate a running owner. Check both directions, including absent vs zero.
+        auto Agrees = [&](const auto& From, const auto& To)
+        {
+            for (const auto& Pair : From)
+            {
+                const int32* Count = To.Find(Pair.Key);
+                if (Count && *Count == Pair.Value) continue;
+                if (!WriterFor(Pair.Key).IsValid()) continue;
+                if (Reason) *Reason = FString::Printf(TEXT("Reserved fact '%s' differs from its owner."), *Pair.Key.ToString());
+                return false;
+            }
+            return true;
+        };
+        if (!Agrees(WorldFacts, Snapshot) || !Agrees(Snapshot, WorldFacts)) return false;
+    }
+
+    // A validated full replacement already agrees with all reserved owners. Only the
+    // shared generation changes. Session restore can additionally write its own projection.
+    const bool bShared = Scope != EFactScope::Writer;
+    auto Owns = [&](FGameplayTag Tag)
+    {
+        const auto Owner = WriterFor(Tag);
+        return Owner.IsValid() ? bWriter && Owner == Writer : bShared;
+    };
+    auto Candidate = WorldFacts;
+    for (auto It = Candidate.CreateIterator(); It; ++It)
+        if (Owns(It.Key())) It.RemoveCurrent();
+    for (const auto& Pair : Snapshot)
+        if (Owns(Pair.Key)) Candidate.Add(Pair.Key, Pair.Value);
+    if (bShared) ++ProjectionGenerations.FindOrAdd(FGuid{});
+    if (bWriter)
+    {
+        ++ProjectionGenerations.FindOrAdd(Writer);
+        PendingProjections.Remove(Writer);
+    }
+    WorldFacts = MoveTemp(Candidate);
+    OnAnyFactChanged.Broadcast();
+    return true;
 }
+
+// Alternative for a writer-only API: keep shared import separate and let the session
+// coordinator restore each projection with its history. A null key must never silently
+// turn a request for a complete snapshot into this narrower operation.
+// void UWorldStateSubsystem::RestoreProjection(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot)
+// {
+// 	if (Writer.IsValid()) ReplaceFacts(Writer, Snapshot, false);
+// }
+//
+// void UWorldStateSubsystem::RestoreSnapshot(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot)
+// {
+// 	if (Writer.IsValid()) ReplaceFacts(Writer, Snapshot, true);
+// }
+//
+// void UWorldStateSubsystem::ReplaceFacts(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, bool bIncludeShared)
+// {
+// 	if (Writer.IsValid() && !Projections.FindKey(Writer)) return;
+// 	auto Owns = [&](FGameplayTag Tag)
+// 	{
+// 		const auto Owner = WriterFor(Tag);
+// 		return Owner == Writer || (bIncludeShared && !Owner.IsValid());
+// 	};
+// 	auto Candidate = WorldFacts;
+// 	for (auto It = Candidate.CreateIterator(); It; ++It)
+// 		if (Owns(It.Key())) It.RemoveCurrent();
+// 	for (const auto& Pair : Snapshot)
+// 		if (Owns(Pair.Key)) Candidate.Add(Pair.Key, Pair.Value);
+// 	++ProjectionGenerations.FindOrAdd(Writer);
+// 	if (Writer.IsValid() && bIncludeShared) ++ProjectionGenerations.FindOrAdd(FGuid{});
+// 	PendingProjections.Remove(Writer);
+// 	WorldFacts = MoveTemp(Candidate);
+// 	OnAnyFactChanged.Broadcast();
+// }
 
 void UWorldStateSubsystem::PublishFact(USignalSubsystem& Signals, FGameplayTag Tag, bool Added)
 {

@@ -5,7 +5,6 @@
 
 #include "SimpleQuestLog.h"
 #include "Events/QuestBlockRequestEvent.h"
-#include "Events/QuestDeactivateRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
 void USetBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
@@ -21,23 +20,15 @@ void USetBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
 		{
 			if (USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>())
 			{
-				for (const FGameplayTag& Tag : TargetQuestTags)
+				VisitActivationEffects(TargetQuestTags, [&](const FGameplayTag& Tag)
 				{
 					Signals->PublishMessage(Tag_Channel_QuestBlockRequest,
-						FQuestBlockRequestEvent(Tag, EDeactivationSource::Internal));
-
-					// Block is purely a re-entry gate by default — leaves any in-flight lifecycle on the target alone.
-					// Designers opt into interrupting in-flight quests via the bAlsoDeactivateTargets toggle.
-					if (bAlsoDeactivateTargets)
-					{
-						Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest,
-							FQuestDeactivateRequestEvent(Tag, EDeactivationSource::Internal));
-					}
+						FQuestBlockRequestEvent(Tag, EDeactivationSource::Internal, {}, bAlsoDeactivateTargets));
 
 					UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("USetBlockedNode: '%s' — published BlockRequest%s (source=Internal)"),
 						*Tag.ToString(),
 						bAlsoDeactivateTargets ? TEXT(" + DeactivateRequest") : TEXT(""));
-				}
+				});
 			}
 		}
 	}

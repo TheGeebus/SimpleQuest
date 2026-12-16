@@ -11,6 +11,13 @@
 #include "Utilities/SimpleCoreLog.h"
 #include "SignalSubsystem.generated.h"
 
+// A feature owns the lifetime. SimpleCore knows nothing about quests.
+struct FSignalDeliveryDomain
+{
+	uint64 Generation = 0;
+	bool bCleanupOnly = false;
+};
+
 /**
  * One record per Subscribe* call. Handle is the unique unsubscribe key; Listener is the GC-safe back-reference used
  * to skip stale subscribers without invoking; Dispatcher is the typed unpack closure built at subscription time.
@@ -35,6 +42,10 @@ struct FSignalSubscriberRecord
      * to Descendants - receive on the exact channel OR any descendant (the bus's hierarchical-delivery default).
      */
     ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
+
+    FName Role;
+    TFunction<bool(const FInstancedStruct&)> Accepts;
+    bool bHasArguments = false;
 };
 
 /**
@@ -101,12 +112,23 @@ public:
      * Subscribe to messages published on Channel or any of its descendant tags. Callback receives the original published tag
      * and the typed payload. ListenerType must be a UObject subclass (held as TWeakObjectPtr - no manual lifetime management).
      */
-    template<typename T, typename ListenerType>
+    template<typename T, typename ListenerType, typename... PayloadTypes>
     FDelegateHandle SubscribeMessage(
         FGameplayTag Channel,
         ListenerType* Listener,
-        void(ListenerType::* Function)(FGameplayTag, const T&),
-        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+        void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe,
+        PayloadTypes... Payload);
+
+    // Different roles opt in to distinct deliveries to the same method.
+    template<typename T, typename ListenerType, typename... PayloadTypes>
+    FDelegateHandle SubscribeMessageForRole(FName Role, FGameplayTag Channel, ListenerType* Listener,
+        void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe, PayloadTypes... Payload);
+
+    /** Would this channel reach any of these live subscriptions, before payload filtering? */
+    bool HasChannelRoute(FGameplayTag Channel, const TSet<FDelegateHandle>& Handles) const;
+    bool IsSubscribed(FGameplayTag Channel, FDelegateHandle Handle) const;
 
     /**
      * Subscribe to messages on Channel where the payload IS-A T. Callback receives the original FInstancedStruct preserving the
@@ -222,13 +244,22 @@ public:
         return Key == 0 ? 1 : Key;
     }
 
+	void BindLifetime(const UScriptStruct* Family, const TSharedRef<FSignalDeliveryDomain>& Lifetime)
+	{
+		Lifetimes.Add(Family, Lifetime);
+	}
+
 private:
+	TMap<const UScriptStruct*, TWeakPtr<FSignalDeliveryDomain>> Lifetimes;
     /**
      * Internal dispatcher for multichannel publishes. Channels assumed valid and deduplicated upstream, which
      * PublishMessageOnChannelsRaw enforces. Implements the deduplication-on / sibling-publish split based on bAllChannels.
      */
-    void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels);
+	friend class UWorldStateSubsystem;
+    void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels,
+		TFunctionRef<bool()> IsCurrent = [] { return true; });
 
+    void VisitChannelRoutes(FGameplayTag Actual, TFunctionRef<void(FGameplayTag, const FSignalSubscriberRecord&)> Visit) const;
     TMap<FGameplayTag, TArray<FSignalSubscriberRecord>> ChannelSubscribers;
     bool bIsShuttingDown = false;
 };
@@ -245,11 +276,20 @@ void USignalSubsystem::PublishMessage(const FGameplayTag Channel, const T& Paylo
     PublishRawMessage(Channel, FInstancedStruct::Make<T>(Payload));
 }
 
-template<typename T, typename ListenerType>
-FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, ListenerType* Listener, void(ListenerType::* Function)(FGameplayTag, const T&), ESignalRoutingMode Routing)
+template<typename T, typename ListenerType, typename... PayloadTypes>
+FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...), ESignalRoutingMode Routing, PayloadTypes... Payload)
 {
     check(IsInGameThread());
 
+    return SubscribeMessageForRole<T>(NAME_None, Channel, Listener, Function, Routing, MoveTemp(Payload)...);
+}
+
+template<typename T, typename ListenerType, typename... PayloadTypes>
+FDelegateHandle USignalSubsystem::SubscribeMessageForRole(FName Role, FGameplayTag Channel, ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...), ESignalRoutingMode Routing, PayloadTypes... Payload)
+{
+    check(IsInGameThread());
     UE_LOG(LogSimpleCore, Verbose, TEXT("Signal::Subscribe: channel='%s' listener='%s'(%p) key=%llu"),
         *Channel.ToString(),
         Listener ? *Listener->GetName() : TEXT("null"),
@@ -261,13 +301,16 @@ FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, L
     Record.Handle = FDelegateHandle{FDelegateHandle::EGenerateNewHandleType::GenerateNewHandle};
     Record.Routing = Routing;
     Record.HandlerKey = MakeHandlerKey(Listener, Function);
-    Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
+    Record.Accepts = [](const FInstancedStruct& Value){ return Value.GetPtr<T>() != nullptr; };
+    Record.Role = Role;
+    Record.bHasArguments = sizeof...(PayloadTypes) > 0;
+    Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function,
+        BoundPayload = MakeTuple(MoveTemp(Payload)...)]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {
-            if (!WeakListener.IsValid()) return;
-            if (const T* Typed = Struct.GetPtr<T>())
+            if (ListenerType* Target = WeakListener.Get())
             {
-                (WeakListener.Get()->*Function)(ActualChannel, *Typed);
+                if (const T* Typed = Struct.GetPtr<T>()) BoundPayload.ApplyAfter(Function, Target, ActualChannel, *Typed);
             }
         };
 
@@ -291,6 +334,7 @@ FDelegateHandle USignalSubsystem::SubscribeRawMessage(const FGameplayTag Channel
     Record.Handle = FDelegateHandle{FDelegateHandle::EGenerateNewHandleType::GenerateNewHandle};
     Record.Routing = Routing;
     Record.HandlerKey = MakeHandlerKey(Listener, Function);
+    Record.Accepts = [](const FInstancedStruct& Value){ return Value.GetPtr<T>() != nullptr; };
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {

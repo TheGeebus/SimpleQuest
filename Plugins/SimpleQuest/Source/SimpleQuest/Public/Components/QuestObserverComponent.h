@@ -295,12 +295,19 @@ protected:
 
 	UFUNCTION(BlueprintCallable)
 	void RegisterQuestObserver();
+	friend class UQuestManagerSubsystem;
+	void RebuildProjection(UWorldStateSubsystem* Facts, UQuestStateSubsystem* Registry);
+	void ReplayTag(FGameplayTag QuestTag, const FObservedQuestEventSettings& Settings, UWorldStateSubsystem* WorldState,
+		UQuestStateSubsystem* QuestState, TSet<FGameplayTag>* Seen, bool Publish);
+	FRegistrationPass QuestPass;
 
 	/**
 	 * Subscribe + source-register + catch up ONE tag. Shared by RegisterQuestObserver's loop and the runtime
 	 * AddObservedTag path; captures the bus handles into SubscriptionHandlesByTag.
 	 */
 	void RegisterSingleObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, TSet<FGameplayTag>* CaughtUpThisPass = nullptr);
+	void SubscribeObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, bool Replay, TSet<FGameplayTag>* CaughtUpThisPass = nullptr);
+	TMap<FGameplayTag,FObservedQuestEventSettings> InstalledQuests;
 
 	/** Unsubscribe (by stored handle) + source-unregister + clear bookkeeping for ONE tag. */
 	void UnregisterSingleObservedTag(const FGameplayTag& QuestTag);

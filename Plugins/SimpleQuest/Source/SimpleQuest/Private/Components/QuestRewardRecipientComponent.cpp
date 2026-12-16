@@ -2,55 +2,63 @@
 // SPDX-License-Identifier: MIT
 
 #include "Components/QuestRewardRecipientComponent.h"
-
 #include "Events/QuestRewardGrantedEvent.h"
 #include "Subsystems/SignalSubsystem.h"
+
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "GameFramework/Actor.h"
-#include "SimpleQuestLog.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 
 void UQuestRewardRecipientComponent::BeginPlay()
 {
-	Super::BeginPlay();   // USimpleCoreObserverComponent caches SignalSubsystem and registers any watched facts
-	
-	if (!SignalSubsystem) return;
-
-	// Subscribe each reward-type channel. Hierarchical routing (the bus default) means a parent type catches its
-	// descendants. No catch-up needed: grants are live-only, and a grant only fires when quest flow reaches a reward
-	// node (mid-gameplay), so subscribing here — component BeginPlay, ahead of the owner's BP BeginPlay — misses nothing.
-	for (const TPair<FGameplayTag, FRewardTypeSubscription>& Pair : ReactsToRewardTypes)
-	{
-		if (!Pair.Key.IsValid()) continue;
-		SignalSubsystem->SubscribeMessage<FQuestRewardGrantedEvent>(Pair.Key, this, &UQuestRewardRecipientComponent::HandleRewardGranted, Pair.Value.Routing);
-		UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestRewardRecipientComponent[%s]: subscribed to reward type '%s' (routing=%s)"),
-			*GetNameSafe(GetOwner()),
-			*Pair.Key.ToString(),
-			*UEnum::GetValueAsString(Pair.Value.Routing));
-	}
+	Super::BeginPlay();
+	if (SignalSubsystem)
+		for (const auto& Pair : ReactsToRewardTypes)
+			if (Pair.Key.IsValid())
+				RewardSubscriptions.Add(SignalSubsystem->SubscribeMessage<FQuestRewardGrantedEvent>(Pair.Key, this,
+					&UQuestRewardRecipientComponent::HandleRewardGranted, Pair.Value.Routing));
+	if (auto* GI = GetWorld()->GetGameInstance())
+		if (auto* Manager = GI->GetSubsystem<UQuestManagerSubsystem>()) Manager->RegisterRecipient(*this, true);
 }
 
 void UQuestRewardRecipientComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	if (SignalSubsystem)
-	{
-		SignalSubsystem->UnsubscribeListener(this);   // drops every subscription this component made
-	}
+	if (auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
+		if (auto* Manager = GI->GetSubsystem<UQuestManagerSubsystem>()) Manager->RegisterRecipient(*this, false);
+	if (SignalSubsystem) SignalSubsystem->UnsubscribeListener(this);
+	RewardSubscriptions.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
 void UQuestRewardRecipientComponent::HandleRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event)
 {
-	if (!DoesRewardTargetMe(Event.Grant)) return;
+	auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	auto* Manager = GI ? GI->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+	const auto* Publication = Manager ? Manager->PublishingReward : nullptr;
+	if (Publication && Publication->Id == Event.Grant.DeliveryId)
+	{
+		if (Publication->Session != Manager->GetSessionGeneration() ||
+			!Publication->Recipients.Contains(this) || !Manager->Recipients.Contains(this)) return;
+	}
+	else if (!DoesRewardTargetMe(Event.Grant)) return;
+	if (IsRegistered()) OnRewardGranted.Broadcast(Event.Grant);
+}
 
-	UE_LOG(LogSimpleQuestActivation, Log, TEXT("UQuestRewardRecipientComponent[%s]: received grant '%s' — broadcasting OnRewardGranted"),
-		*GetNameSafe(GetOwner()),
-		*Event.Grant.RewardType.ToString());
+bool UQuestRewardRecipientComponent::ListensTo(FGameplayTag Type) const
+{
+	return SignalSubsystem && SignalSubsystem->HasChannelRoute(Type, RewardSubscriptions);
+}
 
-	OnRewardGranted.Broadcast(Event.Grant);
+bool UQuestRewardRecipientComponent::ApplyQuestReward_Implementation(const FQuestRewardContext& Grant)
+{
+	// An opted-in component still has to confirm that it actually applied the grant.
+	return false;
 }
 
 bool UQuestRewardRecipientComponent::DoesRewardTargetMe_Implementation(const FQuestRewardContext& Grant) const
 {
-	// Broadcast (no explicit recipient) reaches everyone subscribed to the type.
+	// The manager resolves ambiguity across matching receivers.
 	if (!Grant.Recipient.IsValid()) return true;
 
 	const AActor* Owner  = GetOwner();

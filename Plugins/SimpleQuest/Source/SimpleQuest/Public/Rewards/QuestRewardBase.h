@@ -34,18 +34,13 @@ class SIMPLEQUEST_API UQuestRewardBase : public UObject
 	friend class FQuestRewardModifierTestAccess;
 
 public:
-	/**
-	 * Node-facing entry point. Thin C++ forwarder to the protected BlueprintNativeEvent TryGrantReward - routes through
-	 * the engine's UFunction thunk so Blueprint overrides fire. The reward node calls this on activation, then drains
-	 * the queued deliveries via TakePendingGrants.
-	 */
+	/** Produces the deliveries of one invocation, including a reentrant invocation on the same instance. */
 	void DispatchTryGrantReward(const FQuestRewardActivationContext& Incoming);
-	
-	/** Public C++ forwarder (thunk-routes to the BP-native event so subclass overrides fire). Mirrors DispatchTryGrantReward. */
-	TArray<FQuestRewardPreview> DispatchDescribeReward(AActor* Viewer, FGameplayTag ResolvingQuestTag) const;
+	TArray<FQuestRewardContext> TakePendingGrants() { return MoveTemp(CompletedGrants); }
 
-	/** Drains the grants queued by DeliverReward during the last TryGrantReward. The reward node finalizes + publishes each. */
-	TArray<FQuestRewardContext> TakePendingGrants() { return MoveTemp(PendingGrants); }
+	TArray<FQuestRewardContext> CollectGrants(const FQuestRewardActivationContext& Incoming);
+
+		TArray<FQuestRewardPreview> DispatchDescribeReward(AActor* Viewer, FGameplayTag ResolvingQuestTag) const;
 
 	/**
 	 * Runs this reward's modifiers over one drained grant, in array order. Returns FALSE when a modifier dropped it, in
@@ -56,6 +51,8 @@ public:
 	 * one implementation rather than two that can drift.
 	 */
 	bool ApplyModifiers(FQuestRewardContext& Grant, const FQuestRewardActivationContext& Incoming) const;
+	bool ApplyModifiersForState(FQuestRewardContext& Grant, const FQuestRewardActivationContext& Incoming,
+		const class UQuestStateSubsystem* State = nullptr) const;
 
 #if WITH_EDITOR
 	/**
@@ -81,6 +78,10 @@ public:
 	UPROPERTY()
 	FGuid RewardGuid;
 
+	/** Requires one matching effect handler. Unchecked rewards are notifications only. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Reward")
+	bool bRequiresApplication = false;
+
 	virtual void PostLoad() override;
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 
@@ -103,7 +104,7 @@ protected:
 	 * Declining (delivering nothing) is legal and never affects graph flow. The base is a no-op; every concrete reward
 	 * overrides this (or uses UGenericReward's configured auto-deliver).
 	 *
-	 * BlueprintProtected: call via the public DispatchTryGrantReward from C++; subclass BPs override normally.
+	 * BlueprintProtected: call via the public CollectGrants from C++; subclass BPs override normally.
 	 */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, meta = (BlueprintProtected = "true"), Category = "Reward")
 	void TryGrantReward(const FQuestRewardActivationContext& Incoming);
@@ -121,8 +122,8 @@ protected:
 	
 	/**
 	 * Emit one grant - "send the struct out." Queues it for the reward node to finalize (fill lineage, default Recipient)
-	 * and publish on the InRewardType channel. Call from within TryGrantReward. void - a grant's result never gates graph
-	 * flow, and pub/sub means the publisher can't know its recipients.
+	 * and publish on the InRewardType channel. Call from within TryGrantReward. The node attempts each queued
+	 * grant after collection. Only mandatory grants require a synchronous handler before forwarding.
 	 *
 	 * @param InRewardType  the kind granted (the publish channel; e.g. SimpleQuest.Reward.Currency.Gold)
 	 * @param InPayload     the recipient-facing payload struct (rides FQuestRewardContext::CustomData)
@@ -139,7 +140,12 @@ private:
 	void ApplyModifiersToPreview(FQuestRewardPreview& Preview,
 	                             const FQuestRewardActivationContext& AsIfActivating) const;
 	
-	/** Grants queued by DeliverReward during TryGrantReward; drained by the reward node via TakePendingGrants. */
+	/** Grants queued by DeliverReward during TryGrantReward; owned by the innermost CollectGrants invocation. */
 	UPROPERTY()
 	TArray<FQuestRewardContext> PendingGrants;
+
+	// Unread batches are separate from the current invocation's output.
+	UPROPERTY(Transient)
+	TArray<FQuestRewardContext> CompletedGrants;
+	int32 CollectionDepth = 0;
 };

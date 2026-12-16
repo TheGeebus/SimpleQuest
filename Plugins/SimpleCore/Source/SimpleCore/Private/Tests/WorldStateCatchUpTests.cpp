@@ -6,6 +6,10 @@
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "Subsystems/WorldStateSubsystem.h"
+#include "Tests/SignalDedupeTestListener.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/GCObjectScopeGuard.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
 
@@ -44,7 +48,7 @@ namespace
 	 * The signal subsystem is therefore unreachable, so AddFact records the fact and silently skips its publish - which
 	 * is exactly what these tests want, and is stated here so a later reader does not mistake them for coverage of the
 	 * DELIVERY half. GetFactsMatching reads nothing but the fact map, so it is fully exercised; SubscribeToFactAdded's
-	 * replay-then-wire behavior needs a real collection and is checked in PIE instead.
+	 * delivery order needs a real collection, created in FWorldStateArrivalContract below.
 	 *
 	 * The game instance must be the subsystem's outer: AddFact reaches the bus through GetGameInstance(), and a
 	 * different outer would make that null.
@@ -260,6 +264,40 @@ bool FWorldStateCatchUp_EmptyCasesReturnNothing::RunTest(const FString& Paramete
 	Fixture.WorldState->GetFactsMatching(FGameplayTag(), ESignalRoutingMode::Descendants, Matches);
 	TestEqual(TEXT("an invalid channel returns empty and does not crash"), Matches.Num(), 0);
 	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateArrivalContract, "SimpleCore.Signal.Delivery.FactArrival",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FWorldStateArrivalContract::RunTest(const FString&)
+{
+    FCatchUpFixtureTags Tags;
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    UWorld* World = Game->GetWorld();
+    ON_SCOPE_EXIT { Game->Shutdown(); GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    auto* State = Game->GetSubsystem<UWorldStateSubsystem>();
+    auto* Signals = Game->GetSubsystem<USignalSubsystem>();
+    using L = USignalDedupeTestListener;
+    TStrongObjectPtr<L> Observer(NewObject<L>(Game.Get()));
+    const FGameplayTag Root = TAG_CatchUpFixture_Root, A = TAG_CatchUpFixture_Alpha, B = TAG_CatchUpFixture_Bravo;
+    State->AddFact(A);
+    State->AddFact(B);
+    TArray<FGameplayTag> Seen;
+    Observer->OnCatchUp = [&](FGameplayTag Tag)
+    {
+        Seen.Add(Tag);
+        if (Tag == A) { State->RemoveFact(B); State->AddFact(B); }
+    };
+    State->SubscribeToFactAdded(Root, Observer.Get(), &L::Fact, FSignalRoutingDefaults::HierarchicalSubscribe);
+    TestTrue(TEXT("Live publication supersedes stale replay"), Seen == TArray<FGameplayTag>{A, B});
+    Signals->UnsubscribeListener(Observer.Get());
+    Seen.Reset();
+    Observer->OnCatchUp = [&](FGameplayTag Tag){ Seen.Add(Tag); Signals->UnsubscribeListener(Observer.Get()); };
+    const auto Handle = State->SubscribeToFactAdded(Root, Observer.Get(), &L::Fact, FSignalRoutingDefaults::HierarchicalSubscribe);
+    State->AddFact(TAG_CatchUpFixture_Deep);
+    TestTrue(TEXT("Removed during replay"), !Handle.IsValid() && Seen == TArray<FGameplayTag>{A});
+    return !HasAnyErrors();
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

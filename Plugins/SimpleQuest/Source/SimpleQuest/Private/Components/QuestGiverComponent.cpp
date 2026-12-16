@@ -3,8 +3,8 @@
 
 
 #include "Components/QuestGiverComponent.h"
-#include "Serialization/Archive.h"
 
+#include "Engine/GameInstance.h"
 #include "SimpleQuestLog.h"
 #include "Events/QuestActivatedEvent.h"
 #include "Events/QuestDeactivatedEvent.h"
@@ -17,6 +17,8 @@
 #include "Events/QuestStartedEvent.h"
 #include "GameplayTagsManager.h"
 #include "Quests/Types/QuestObjectiveActivationParams.h"
+#include "Serialization/Archive.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -255,7 +257,8 @@ void UQuestGiverComponent::OnQuestStartedEventReceived(FGameplayTag Channel, con
 	// PendingGiveBlockedHandles holds an entry only between this giver's GiveQuest call and its outcome, so its
 	// presence is what distinguishes "this giver gave it" from "something else started the same quest." Either
 	// this event or FQuestGiveBlockedEvent closes the cycle. GivenQuestTags is the history GetGivenQuests reads.
-	const bool bThisGiverGaveIt = PendingGiveBlockedHandles.Contains(Channel);
+	const bool bThisGiverGaveIt = Event.GiverActor.Get() == GetOwner() && Event.GiveRequestId.IsValid() &&
+		PendingGiveRequests.FindRef(Channel) == Event.GiveRequestId;
 	if (bThisGiverGaveIt)
 	{
 		GivenQuestTags.AddTag(Channel);
@@ -316,22 +319,30 @@ void UQuestGiverComponent::OnQuestGiveBlockedEventReceived(FGameplayTag Channel,
 {
 	// Only handle blocker events that originated from this giver's give attempt. Multiple givers may
 	// subscribe to the same quest tag channel; GiverActor identifies the initiator.
-	if (Event.GiverActor.Get() != GetOwner()) return;
+	if (Event.GiverActor.Get() != GetOwner() || !Event.GiveRequestId.IsValid() ||
+		PendingGiveRequests.FindRef(Channel) != Event.GiveRequestId) return;
 
 	UE_LOG(LogSimpleQuestSubscription, Log, TEXT("UQuestGiverComponent::OnQuestGiveBlockedEventReceived : '%s' refused - %d blocker(s)"),
 		*Channel.ToString(), Event.Blockers.Num());
 
+	UnsubscribePendingGiveBlocked(Channel);
 	if (OnGiveRefused.IsBound())
 	{
 		OnGiveRefused.Broadcast(Channel, Event.Blockers);
 	}
 
 	// Clear the one-shot subscription. Cycle closes on either this event or FQuestStartedEvent.
-	UnsubscribePendingGiveBlocked(Channel);
+
 }
 
 void UQuestGiverComponent::GiveQuest(const FGameplayTag& QuestTag, const FQuestObjectiveActivationParams& Context)
 {
+	SubmitGiveRequest(FQuestGivenEvent(QuestTag, Context));
+}
+
+void UQuestGiverComponent::SubmitGiveRequest(FQuestGivenEvent Event)
+{
+	const FGameplayTag QuestTag = Event.GetQuestTag();
 	if (!FQuestTagComposer::IsTagRegisteredInRuntime(QuestTag))
 	{
 		UE_LOG(LogSimpleQuestSubscription, Warning,
@@ -353,10 +364,13 @@ void UQuestGiverComponent::GiveQuest(const FGameplayTag& QuestTag, const FQuestO
 	FDelegateHandle BlockedHandle = SignalSubsystem->SubscribeMessage<FQuestGiveBlockedEvent>(
 		QuestTag, this, &UQuestGiverComponent::OnQuestGiveBlockedEventReceived);
 	PendingGiveBlockedHandles.Add(QuestTag, BlockedHandle);
+	Event.Giver = GetOwner();
+	Event.RequestId = FGuid::NewGuid();
+	PendingGiveRequests.Add(QuestTag, Event.RequestId);
 
 	// Default the Instigator to this giver's owner if the caller didn't set one. Objectives commonly
 	// need a "who activated me" reference; cheap default saves designers from remembering to set it.
-	FQuestObjectiveActivationParams OutgoingContext = Context;
+	FQuestObjectiveActivationParams& OutgoingContext = Event.Params;
 	if (!OutgoingContext.Instigator.IsValid())
 	{
 		OutgoingContext.Instigator = GetOwner();
@@ -366,27 +380,15 @@ void UQuestGiverComponent::GiveQuest(const FGameplayTag& QuestTag, const FQuestO
 		OutgoingContext.OriginChain.Add(OutgoingContext.OriginTag);
 	}
 
-	SignalSubsystem->PublishMessage(Tag_Channel_QuestGiven, FQuestGivenEvent(QuestTag, OutgoingContext));
+	SignalSubsystem->PublishMessage(Tag_Channel_QuestGiven, Event);
 }
 
 void UQuestGiverComponent::GiveAllQuests(const FQuestObjectiveActivationParams& Context)
 {
-	if (EnabledQuestTags.IsEmpty())
+	const UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	if (auto* Manager = Game ? Game->GetSubsystem<UQuestManagerSubsystem>() : nullptr)
 	{
-		UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("UQuestGiverComponent::GiveAllQuests : '%s' has no enabled quests; no-op."),
-			*GetOwner()->GetActorNameOrLabel());
-		return;
-	}
-
-	// Iterate QuestTagsToGive in authored order; give those that are currently enabled. Authoring
-	// order gives designers control over the order of give calls (alphabetical / numeric /
-	// by-importance - whatever they author).
-	for (const FGameplayTag& QuestTag : QuestTagsToGive)
-	{
-		if (EnabledQuestTags.HasTag(QuestTag))
-		{
-			GiveQuest(QuestTag, Context);
-		}
+		Manager->Give(UQuestManagerSubsystem::FRoleCommand{}, *this, Context);
 	}
 }
 
@@ -485,6 +487,7 @@ void UQuestGiverComponent::UnsubscribePendingGiveBlocked(FGameplayTag QuestTag)
 	{
 		if (SignalSubsystem) SignalSubsystem->UnsubscribeMessage(QuestTag, *Handle);
 		PendingGiveBlockedHandles.Remove(QuestTag);
+		PendingGiveRequests.Remove(QuestTag);
 	}
 }
 
@@ -520,14 +523,14 @@ FGameplayTagContainer UQuestGiverComponent::GetRegisteredQuestTagsToGive() const
 int32 UQuestGiverComponent::RemoveTags(const TArray<FGameplayTag>& TagsToRemove)
 {
 	int32 Count = Super::RemoveTags(TagsToRemove);   // the base clears its own fact entries first
+	FGameplayTagContainer Removed;
 	for (const FGameplayTag& Tag : TagsToRemove)
+		if (QuestTagsToGive.HasTagExact(Tag)) Removed.AddTag(Tag);
+	if (!Removed.IsEmpty())
 	{
-		if (QuestTagsToGive.HasTagExact(Tag))
-		{
-			if (Count == 0) Modify();
-			QuestTagsToGive.RemoveTag(Tag);
-			++Count;
-		}
+		if (Count == 0) Modify();
+		RemoveTagsFromGive(Removed);
+		Count += Removed.Num();
 	}
 	if (Count > 0 && GetOwner())
 	{

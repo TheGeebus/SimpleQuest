@@ -4,6 +4,7 @@
 #include "Events/QuestEventBase.h"
 #include "GameplayTagContainer.h"
 #include "Components/ActorComponent.h"
+#include "Quests/Types/QuestRunToken.h"
 #include "QuestTriggerFiredEvent.generated.h"
 
 // Routing channel for all objective trigger events. Pass as the Channel argument to PublishMessage.
@@ -54,4 +55,10 @@ struct FQuestTriggerFiredEvent
 	 */
 	UPROPERTY(BlueprintReadWrite)
 	FGameplayTag CustomTag;
+
+private:
+	friend class UQuestManagerSubsystem;
+	friend class UQuestTriggerComponent;
+	// Unset means a direct external message. A captured empty list has no eligible recipients.
+	TOptional<FQuestDispatchTargets> AcceptedTargets;
 };

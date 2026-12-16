@@ -210,6 +210,57 @@ protected:
 
 	/** Subscribe ONE entry and catch it up, capturing its handles. Shared by registration and the runtime add path. */
 	void RegisterSingleObservedFact(const FGameplayTag& FactTag, const FObservedFactSettings& Settings);
+	void SubscribeObservedFact(const FGameplayTag& FactTag, const FObservedFactSettings& Settings, bool Replay);
+	void ReplayFact(const FGameplayTag& Key, const FObservedFactSettings& Settings, FDelegateHandle Handle);
+	TMap<FGameplayTag, FObservedFactSettings> InstalledFacts;
+	// Facts and quests share the algorithm but each collection owns its own replay.
+	struct FRegistrationPass
+	{
+		uint64 Generation = 0;
+		TSet<FGameplayTag>* Delivered = nullptr;
+		void MarkLive(FGameplayTag Key) const { if (Delivered) Delivered->Add(Key); }
+	};
+	FRegistrationPass FactPass;
+
+	bool HasLiveSubscriptions(FGameplayTag Key, const TArray<FDelegateHandle>* Handles) const;
+
+	// Finish installing the entire set before any initial delivery. The ticket
+	// belongs to one subscription, even if a callback removes and re-adds a key.
+	template<class Settings, class Remove, class Install, class Replay>
+	void ReconcileObservers(FRegistrationPass& Pass, const TArray<FGameplayTag>& Keys, const TMap<FGameplayTag, Settings>& Desired,
+		TMap<FGameplayTag, Settings>& Installed, const TMap<FGameplayTag, TArray<FDelegateHandle>>& Handles,
+		Remove&& Unbind, Install&& Bind, Replay&& Deliver)
+	{
+		const auto Generation = ++Pass.Generation;
+		TSet<FGameplayTag> Delivered;
+		const TGuardValue<TSet<FGameplayTag>*> Active(Pass.Delivered, &Delivered);
+		TArray<FGameplayTag> Previous;
+		Installed.GetKeys(Previous);
+		for (auto Key : Previous)
+		{
+			const auto* Value = Desired.Find(Key);
+			if (!Value || !Settings::StaticStruct()->CompareScriptStruct(Value, Installed.Find(Key), 0)
+				|| !HasLiveSubscriptions(Key, Handles.Find(Key))) Unbind(Key);
+			if (!bRegistered || Pass.Generation != Generation) return;
+		}
+		TArray<TPair<FGameplayTag,FDelegateHandle>> Tickets;
+		for (auto Key : Keys)
+		{
+			const auto* Value = Desired.Find(Key);
+			if (!Value) continue;
+			if (!Installed.Contains(Key)) Bind(Key,*Value);
+			if (!bRegistered || Pass.Generation != Generation) return;
+			if (const auto* Current = Handles.Find(Key); Current && !Current->IsEmpty()) Tickets.Emplace(Key, Current->Last());
+		}
+		for (const auto& Ticket : Tickets)
+		{
+			if (!bRegistered || Pass.Generation != Generation) return;
+			const auto* Current = Handles.Find(Ticket.Key);
+			if (!Current || !Current->Contains(Ticket.Value) || !HasLiveSubscriptions(Ticket.Key, Current)) continue;
+			const Settings Copy = Installed.FindChecked(Ticket.Key);
+			Deliver(Ticket.Key, Copy, Ticket.Value);
+		}
+	}
 
 	/** Unsubscribe ONE fact entry and forget it. A thin wrapper over UnsubscribeHandlesForTag. */
 	void UnregisterSingleObservedFact(const FGameplayTag& FactTag);

@@ -8,6 +8,7 @@
 #include "Quests/Types/QuestObjectiveTriggerContext.h"
 #include "Quests/Types/QuestNodeInfo.h"
 #include "Quests/Types/QuestEventDelivery.h"
+#include "Quests/Types/QuestRunToken.h"
 #include "QuestEventPayload.generated.h"
 
 /**
@@ -41,4 +42,8 @@ struct SIMPLEQUEST_API FQuestEventPayload : public FQuestContextBase
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	EQuestEventDelivery Delivery = EQuestEventDelivery::Live;
+
+	/** One live Step start, one specific cancellation. Never serialized, reminted or redirected. */
+	UPROPERTY(Transient, BlueprintReadOnly)
+	FQuestCommandTicket Cancellation;
 };

@@ -31,7 +31,7 @@ int32 URequireFactModifier::GetFactCount(const FQuestRewardActivationContext& Co
 	if (!WorldState) return INDEX_NONE;
 
 	// A fact never asserted reads zero, which is a real answer rather than a failure - the gate simply does not pass.
-	return WorldState->GetFactValue(RequiredFact);
+	return WorldState->GetFactValue(FQuestTagComposer::ResolveStateFactRedirect(RequiredFact));
 }
 
 bool URequireFactModifier::PassesGate(const int32 FactCount) const

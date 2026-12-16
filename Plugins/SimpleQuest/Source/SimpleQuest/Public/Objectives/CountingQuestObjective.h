@@ -25,11 +25,13 @@ class SIMPLEQUEST_API UCountingQuestObjective : public UQuestObjective
 
 public:
     
+    UCountingQuestObjective(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
     /** Calls ReportProgress when the value changes. */
     UFUNCTION(BlueprintCallable)
     void SetCurrentElements(const int32 NewAmount);
     
-    virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
+	virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
     virtual void RestoreObjectiveState_Implementation(const FSimpleQuestObjectiveSaveState& State) override;
     
 protected:

@@ -39,6 +39,10 @@ class SIMPLEQUEST_API UInteractAllTargetsObjective : public UQuestObjective
 
 public:
 	UInteractAllTargetsObjective();
+	virtual bool IsSatisfiedFor(AActor* Actor) const override { return SatisfiedTargetActors.Contains(Actor); }
+	virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
+	virtual bool AcceptsProgress(const FSimpleQuestObjectiveSaveState& State) const override;
+	virtual void RestoreObjectiveState_Implementation(const FSimpleQuestObjectiveSaveState& State) override;
 
 protected:
 	virtual void OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime) override;

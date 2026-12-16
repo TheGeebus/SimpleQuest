@@ -186,6 +186,7 @@ public:
 	TFunction<void()> OnInterruptedDeactivation;
 	int32 CompletionHooks = 0;
 	int32 Interruptions = 0;
+	void SetPolicy(EQuestProgressPolicy Value) { ProgressPolicy = Value; }
 	void SetTarget(UObject* Target, bool Enabled) { EnableTargetObject(Target, Enabled); }
 	TArray<bool> TargetTransitions;
 	TFunction<void(UObject*, bool)> ApplyTarget;

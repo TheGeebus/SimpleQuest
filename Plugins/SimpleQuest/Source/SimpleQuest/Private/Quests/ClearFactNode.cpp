@@ -17,14 +17,14 @@ void UClearFactNode::ActivateInternal(FGameplayTag InContextualTag)
 		{
 			if (UWorldStateSubsystem* WorldState = GI->GetSubsystem<UWorldStateSubsystem>())
 			{
-				for (const FGameplayTag& FactTag : Facts)
+				VisitActivationEffects(Facts, [&](const FGameplayTag& FactTag)
 				{
 					WorldState->ClearFact(FactTag, bSuppressBroadcast);
 					UE_LOG(LogSimpleQuestActivation, Verbose,
 						TEXT("UClearFactNode: cleared fact '%s' (suppressBroadcast=%s)"),
 						*FactTag.ToString(),
 						bSuppressBroadcast ? TEXT("true") : TEXT("false"));
-				}
+				});
 			}
 		}
 	}

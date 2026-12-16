@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Events/QuestEventBase.h"
+#include "Quests/Types/QuestRunToken.h"
 #include "QuestDeactivatedEvent.generated.h"
 
 UENUM(BlueprintType)
@@ -59,4 +60,7 @@ struct SIMPLEQUEST_API FQuestDeactivatedEvent : public FQuestEventBase
 
 	UPROPERTY(BlueprintReadWrite)
 	EDeactivationSource Source = EDeactivationSource::Internal;
+
+	UPROPERTY(Transient)
+	FQuestRunToken Run;
 };

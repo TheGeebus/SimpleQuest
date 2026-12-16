@@ -18,10 +18,10 @@ struct SIMPLEQUEST_API FSimpleQuestObjectiveSaveState
 	GENERATED_BODY()
 
 	/**
-	 * Capture-time signal: true when the objective contributed savable state. Read by the framework to decide whether to
-	 * store the entry at all; deliberately NOT SaveGame — every stored entry is implicitly "has state."
+	 * True for every stored progress entry. v1 and v2 filtered archives omit this
+	 * field and are normalized once at session ingress. Current writers persist it.
 	 */
-	UPROPERTY(BlueprintReadWrite)
+	UPROPERTY(BlueprintReadWrite, SaveGame)
 	bool bHasState = false;
 
 	/** Counting-objective progress. Re-applied after the objective is rebuilt on load (the rebuild resets it to 0). */
@@ -31,4 +31,8 @@ struct SIMPLEQUEST_API FSimpleQuestObjectiveSaveState
 	/** The objective's completion threshold at save. Re-derived from authored + caller config on rebuild; kept for reference/clamp. */
 	UPROPERTY(BlueprintReadWrite, SaveGame)
 	int32 MaxElements = 0;
+
+	UPROPERTY(SaveGame) int32 TargetSchema = 0;
+	UPROPERTY(SaveGame) TArray<FSoftObjectPath> PendingTargets;
+	UPROPERTY(SaveGame) TArray<FSoftObjectPath> SatisfiedTargets;
 };

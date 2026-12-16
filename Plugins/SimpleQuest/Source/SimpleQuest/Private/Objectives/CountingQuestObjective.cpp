@@ -6,6 +6,12 @@
 #include "Quests/Types/QuestObjectiveActivationParams.h"
 
 
+UCountingQuestObjective::UCountingQuestObjective(const FObjectInitializer& ObjectInitializer)
+    : Super(ObjectInitializer)
+{
+    ProgressPolicy = EQuestProgressPolicy::Required;
+}
+
 void UCountingQuestObjective::OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime)
 {
 	Super::OnObjectiveActivated_Implementation(Authored, Runtime);
@@ -15,6 +21,8 @@ void UCountingQuestObjective::OnObjectiveActivated_Implementation(const FQuestOb
 
 bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& InContext, FGameplayTag OutcomeTag, int32 Amount)
 {
+	if (!CanWriteProgress()) return false;
+	const auto Updating = GuardQuestStateChange();
 	CurrentElements = FMath::Clamp(CurrentElements + Amount, 0, MaxElements);
 
 	FQuestObjectiveTriggerContext OutContext = InContext;
@@ -32,8 +40,9 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 
 void UCountingQuestObjective::SetCurrentElements(const int32 NewAmount)
 {
-	if (CurrentElements != NewAmount && NewAmount <= MaxElements)
+	if (CanWriteProgress() && CurrentElements != NewAmount && NewAmount <= MaxElements)
 	{
+		const auto Updating = GuardQuestStateChange();
 		CurrentElements = NewAmount;
 		FQuestObjectiveTriggerContext ProgressContext;
 		ProgressContext.CurrentCount = CurrentElements;
@@ -56,5 +65,5 @@ void UCountingQuestObjective::RestoreObjectiveState_Implementation(const FSimple
 	// Re-apply saved progress DIRECTLY (not via SetCurrentElements) so restore stays silent — no ReportProgress fires on
 	// load. MaxElements was already re-derived by OnObjectiveActivated during the rebuild; clamp against the current
 	// value so a graph edit that lowered the threshold since save can't leave CurrentElements above Max.
-	CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
+	if (ConsumeRestore()) CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
 }

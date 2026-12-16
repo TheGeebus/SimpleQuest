@@ -70,6 +70,16 @@ namespace QuestCompilePublicationTests
 		}
 	}
 
+	inline bool RestoreChecked(FAutomationTestBase& Test, const UObject* World, const FSimpleQuestSaveSnapshot& Snapshot)
+	{
+		if (!Test.TestTrue(TEXT("The snapshot was accepted"), USimpleQuestBlueprintLibrary::TryApplyQuestSnapshot(World, Snapshot))) return false;
+		USimpleQuestBlueprintLibrary::RestoreQuestGraphs(World);
+		FString Failure;
+		if (USimpleQuestBlueprintLibrary::IsQuestRestoreComplete(World, Failure)) return true;
+		Test.AddError(FString::Printf(TEXT("Restore did not finish: %s"), *Failure));
+		return false;
+	}
+
 	inline UQuestlineNode_Step* StartFirst(UQuestlineGraph& Graph)
 	{
 		auto* Root = Graph.QuestlineEdGraph.Get();

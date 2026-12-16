@@ -88,6 +88,9 @@ public:
      */
     void RemoveFact(FGameplayTag Tag, EFactBroadcastMode BroadcastMode = EFactBroadcastMode::BoundaryOnly);
 
+    /** Release an owner's contributions together. Only the last owner crosses the removal boundary. */
+    void RemoveFactContributions(FGameplayTag Tag, int32 Amount, EFactBroadcastMode BroadcastMode = EFactBroadcastMode::BoundaryOnly);
+
     /**
      * Removes the fact entirely regardless of count. Publishes FWorldStateFactRemovedEvent if the fact was present. Use
      * for hard resets; prefer RemoveFact for paired add/remove patterns.
@@ -118,6 +121,29 @@ public:
      */
     const TMap<FGameplayTag, int32>& GetAllFacts() const { return WorldFacts; }
 
+	// A derived namespace has one writer. Registration is exclusive even for
+	// nested prefixes; only the registering subsystem retains its key.
+	FGuid ReserveProjection(const FString& Prefix);
+	/** Preserve commit order while deferring projection notifications until history is visible. */
+	class SIMPLECORE_API FProjectionBatch
+	{
+	public:
+		FProjectionBatch(UWorldStateSubsystem* State, FGuid Key);
+		~FProjectionBatch();
+		void Finish();
+		FProjectionBatch(const FProjectionBatch&) = delete;
+		FProjectionBatch& operator=(const FProjectionBatch&) = delete;
+	private:
+		UWorldStateSubsystem* State = nullptr;
+		FGuid Writer;
+		uint64 Generation = 0;
+	};
+
+	void CommitProjection(FGuid Writer, const TArray<FGameplayTag>& Tags, int32 Delta);
+	void RestoreProjection(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot);
+	/** Restore a complete snapshot including shared facts. Other reserved writers stay untouched. */
+	void RestoreSnapshot(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot);
+
     /**
      * Every fact currently true at or under Channel, honoring the same routing rule the bus uses on delivery, sorted
      * so the order is stable from run to run. This is the enumeration behind SubscribeToFactAdded's catch-up; it is
@@ -133,8 +159,8 @@ public:
      *
      * The ordinary bus subscription only ever hears what happens next, so a component that spawns into a world where
      * the power is already on hears nothing and has to go and ask. This asks on its behalf: every matching fact that
-     * is already true is delivered first, flagged bCatchUp, then the live subscription is wired. Both happen inside
-     * this call, so no publish can land between them and be seen twice.
+     * is already true is delivered with bCatchUp after the live handle is installed. Removing it during a callback
+     * stops the replay. A fact published by a callback replaces its queued catch-up delivery.
      *
      * A catch-up delivery goes only to the arriving subscriber - nothing is published and no other subscriber on the
      * channel sees anything. The callback's channel argument is the specific fact's tag, exactly as it would be on a
@@ -192,6 +218,10 @@ public:
      */
     FOnAnyFactChanged OnAnyFactChanged;
 
+    /** Common replay for C++, dynamic delegates and components. The owner must install its handle first. */
+    void ReplayFacts(FGameplayTag Channel, ESignalRoutingMode Routing, FDelegateHandle Handle,
+        TFunctionRef<void(FGameplayTag)> Deliver);
+
 private:
     /** 
      * Live game world state. Keys are gameplay tags; values are assertion counts. A fact is considered present when its
@@ -199,6 +229,23 @@ private:
      */
     UPROPERTY()
     TMap<FGameplayTag, int32> WorldFacts;
+	TMap<FString, FGuid> Projections;
+	FGuid WriterFor(FGameplayTag Key) const;
+	void PublishFact(class USignalSubsystem& Signals, FGameplayTag Tag, bool Added);
+	void ReplaceFacts(FGuid Writer, const TMap<FGameplayTag, int32>& Snapshot, bool bIncludeShared);
+	TMap<FGuid, uint64> ProjectionGenerations;
+	struct FPendingProjection
+	{
+		int32 Depth = 0;
+		// Counts can change without crossing zero. Only presence edges have a tag order.
+		bool bChanged = false;
+		TArray<FGameplayTag> Order;
+		TMap<FGameplayTag, bool> Before;
+	};
+	TMap<FGuid, FPendingProjection> PendingProjections;
+	void PublishProjection(FGuid Writer, const FPendingProjection& Pending, uint64 Generation);
+    // Only populated while catch-up callbacks are running. Nested subscriptions have independent snapshots.
+    TArray<TSet<FGameplayTag>> PublishedDuringReplay;
 };
 
 
@@ -212,21 +259,12 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
     USignalSubsystem* Signals = GetGameInstance() ? GetGameInstance()->GetSubsystem<USignalSubsystem>() : nullptr;
     if (!Signals || !Listener || !Channel.IsValid() || !Function) return FDelegateHandle();
 
-    TArray<FGameplayTag> AlreadyTrue;
-    GetFactsMatching(Channel, Routing, AlreadyTrue);
-
-    // Catch-up runs BEFORE the subscription is wired. Wire-first would let a publish landing between the two steps
-    // reach the listener twice - once live, once in the replay. Nothing can interleave here: one synchronous call,
-    // no tick boundary. A handler is still free to re-enter, which is why the list above is a snapshot and why the
-    // listener is re-checked each time round.
-    TWeakObjectPtr<ListenerType> WeakListener(Listener);
-    for (const FGameplayTag& FactTag : AlreadyTrue)
+    const FDelegateHandle Handle = Signals->SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, Routing);
+    ReplayFacts(Channel, Routing, Handle, [Listener, Function](FGameplayTag Tag)
     {
-        if (!WeakListener.IsValid()) break;
-        (WeakListener.Get()->*Function)(FactTag, FWorldStateFactAddedEvent(FactTag, true));
-    }
-
-    return Signals->SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, Routing);
+        (Listener->*Function)(Tag, FWorldStateFactAddedEvent(Tag, true));
+    });
+    return Signals->IsSubscribed(Channel, Handle) ? Handle : FDelegateHandle();
 }
 
 template<typename ListenerType>

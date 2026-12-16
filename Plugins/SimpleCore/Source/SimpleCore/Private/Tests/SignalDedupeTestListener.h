@@ -6,7 +6,10 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Events/SignalEventBase.h"
+#include "StructUtils/InstancedStruct.h"
 #include "SignalDedupeTestListener.generated.h"
+
+struct FWorldStateFactAddedEvent;
 
 /**
  * Fixture types for SignalDedupeTests. They live in a header rather than beside the tests because a bus subscriber must
@@ -33,10 +36,14 @@ class USignalDedupeTestListener : public UObject
 public:
 	/** Two handlers with identical signatures. Their SEPARATENESS is the thing under test: one object binding both is
 	 *  two genuine handlers and must be called twice, where one object binding ONE handler twice must be called once. */
-	void HandlerA(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsA; LastChannelA = MatchedChannel; }
+	void HandlerA(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsA; LastChannelA = MatchedChannel; if (OnA) OnA(); }
 	void HandlerB(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsB; }
 
-	int32 CallsA = 0;
+	TFunction<void(FGameplayTag)> OnCatchUp;
+	void Fact(FGameplayTag Tag, const FWorldStateFactAddedEvent&) { OnCatchUp(Tag); }
+	void Raw(FGameplayTag Channel, const FInstancedStruct&) { ++CallsA; LastChannelA = Channel; }
+    TFunction<void()> OnA;
+    int32 CallsA = 0;
 	int32 CallsB = 0;
 	FGameplayTag LastChannelA;
 };

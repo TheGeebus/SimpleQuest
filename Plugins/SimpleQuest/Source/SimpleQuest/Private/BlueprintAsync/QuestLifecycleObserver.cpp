@@ -300,6 +300,7 @@ void UQuestLifecycleObserver::RunCatchUp(USignalSubsystem* Signals, UWorldStateS
         for (const FQuestCatchUpFanout::FReconstructedEvent& Event : R.Events)
         {
             if (bCancelled) return;
+			if (!R.IsCurrent()) break;
 
 			switch (Event.EventType)
 			{

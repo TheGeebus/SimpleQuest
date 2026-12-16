@@ -73,18 +73,11 @@ void FSimpleQuest::RegisterCompiledQuestTags()
         for (const FString& TagStr : TagStrings)
         {
             const FName QuestTag(*TagStr);
-            TagsManager.AddNativeGameplayTag(QuestTag);
-            ++TotalTags;
-
-            // Expand state facts for tags not already in a state or outcome namespace
-            if (FQuestTagComposer::IsIdentityTag(QuestTag))
+            FQuestTagComposer::ForEachCompiledName(QuestTag, [&](FName Name)
             {
-                for (EQuestStateLeaf Leaf : FQuestTagComposer::AllStateLeaves)
-                {
-                    TagsManager.AddNativeGameplayTag(FQuestTagComposer::MakeStateFact(QuestTag, Leaf));
-                    ++TotalTags;
-                }
-            }
+                TagsManager.AddNativeGameplayTag(Name);
+                ++TotalTags;
+            });
         }
     }
 

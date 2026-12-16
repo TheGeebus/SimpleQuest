@@ -14,6 +14,7 @@
 
 struct FPrereqExaminerTree;
 struct FQuestActivationBlocker;
+class UWorld;
 class UQuestlineNode_ContentBase;
 class UEdGraphNode;
 class UWorldStateSubsystem;
@@ -73,6 +74,10 @@ public:
 
 	/** True when PIE is running AND the PIE world's subsystems were successfully resolved. */
 	bool IsActive() const;
+
+	/** Switch the whole overlay and history recorder together. Does not mutate the selected game. */
+	bool SelectWorld(UWorld* World);
+	UWorld* GetSelectedWorld() const;
 
 	/**
 	 * Which running placement of OpenedAsset the overlay reports for, or an invalid tag for every placement at once - the
@@ -190,7 +195,7 @@ public:
 	 */
 	double GetCurrentGameTimeSeconds() const;
 
-	/** Broadcasts true on PostPIEStarted success, false on EndPIE. Useful for panel paint invalidation. */
+	/** Broadcasts when the observed game changes or PIE ends. */
 	FSimpleMulticastDelegate OnDebugActiveChanged;
 
 	/**
@@ -218,8 +223,7 @@ private:
 	void HandlePostPIEStarted(bool bIsSimulating);
 	void HandleEndPIE(bool bIsSimulating);
 
-	/** Resolves the PIE world's subsystems into cached weak pointers. Returns true on success. */
-	bool ResolvePIESubsystems();
+	void DetachWorld();
 
 	/** Walks editor node → containing UQuestlineGraph → CompiledNodes lookup by QuestGuid. Returns invalid tag if not resolvable. */
 	FGameplayTag ResolveRuntimeTag(const UEdGraphNode* EditorNode) const;

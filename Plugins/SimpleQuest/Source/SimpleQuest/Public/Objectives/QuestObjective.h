@@ -11,8 +11,18 @@
 #include "Quests/Types/QuestObjectiveTriggerContext.h"
 #include "Quests/Types/QuestRoleSourceInfo.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
+#include "Quests/Types/QuestRunToken.h"
 #include "QuestObjective.generated.h"
 
+UENUM(BlueprintType)
+enum class EQuestProgressPolicy : uint8
+{
+	Stateless,
+	Required,
+	BlockCapture
+};
+
+class UQuestStep;
 
 /**
  * Base class with functions intended to be overridden to provide logic for the completion of a given quest step.
@@ -30,6 +40,7 @@ public:
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnEnableTarget, UObject*, InTargetObject, bool, bNewIsEnabled);
 	FOnEnableTarget OnEnableTarget;
 
+	friend class UQuestStep;
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FQuestObjectiveComplete, FGameplayTag, OutcomeTag, FName, PathIdentity);
 	FQuestObjectiveComplete OnQuestObjectiveComplete;
 	
@@ -65,7 +76,7 @@ public:
 	 * event and filter by own-actor to react per-target.
 	 */
 	FOnQuestObjectiveTriggerSatisfied OnQuestObjectiveTriggerSatisfied;
-	
+
 	/**
 	 * Outcome Tag Discovery																						<br>
 	 * ---------------------																						<br>
@@ -164,18 +175,27 @@ public:
 	void DispatchOnObjectiveActivated(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InOwningStepTag);
 
 	/**
-	 * Manager-facing entry point for triggering objective evaluation. Thin C++ forwarder to the protected
-	 * BlueprintNativeEvent TryCompleteObjective. Same thunk-routing behavior as DispatchSetObjectiveTarget.
+	 * Request evaluation of this objective. Live instances pass through the manager's
+	 * placement and progress gates. Standalone instances invoke TryCompleteObjective directly.
 	 */
 	void DispatchTryCompleteObjective(const FQuestObjectiveTriggerContext& InContext);
+
+	// The manager authorizes one dispatch on this specific instance. The payload carries data only.
+	class FDeliveryKey
+	{
+		friend class UQuestManagerSubsystem;
+		FDeliveryKey() {}
+	};
+	void Deliver(FDeliveryKey, const FQuestObjectiveTriggerContext& Trigger);
+	void Deliver(FDeliveryKey, const FSimpleQuestObjectiveSaveState& Progress);
 
 	/**
 	 * Step-facing entry point for tearing down the objective. Thin C++ forwarder to the protected
 	 * BlueprintNativeEvent OnObjectiveDeactivated. Same thunk-routing behavior as DispatchOnObjectiveActivated.
 	 *
 	 * Called by UQuestStep BOTH on the interruption path (DeactivateInternal: abandon, blocked, cascade-
-	 * deactivated) AND on the completion path (OnObjectiveComplete) before the step releases its reference
-	 * to the objective. Gives subclasses a symmetric hook to OnObjectiveActivated for unsubscribing from
+	 * deactivated) AND on the completion path (OnObjectiveComplete), while the objective and its targets are
+	 * still available. Gives subclasses a symmetric hook to OnObjectiveActivated for unsubscribing from
 	 * external event sources, releasing UI handles, stopping timers, etc.
 	 *
 	 * Does NOT fire on PIE-end / ResetTransientState, the objective is already GC'd at that point.
@@ -194,8 +214,8 @@ public:
 	 * immediately if the Step was interrupted. Every publish entry point checks the flag and warns, so work landing
 	 * past the boundary is audible instead of quietly reaching nobody. Not UFUNCTION; intentionally invisible to BP.
 	 */
-	void MarkReleased() { bIsReleased = true; }
-	
+	void MarkReleased();
+
 	// ── Save/load - per-instance state hook ───────────────────────────────────────────────────────────────
 	//
 	// Objectives that carry durable per-instance progress (e.g. a running count) override these so save/load can
@@ -207,11 +227,26 @@ public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Quest|Objectives")
 	FSimpleQuestObjectiveSaveState CaptureObjectiveState() const;
 
+protected:
+	/** Set on the objective class. A required payload must be present on both sides of a save. */
+	UPROPERTY(EditDefaultsOnly, Category = "Quest|Objectives")
+	EQuestProgressPolicy ProgressPolicy = EQuestProgressPolicy::Stateless;
+
+public:
+	virtual bool IsSatisfiedFor(AActor* Actor) const { return false; }
+	virtual EQuestProgressPolicy GetProgressPolicy() const { return ProgressPolicy; }
+	virtual bool AcceptsProgress(const FSimpleQuestObjectiveSaveState& State) const { return State.bHasState; }
+
 	/** Re-apply progress from a save-state struct after the objective has been rebuilt on load. Base is a no-op. */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Quest|Objectives")
 	void RestoreObjectiveState(const FSimpleQuestObjectiveSaveState& State);
 	
 protected:
+	/** Keep synchronous observers from capturing the quest midway through an objective state change. */
+	[[nodiscard]] FQuestStateChange GuardQuestStateChange() const;
+	bool CanWriteProgress() const;
+	bool ConsumeRestore();
+
 	/**
 	 * Set the initial conditions for the quest step. This event may be overridden to provide a convenient place
 	 * to bind additional delegates. (see: UGoToQuestObjective)
@@ -357,6 +392,32 @@ private:
 	 */
 	UPROPERTY()
 	FQuestObjectiveTriggerContext LastTriggerContext;
+	const FQuestObjectiveTriggerContext* ActiveTrigger = nullptr;
+	// The tree can still be live while a retired observer has read-only access to it.
+	enum class EAccess : uint8 { Retired, ReadOnly, Gameplay };
+	struct FActivation
+	{
+		EAccess Access = EAccess::Retired;
+		UQuestStep* RootStep = nullptr;
+		bool CanMutate() const { return Access == EAccess::Gameplay; }
+	};
+	FActivation Activation() const;
+
+	// Only a live activation routes to the step. Direct subscribers observe this instance.
+	template <typename TOwnerHandler, typename TDelegate, typename... TArgs>
+	void PublishObservation(const TCHAR* EntryPoint, TOwnerHandler Handler, TDelegate& Direct, const TArgs&... Args);
+
+	// An activated part belongs to its parent until release. Completion may
+	// revoke gameplay before the step's timer settles the remaining targets.
+	UPROPERTY(Transient, DuplicateTransient)
+	TArray<TObjectPtr<UQuestObjective>> Parts;
+
+	// Delivery is independent of the part's outcome. A parent may forward an optional
+	// callback on success. Interruption guarantees delivery for all remaining parts.
+	enum class EHook : uint8 { Available, Optional, Required, InCallback, Delivered };
+	EHook DeactivationHook = EHook::Available;
+	void StopTree(TOptional<EQuestObjectiveDeactivationReason> Reason);
+	UQuestStep* LiveOwner() const;
 
 	/**
 	 * Field-level overlay: returns AdopterContext with TriggeredActor / Instigator / CustomData fallback-populated
@@ -390,6 +451,9 @@ private:
 	 */
 	UPROPERTY()
 	bool bHasCompleted = false;
+
+	bool bRestoringProgress = false;
+	void ExecuteTrigger(const FQuestObjectiveTriggerContext& InContext);
 	
 	/**
 	 * Set by the owning Step when it releases this Objective. Distinct from bHasCompleted: an interrupted Objective is

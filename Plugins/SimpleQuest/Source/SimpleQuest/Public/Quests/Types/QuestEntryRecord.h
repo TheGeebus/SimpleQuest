@@ -81,6 +81,9 @@ struct SIMPLEQUEST_API FQuestEntryArrival
 	 */
 	UPROPERTY(BlueprintReadOnly, SaveGame)
 	FName PathIdentity = NAME_None;
+
+	/** Separate from the player instigating the action. v1/v2 had only InstigatorRef. */
+	UPROPERTY(SaveGame) TSoftObjectPtr<AActor> GiverRef;
 };
 
 /**

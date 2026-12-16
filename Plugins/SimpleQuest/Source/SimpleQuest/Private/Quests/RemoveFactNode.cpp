@@ -17,14 +17,14 @@ void URemoveFactNode::ActivateInternal(FGameplayTag InContextualTag)
 		{
 			if (UWorldStateSubsystem* WorldState = GI->GetSubsystem<UWorldStateSubsystem>())
 			{
-				for (const FGameplayTag& FactTag : Facts)
+				VisitActivationEffects(Facts, [&](const FGameplayTag& FactTag)
 				{
 					WorldState->RemoveFact(FactTag, BroadcastMode);
 					UE_LOG(LogSimpleQuestActivation, Verbose,
 						TEXT("URemoveFactNode: removed fact '%s' (broadcastMode=%s)"),
 						*FactTag.ToString(),
 						*UEnum::GetValueAsString(BroadcastMode));
-				}
+				});
 			}
 		}
 	}

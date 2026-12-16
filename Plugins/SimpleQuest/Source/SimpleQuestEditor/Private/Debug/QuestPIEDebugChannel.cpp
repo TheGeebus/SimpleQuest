@@ -53,17 +53,7 @@ void FQuestPIEDebugChannel::Shutdown()
 		FEditorDelegates::EndPIE.Remove(EndPIEHandle);
 		EndPIEHandle.Reset();
 	}
-	if (UQuestStateSubsystem* QS = CachedQuestState.Get())
-	{
-		if (OnAnyRegistryChangedHandle.IsValid())
-		{
-			QS->OnAnyRegistryChanged.Remove(OnAnyRegistryChangedHandle);
-		}
-	}
-	OnAnyRegistryChangedHandle.Reset();
-	CachedWorldState.Reset();
-	CachedQuestManager.Reset();
-	CachedQuestState.Reset();
+	DetachWorld();
 	SessionHistory.Reset();
 	NextSessionNumber = 1;
 	bIsActive = false;
@@ -76,30 +66,23 @@ bool FQuestPIEDebugChannel::IsActive() const
 
 void FQuestPIEDebugChannel::HandlePostPIEStarted(bool bIsSimulating)
 {
-	const bool bResolved = ResolvePIESubsystems();
-	bIsActive = bResolved;
-	UE_LOG(LogSimpleQuest, Display, TEXT("FQuestPIEDebugChannel : PIE started (simulating=%d, subsystems resolved=%d)"),
-		bIsSimulating ? 1 : 0, bResolved ? 1 : 0);
-
-	// Always begin a new session even if QuestState didn't resolve - the snapshot fields stay empty in that case
-	// (graceful degradation). This matches IsActive()'s policy: WorldState + QuestManager are load-bearing, QuestState
-	// is optional. Subscribe to OnAnyRegistryChanged only if the subsystem resolved.
-	if (bResolved)
+	if (!GEditor || SelectWorld(GEditor->PlayWorld)) return;
+	for (const FWorldContext& Context : GEditor->GetWorldContexts())
 	{
-		BeginNewSession();
-		if (UQuestStateSubsystem* QS = CachedQuestState.Get())
-		{
-			OnAnyRegistryChangedHandle = QS->OnAnyRegistryChanged.AddRaw(this, &FQuestPIEDebugChannel::HandleAnyRegistryChanged);
-		}
+		if (Context.WorldType == EWorldType::PIE && SelectWorld(Context.World())) return;
 	}
-	OnDebugActiveChanged.Broadcast();
+	UE_LOG(LogSimpleQuest, Warning, TEXT("PIE started without a quest world available for debugging."));
 }
 
 void FQuestPIEDebugChannel::HandleEndPIE(bool bIsSimulating)
 {
-	// Finalize before resetting CachedQuestState - finalize reads the live subsystem to capture registry maps.
 	FinalizeInFlightSession();
+	DetachWorld();
+	OnDebugActiveChanged.Broadcast();
+}
 
+void FQuestPIEDebugChannel::DetachWorld()
+{
 	if (UQuestStateSubsystem* QS = CachedQuestState.Get())
 	{
 		if (OnAnyRegistryChangedHandle.IsValid())
@@ -108,77 +91,41 @@ void FQuestPIEDebugChannel::HandleEndPIE(bool bIsSimulating)
 		}
 	}
 	OnAnyRegistryChangedHandle.Reset();
-
 	CachedWorldState.Reset();
 	CachedQuestManager.Reset();
 	CachedQuestState.Reset();
-
-	// Placements exist only while the game runs, so a selection cannot outlive the session that produced it. Clearing here
-	// also means the next session starts on the merged default rather than on a tag that named a different run's instance.
 	DebugContextByAsset.Reset();
-
 	bIsActive = false;
-	UE_LOG(LogSimpleQuest, Display, TEXT("FQuestPIEDebugChannel : PIE ended"));
-	OnDebugActiveChanged.Broadcast();
 }
 
-bool FQuestPIEDebugChannel::ResolvePIESubsystems()
+UWorld* FQuestPIEDebugChannel::GetSelectedWorld() const
 {
-	if (!GEditor)
+	return IsActive() ? CachedQuestManager->GetWorld() : nullptr;
+}
+
+bool FQuestPIEDebugChannel::SelectWorld(UWorld* World)
+{
+	UGameInstance* Game = IsValid(World) ? World->GetGameInstance() : nullptr;
+	if (!IsValid(Game) || !World->IsGameWorld()) return false;
+	UQuestManagerSubsystem* Manager = Game->GetSubsystem<UQuestManagerSubsystem>();
+	UWorldStateSubsystem* Facts = Game->GetSubsystem<UWorldStateSubsystem>();
+	if (!IsValid(Manager) || !IsValid(Facts)) return false;
+	if (IsActive() && CachedQuestManager.Get() == Manager) return true;
+
+	// A recording belongs to one game instance, even when the same asset is active in two clients.
+	FinalizeInFlightSession();
+	DetachWorld();
+	CachedWorldState = Facts;
+	CachedQuestManager = Manager;
+	CachedQuestState = Game->GetSubsystem<UQuestStateSubsystem>();
+	bIsActive = true;
+	if (UQuestStateSubsystem* State = CachedQuestState.Get())
 	{
-		UE_LOG(LogSimpleQuest, Warning, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : GEditor is null"));
-		return false;
+		OnAnyRegistryChangedHandle = State->OnAnyRegistryChanged.AddRaw(this, &FQuestPIEDebugChannel::HandleAnyRegistryChanged);
 	}
-
-	// Primary path: GEditor->PlayWorld - canonical access to the PIE/SIE world while play is active. Non-null for both
-	// Play In Editor and Simulate In Editor. Avoids the world-context iteration edge cases (RunAsDedicated semantics,
-	// multi-instance PIE) that complicate the loop-based path.
-	UWorld* PIEWorld = GEditor->PlayWorld;
-
-	if (!PIEWorld)
-	{
-		// Fallback: iterate world contexts looking for any PIE-type world. Covers edge cases where PlayWorld isn't set
-		// but a PIE context exists (rare - certain dedicated-server-only startup flows).
-		for (const FWorldContext& Ctx : GEditor->GetWorldContexts())
-		{
-			if (Ctx.WorldType == EWorldType::PIE && Ctx.World())
-			{
-				PIEWorld = Ctx.World();
-				UE_LOG(LogSimpleQuest, Verbose, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : PlayWorld null, using fallback context '%s'"),
-					*PIEWorld->GetName());
-				break;
-			}
-		}
-	}
-
-	if (!PIEWorld)
-	{
-		UE_LOG(LogSimpleQuest, Warning, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : no PIE/SIE world found (GEditor->PlayWorld null; no PIE-type world context)"));
-		return false;
-	}
-
-	UGameInstance* GI = PIEWorld->GetGameInstance();
-	if (!GI)
-	{
-		UE_LOG(LogSimpleQuest, Warning, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : world '%s' (type=%d) has no GameInstance"),
-			*PIEWorld->GetName(), static_cast<int32>(PIEWorld->WorldType));
-		return false;
-	}
-
-	CachedWorldState = GI->GetSubsystem<UWorldStateSubsystem>();
-	CachedQuestManager = GI->GetSubsystem<UQuestManagerSubsystem>();
-	CachedQuestState = GI->GetSubsystem<UQuestStateSubsystem>();
-
-	UE_LOG(LogSimpleQuest, Display, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : world='%s' type=%d, WorldState=%s, QuestManager=%s, QuestState=%s"),
-		*PIEWorld->GetName(), static_cast<int32>(PIEWorld->WorldType),
-		CachedWorldState.IsValid() ? TEXT("resolved") : TEXT("NULL"),
-		CachedQuestManager.IsValid() ? TEXT("resolved") : TEXT("NULL"),
-		CachedQuestState.IsValid() ? TEXT("resolved") : TEXT("NULL"));
-	
-	// IsActive() condition unchanged: WorldState + QuestManager are the load-bearing pair for existing queries
-	// (QueryNodeState, TryGetPrereqStatusForNode, HasFact). QuestState is a separately-checked optional resource for the
-	// Quest State view; failures to resolve it don't disable the rest of the channel.
-	return CachedWorldState.IsValid() && CachedQuestManager.IsValid();
+	BeginNewSession();
+	OnDebugActiveChanged.Broadcast();
+	return true;
 }
 
 EQuestNodeDebugState FQuestPIEDebugChannel::QueryNodeState(const UEdGraphNode* EditorNode) const

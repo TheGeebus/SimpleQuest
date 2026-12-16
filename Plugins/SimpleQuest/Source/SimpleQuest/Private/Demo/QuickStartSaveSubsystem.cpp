@@ -4,11 +4,53 @@
 #include "QuickStartSaveSubsystem.h"
 
 #include "Engine/World.h"
+#include "UObject/StrongObjectPtr.h"
 #include "TimerManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "QuickStartSaveGame.h"
 #include "SimpleQuestLog.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
+#include "Subsystems/QuestStateSubsystem.h"
+
+namespace
+{
+	// v1 wrote literal names. v2 and v3 append one suffix, even if the name already ends
+	// in .v2. Never remove a suffix from an unversioned user's logical name.
+	struct FQuickStartSlot
+	{
+		FString Destination;
+		TStrongObjectPtr<UQuickStartSaveGame> Read;
+		bool bCanWrite = false;
+	};
+
+	FQuickStartSlot ResolveSlot(const FString& Name)
+	{
+		FQuickStartSlot Slot;
+		if (Name.IsEmpty()) return Slot;
+		Slot.Destination = Name + TEXT(".v2");
+		for (const FString& Path : {Slot.Destination, Name})
+		{
+			const bool AtDestination = Path == Slot.Destination;
+			if (!UGameplayStatics::DoesSaveGameExist(Path, 0))
+			{
+				if (AtDestination) Slot.bCanWrite = true;
+				continue;
+			}
+			TArray<uint8> Bytes;
+			if (!UGameplayStatics::LoadDataFromSlot(Bytes, Path, 0) || Bytes.Num() < 8) return Slot;
+			auto* File = Cast<UQuickStartSaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes));
+			if (!File || !File->WasReadCompletely() || !FSimpleQuestSaveSnapshot::SupportsVersion(File->Snapshot.Version)) return Slot;
+			FString Owner = Path;
+			if (File->Snapshot.Version >= 2 && !Owner.RemoveFromEnd(TEXT(".v2"), ESearchCase::CaseSensitive)) return Slot;
+			if (Owner.IsEmpty() || (!File->LogicalSlot.IsEmpty() && !File->LogicalSlot.Equals(Owner, ESearchCase::CaseSensitive))) return Slot;
+			if (!Name.Equals(Owner, ESearchCase::CaseSensitive)) continue;
+			Slot.Read.Reset(File);
+			if (AtDestination) Slot.bCanWrite = File->Snapshot.Version == FSimpleQuestSaveSnapshot::CurrentVersion;
+			break;
+		}
+		return Slot;
+	}
+}
 
 void UQuickStartSaveSubsystem::ForEachLiveTarget(TFunctionRef<void(UObject&)> Visit)
 {
@@ -27,6 +69,38 @@ void UQuickStartSaveSubsystem::ForEachLiveTarget(TFunctionRef<void(UObject&)> Vi
 
 void UQuickStartSaveSubsystem::RequestSave(const FString& SlotName)
 {
+	if (const auto* State = GetGameInstance()->GetSubsystem<UQuestStateSubsystem>())
+	{
+		SaveForSession(SlotName, State->GetSessionGeneration());
+	}
+}
+
+void UQuickStartSaveSubsystem::SaveForSession(const FString& SlotName, uint64 Generation)
+{
+	const auto* State = GetGameInstance()->GetSubsystem<UQuestStateSubsystem>();
+	if (!State || State->GetSessionGeneration() != Generation) return;
+
+	FSimpleQuestSaveSnapshot Snapshot;
+	const auto Result = USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(GetGameInstance(), Snapshot);
+	if (Result == EQuestSnapshotCaptureResult::Busy)
+	{
+		// Only an in-flight game operation is retried automatically. A held narrative waits for another request.
+		if (USimpleQuestBlueprintLibrary::HasActiveNarrativeHold(GetGameInstance()))
+		{
+			UE_LOG(LogSimpleQuestActivation, Log, TEXT("Save deferred by a narrative hold. Request it again after release."));
+			return;
+		}
+		// The game instance timer survives a level change. A save requested during a load waits for its graph batch.
+		GetGameInstance()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this,
+			[this, SlotName, Generation] { SaveForSession(SlotName, Generation); }));
+		return;
+	}
+	if (Result == EQuestSnapshotCaptureResult::Unavailable)
+	{
+		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("RequestSave: no quest state available for slot '%s'."), *SlotName);
+		return;
+	}
+
 	UQuickStartSaveGame* Save = Cast<UQuickStartSaveGame>(
 		UGameplayStatics::CreateSaveGameObject(UQuickStartSaveGame::StaticClass()));
 	if (!Save)
@@ -35,9 +109,7 @@ void UQuickStartSaveSubsystem::RequestSave(const FString& SlotName)
 		return;
 	}
 
-	// CaptureQuestState rather than UQuestStateSubsystem::CaptureSnapshot: the library pairs the snapshot with the
-	// active-graph list and deferred-activation set that a restore needs, which the lower-level primitive does not.
-	Save->Snapshot  = USimpleQuestBlueprintLibrary::CaptureQuestState(GetGameInstance());
+	Save->Snapshot  = MoveTemp(Snapshot);
 	Save->LevelName = FName(*UGameplayStatics::GetCurrentLevelName(GetGameInstance(), true));
 
 	// Every target writes its OWN fields. Nothing here reaches into an actor to read them, which is why this function
@@ -47,27 +119,40 @@ void UQuickStartSaveSubsystem::RequestSave(const FString& SlotName)
 		IQuickStartSaveTarget::Execute_CaptureSaveData(&Target, Save);
 	});
 
-	UGameplayStatics::SaveGameToSlot(Save, SlotName, 0);
-	UE_LOG(LogSimpleQuestActivation, Log, TEXT("RequestSave: wrote slot '%s' from level '%s'."), *SlotName, *Save->LevelName.ToString());
+	Save->LogicalSlot = SlotName;
+	const auto Slot = ResolveSlot(SlotName);
+	if (!Slot.bCanWrite)
+	{
+		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Refusing to overwrite incompatible or occupied slot '%s'. Choose another name."), *Slot.Destination);
+		return;
+	}
+	if (State->GetSessionGeneration() == Generation && UGameplayStatics::SaveGameToSlot(Save, Slot.Destination, 0))
+	{
+		UE_LOG(LogSimpleQuestActivation, Log, TEXT("RequestSave: wrote slot '%s' from level '%s'."), *SlotName, *Save->LevelName.ToString());
+	}
 }
 
 void UQuickStartSaveSubsystem::RequestLoad(const FString& SlotName)
 {
-	UQuickStartSaveGame* Save = Cast<UQuickStartSaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName, 0));
-	if (!Save)
+	// Keep the file local through restore notifications. Only an accepted
+	// snapshot transfers ownership to the next world's delivery window.
+	const auto Save = ResolveSlot(SlotName).Read;
+	if (!Save.IsValid())
 	{
 		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("RequestLoad: no save in slot '%s'."), *SlotName);
 		return;
 	}
 
-	PendingRestore = Save;
-	ArmRestoreConsumption();
-
 	// *** ORDER IS IMPORTANT. *** ApplyQuestSnapshot with bRestoreOnNextLevelLoad has to run BEFORE the level opens:
 	// it applies the data now and leaves the per-graph rebuild staged for the reload, so the world reconstructs itself
 	// and catch-up fires as components subscribe at spawn. Opening first would restore into a world about to be thrown
 	// away.
-	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(GetGameInstance(), Save->Snapshot, true);
+	if (!USimpleQuestBlueprintLibrary::TryApplyQuestSnapshot(GetGameInstance(), Save->Snapshot, true)) return;
+	PendingRestore = Save.Get();
+	PendingSession = GetGameInstance()->GetSubsystem<UQuestStateSubsystem>()->GetSessionGeneration();
+	ReceivingWorld.Reset();
+	DeliveredTargets.Reset();
+	ArmRestoreConsumption();
 
 	if (Save->LevelName.IsNone())
 	{
@@ -82,7 +167,7 @@ void UQuickStartSaveSubsystem::RequestLoad(const FString& SlotName)
 
 bool UQuickStartSaveSubsystem::HasSave(const FString& SlotName) const
 {
-	return UGameplayStatics::DoesSaveGameExist(SlotName, 0);
+	return ResolveSlot(SlotName).Read.IsValid();
 }
 
 bool UQuickStartSaveSubsystem::RegisterSaveTarget(const TScriptInterface<IQuickStartSaveTarget>& Target)
@@ -100,8 +185,17 @@ bool UQuickStartSaveSubsystem::RegisterSaveTarget(const TScriptInterface<IQuickS
 
 	// CATCH-UP, the same shape a quest observer uses: something arriving after the state was staged still receives it.
 	// That lets a character call this from BeginPlay without knowing whether it spawned into a fresh game or a restored one.
-	if (PendingRestore)
+	const auto* State = GetGameInstance()->GetSubsystem<UQuestStateSubsystem>();
+	if (PendingRestore && (!State || State->GetSessionGeneration() != PendingSession))
 	{
+		PendingRestore = nullptr;
+		ReceivingWorld.Reset();
+		DeliveredTargets.Reset();
+	}
+	if (PendingRestore && ReceivingWorld.IsValid() && Object->GetWorld() == ReceivingWorld.Get() &&
+		!DeliveredTargets.Contains(Object))
+	{
+		DeliveredTargets.Add(Object);
 		IQuickStartSaveTarget::Execute_ApplySaveData(Object, PendingRestore);
 		return true;
 	}
@@ -116,8 +210,9 @@ void UQuickStartSaveSubsystem::ArmRestoreConsumption()
 
 void UQuickStartSaveSubsystem::HandleWorldInitForRestore(UWorld* World, const UWorld::InitializationValues)
 {
-	if (!World || !World->IsGameWorld()) return;
+	if (!World || !World->IsGameWorld() || World->GetGameInstance() != GetGameInstance()) return;
 
+	ReceivingWorld = World;
 	FWorldDelegates::OnPostWorldInitialization.Remove(PostWorldInitHandle);
 	PostWorldInitHandle.Reset();
 
@@ -126,13 +221,15 @@ void UQuickStartSaveSubsystem::HandleWorldInitForRestore(UWorld* World, const UW
 	// registering later spawned into an ongoing session and initializes itself rather than being handed save-time
 	// state that has since gone stale.
 	TWeakObjectPtr<UQuickStartSaveSubsystem> WeakThis(this);
-	World->GetTimerManager().SetTimerForNextTick([WeakThis]()
+	World->GetTimerManager().SetTimerForNextTick([WeakThis, Expected = TWeakObjectPtr<UQuickStartSaveGame>(PendingRestore), Target = TWeakObjectPtr<UWorld>(World)]()
 	{
-		if (UQuickStartSaveSubsystem* Self = WeakThis.Get())
+		if (UQuickStartSaveSubsystem* Self = WeakThis.Get(); Self && Target.IsValid() && Target.Get() == Self->GetWorld() && Expected.Get() == Self->PendingRestore)
 		{
 			UE_LOG(LogSimpleQuestActivation, Log,
 				TEXT("Restore wave complete - %d target(s) registered. Clearing the staged save."), Self->SaveTargets.Num());
 			Self->PendingRestore = nullptr;
+			Self->ReceivingWorld.Reset();
+			Self->DeliveredTargets.Reset();
 		}
 	});
 }

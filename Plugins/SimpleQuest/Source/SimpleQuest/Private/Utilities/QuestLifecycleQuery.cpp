@@ -10,14 +10,11 @@
 
 namespace FQuestLifecycleQuery
 {
-	namespace
+	bool ProbeLeaf(const UWorldStateSubsystem* WS, FGameplayTag QuestTag, EQuestStateLeaf Leaf)
 	{
-		bool ProbeLeaf(const UWorldStateSubsystem* WS, FGameplayTag QuestTag, EQuestStateLeaf Leaf)
-		{
-			if (!WS || !QuestTag.IsValid()) return false;
-			const FGameplayTag Fact = FQuestTagComposer::ResolveStateFactTag(QuestTag, Leaf);
-			return Fact.IsValid() && WS->HasFact(Fact);
-		}
+		if (!WS || !QuestTag.IsValid()) return false;
+		const FGameplayTag Fact = FQuestTagComposer::ResolveStateFactTag(QuestTag, Leaf);
+		return Fact.IsValid() && WS->HasFact(Fact);
 	}
 
 	bool IsLive (const UWorldStateSubsystem* WS, FGameplayTag QuestTag) { return ProbeLeaf(WS, QuestTag, EQuestStateLeaf::Live); }

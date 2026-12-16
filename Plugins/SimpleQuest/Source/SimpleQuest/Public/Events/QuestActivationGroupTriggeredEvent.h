@@ -6,7 +6,8 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Quests/Types/OriginatingEventID.h"
-#include "Quests/Types/QuestObjectiveActivationParams.h"
+#include "Quests/Types/QuestObjectiveRuntimeContext.h"
+#include "Quests/Types/QuestRunToken.h"
 #include "QuestActivationGroupTriggeredEvent.generated.h"
 
 
@@ -36,6 +37,25 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
         : GroupTag(InGroupTag), ForwardParams(InForwardParams), SourceTag(InSourceTag), OriginChain(InOriginChain),
           OriginatingEventID(InOriginatingEventID) {}
 
+    FQuestActivationGroupTriggeredEvent(FGameplayTag InGroupTag, const FQuestObjectiveRuntimeContext& Context, FName InSourceTag)
+        : FQuestActivationGroupTriggeredEvent(InGroupTag, Context.IncomingParams, InSourceTag,
+            Context.IncomingParams.OriginChain, Context.IncomingParams.OriginatingEventID)
+    {
+        Provenance = Context.Provenance;
+        IncomingOutcomeTag = Context.IncomingOutcomeTag;
+    }
+
+    FQuestObjectiveRuntimeContext GetActivationContext() const
+    {
+        FQuestObjectiveRuntimeContext Context;
+        Context.IncomingParams = ForwardParams;
+        Context.IncomingParams.OriginChain = OriginChain;
+        Context.IncomingParams.OriginatingEventID = OriginatingEventID;
+        Context.Provenance = Provenance;
+        Context.IncomingOutcomeTag = IncomingOutcomeTag;
+        return Context;
+    }
+
     /** The group's gameplay tag — also the signal channel. */
     UPROPERTY(BlueprintReadOnly)
     FGameplayTag GroupTag;
@@ -60,4 +80,13 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
      */
     UPROPERTY(BlueprintReadOnly)
     FOriginatingEventID OriginatingEventID;
+
+    UPROPERTY(BlueprintReadOnly)
+    EQuestActivationProvenance Provenance = EQuestActivationProvenance::Unknown;
+
+    UPROPERTY(BlueprintReadOnly)
+    FGameplayTag IncomingOutcomeTag;
+
+    UPROPERTY(Transient)
+    FQuestRunToken Run;
 };

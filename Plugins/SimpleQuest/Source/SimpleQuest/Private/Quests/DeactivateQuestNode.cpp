@@ -18,14 +18,15 @@ void UDeactivateQuestNode::ActivateInternal(FGameplayTag InContextualTag)
 		{
 			if (USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>())
 			{
-				for (const FGameplayTag& Tag : TargetQuestTags)
+				VisitActivationEffects(TargetQuestTags, [&](const FGameplayTag& Tag)
 				{
-					Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest,
-						FQuestDeactivateRequestEvent(Tag, EDeactivationSource::Internal));
+					FQuestDeactivateRequestEvent Request(Tag, EDeactivationSource::Internal);
+					Request.Run = ExecutingRun;
+					Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest, Request);
 
 					UE_LOG(LogSimpleQuestActivation, Verbose,
 						TEXT("UDeactivateQuestNode: '%s' - published DeactivateRequest (source=Internal)"), *Tag.ToString());
-				}
+				});
 			}
 		}
 	}

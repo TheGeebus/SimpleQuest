@@ -19,6 +19,8 @@ public class SimpleQuestEditor: ModuleRules
 			"DeveloperSettings",
 			"SimpleQuest",
 			"SimpleCore",
+			"ContentBrowser",
+			"ContentBrowserData",
 			"AssetTools",
 			"DesktopPlatform",
 			"GraphEditor",

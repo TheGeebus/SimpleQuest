@@ -23,6 +23,7 @@ public:
 private:
 	// Body content builders
 	TSharedRef<SWidget> CreateObjectiveInfoWidget();
+	TSharedRef<SWidget> CreateObjectiveDefinitionLink(const UClass* Class);
 	TSharedRef<SWidget> CreateTargetSummaryWidget();
 	TSharedRef<SWidget> CreateExpandedContentWidget();
 

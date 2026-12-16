@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "Graph/QuestlineGraphSchema.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Misc/ScopeExit.h"
 #include "Graph/QuestlineDrawingPolicyMixin.h"
+#include "Toolkit/QuestGraphEditing.h"
 #include "BlueprintConnectionDrawingPolicy.h"
 #include "Nodes/QuestlineNode_Entry.h"
 #include "Nodes/QuestlineNode_Knot.h"
@@ -32,6 +35,8 @@
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "ConnectionDrawingPolicy.h"
 #include "EdGraphUtilities.h"
+#include "EdGraphNode_Comment.h"
+#include "GraphEditor.h"
 #include "ScopedTransaction.h"
 
 #include "Types/QuestPinRole.h"
@@ -178,12 +183,6 @@ public:
 		}
 	}
 	
-	virtual void DrawPreviewConnector(const FGeometry& PinGeometry,	const FVector2f& StartPoint, const FVector2f& EndPoint,	UEdGraphPin* Pin) override
-	{
-		UQuestlineGraphSchema::SetActiveDragFromPin(Pin);
-		FConnectionDrawingPolicy::DrawPreviewConnector(PinGeometry, StartPoint, EndPoint, Pin);
-	}
-	
 private:
 	UEdGraph* GraphObj;
 };
@@ -234,10 +233,12 @@ void UQuestlineGraphSchema::CreateDefaultNodesForGraph(UEdGraph& Graph) const
 
 void UQuestlineGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
-	if (!PinA || !PinB) return;
+	if (!PinA || !PinB || PinA->Direction == PinB->Direction || !PinA->LinkedTo.Contains(PinB)) return;
 
 	UEdGraph* Graph = PinA->GetOwningNode()->GetGraph();
-	if (!Graph) return;
+	if (Graph != PinB->GetOwningNode()->GetGraph()
+		|| !UQuestlineNodeBase::CanEditInGraph(PinA->GetOwningNode())
+		|| !UQuestlineNodeBase::CanEditInGraph(PinB->GetOwningNode())) return;
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "CreateRerouteNode", "Create Reroute Node"));
 	Graph->Modify();
@@ -963,10 +964,21 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDownstreamParallelPaths(const
 	return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
 }
 
+namespace
+{
+	bool ShareEditableGraph(const UEdGraphPin* A, const UEdGraphPin* B)
+	{
+		const auto* NodeA = A ? A->GetOwningNodeUnchecked() : nullptr;
+		const auto* NodeB = B ? B->GetOwningNodeUnchecked() : nullptr;
+		const auto* Graph = NodeA ? NodeA->GetGraph() : nullptr;
+		return Graph && Graph->bEditable && NodeB && NodeB->GetGraph() == Graph;
+	}
+}
+
 const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UEdGraphPin* A, const UEdGraphPin* B) const
 {
-	Super::CanCreateConnection(A, B);
-    if (!A || !B) return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PinNull", "Invalid pin"));
+	if (!ShareEditableGraph(A, B)) return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW,
+		NSLOCTEXT("SimpleQuestEditor", "DifferentGraphs", "Connect pins within the same editable graph."));
 
     if (A->Direction == B->Direction) return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "SameDirection", "Cannot connect two inputs or two outputs"));
 
@@ -1240,6 +1252,23 @@ void UQuestlineGraphSchema::BreakNodeLinks(UEdGraphNode& TargetNode) const
 	}
 }
 
+namespace
+{
+	// An action chosen in the popup runs after Slate has destroyed its drag operation.
+	// UE supplies the real pin again at insertion, including to graph-change listeners.
+	struct FQuestSpawnAction final : FEdGraphSchemaAction_NewNode
+	{
+		using FEdGraphSchemaAction_NewNode::FEdGraphSchemaAction_NewNode;
+		using FEdGraphSchemaAction_NewNode::PerformAction;
+		UEdGraphNode* PerformAction(UEdGraph* Graph, UEdGraphPin* FromPin, const FVector2f& Position, bool bSelect) override
+		{
+			UQuestlineGraphSchema::SetActiveDragFromPin(FromPin);
+			ON_SCOPE_EXIT { UQuestlineGraphSchema::ClearActiveDragFromPin(); };
+			return FEdGraphSchemaAction_NewNode::PerformAction(Graph, FromPin, Position, bSelect);
+		}
+	};
+}
+
 void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const
 {
 	const FText AddQuestLabel = NSLOCTEXT("SimpleQuestEditor", "AddQuestNode", "Add Quest");
@@ -1247,7 +1276,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Add Quest node action
 	TSharedPtr<FEdGraphSchemaAction_NewNode> NewQuestAction(
-		new FEdGraphSchemaAction_NewNode(
+		new FQuestSpawnAction(
 			FText::GetEmpty(),
 			AddQuestLabel,
 			AddQuestTooltip,
@@ -1259,7 +1288,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Add Reroute node action
 	TSharedPtr<FEdGraphSchemaAction_NewNode> RerouteAction(
-		new FEdGraphSchemaAction_NewNode(
+		new FQuestSpawnAction(
 			FText::GetEmpty(),
 			NSLOCTEXT("SimpleQuestEditor", "AddRerouteNode", "Add Reroute Node"),
 			NSLOCTEXT("SimpleQuestEditor", "AddRerouteNodeTooltip", "Add a reroute node"),
@@ -1271,7 +1300,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Add Questline exit
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			FText::GetEmpty(),
 			NSLOCTEXT("SimpleQuestEditor", "AddExit", "Add Questline Outcome"),
 			NSLOCTEXT("SimpleQuestEditor", "AddExitTooltip", "Add a Questline outcome node"),
@@ -1282,7 +1311,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Add Leaf node action
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			FText::GetEmpty(),
 			NSLOCTEXT("SimpleQuestEditor", "AddLeafNode", "Add Quest Step"),
 			NSLOCTEXT("SimpleQuestEditor", "AddLeafNodeTooltip", "Add a Quest Step leaf node"),
@@ -1293,7 +1322,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Add Linked Questline node action
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			FText::GetEmpty(),
 			NSLOCTEXT("SimpleQuestEditor", "AddLinkedNode", "Add Linked Questline"),
 			NSLOCTEXT("SimpleQuestEditor", "AddLinkedNodeTooltip", "Reference an external questline graph asset"),
@@ -1303,7 +1332,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Prereq AND
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqAnd", "Add AND"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqAndTooltip", "All wired conditions must be satisfied"),
@@ -1314,7 +1343,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Prereq OR
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqOr", "Add OR"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqOrTooltip", "Any wired condition being satisfied is enough"),
@@ -1325,7 +1354,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Prereq NOT
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqNot", "Add NOT"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqNotTooltip", "Condition must NOT be satisfied"),
@@ -1336,7 +1365,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	
 	// Prereq Fact Tag
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqFactTag", "Add Prerequisite Fact Tag"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqFactTagTooltip", "Gate on the presence of an arbitrary World State fact tag. Decoupled from graph topology."),
@@ -1347,7 +1376,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	
 	// Prereq Outcome Tag
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqOutcomeTag", "Add Prerequisite Outcome Tag"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqOutcomeTagTooltip", "Context-free outcome leaf. Satisfied when any quest has resolved with the picked outcome (or any descendant)."),
@@ -1358,7 +1387,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Prereq Group Setter
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleEntry", "Add Prerequisite Rule Entry"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleEntryTooltip", "Defines a named rule — its Enter expression publishes a boolean under the rule's tag."),
@@ -1369,7 +1398,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 
 	// Prereq Group Getter
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleExit", "Add Prerequisite Rule Exit"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleExitTooltip", "Evaluates to the boolean published by a matching Prerequisite Rule Entry, from any graph."),
@@ -1381,7 +1410,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	// ---- Flow Control ----
 	// Block
 	{
-	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 	        NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddSetBlocked", "Set Blocked"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddSetBlockedTooltip", "Deactivate and block one or more quests"),
@@ -1391,7 +1420,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Unblock
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearBlocked", "Clear Blocked"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearBlockedTooltip", "Remove the blocked state from one or more quests"),
@@ -1401,7 +1430,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Deactivate
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddDeactivateQuest", "Deactivate Quest"),
 			NSLOCTEXT("SimpleQuestEditor", "AddDeactivateQuestTooltip", "Tear down one or more quests, or a whole questline, without blocking them"),
@@ -1411,7 +1440,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Start Questline
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddStartQuestline", "Start Questline"),
 			NSLOCTEXT("SimpleQuestEditor", "AddStartQuestlineTooltip",
@@ -1423,7 +1452,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Prereq Gate
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqGate", "Prereq Gate"),
 			NSLOCTEXT("SimpleQuestEditor", "AddPrereqGateTooltip",
@@ -1436,7 +1465,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Add Fact
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddAddFact", "Add Facts"),
 			NSLOCTEXT("SimpleQuestEditor", "AddAddFactTooltip",
@@ -1450,7 +1479,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Remove Fact
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddRemoveFact", "Remove Facts"),
 			NSLOCTEXT("SimpleQuestEditor", "AddRemoveFactTooltip",
@@ -1462,7 +1491,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Clear Fact
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearFact", "Clear Facts"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearFactTooltip",
@@ -1475,7 +1504,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Grant Rewards
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddReward", "Grant Rewards"),
 			NSLOCTEXT("SimpleQuestEditor", "AddRewardTooltip",
@@ -1490,7 +1519,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	// ---- Activation Group ----
 	// Entry
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "ActivationGroupCategory", "Activation Group"),
 			NSLOCTEXT("SimpleQuestEditor", "AddActivationGroupEntry", "Add Activation Group Entry"),
 			NSLOCTEXT("SimpleQuestEditor", "AddActivationGroupEntryTooltip", "Publishes the group's activation tag. Every matching Exit in any graph fires in response."),
@@ -1500,7 +1529,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	}
 	// Exit
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
+		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FQuestSpawnAction(
 			NSLOCTEXT("SimpleQuestEditor", "ActivationGroupCategory", "Activation Group"),
 			NSLOCTEXT("SimpleQuestEditor", "AddActivationGroupExit", "Add Activation Group Exit"),
 			NSLOCTEXT("SimpleQuestEditor", "AddActivationGroupExitTooltip", "Fires its output when any Entry with a matching group tag publishes, from any graph."),
@@ -1512,19 +1541,52 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	// Add Comment — only when no pin is being dragged (comments don't participate in wiring).
 	if (!ContextMenuBuilder.FromPin)
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
-			FText::GetEmpty(),
-			NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
-			NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box to group and annotate nodes"),
-			0));
-		Action->NodeTemplate = NewObject<UEdGraphNode_Comment>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
-		ContextMenuBuilder.AddAction(Action);
+		ContextMenuBuilder.AddAction(GetCreateCommentAction());
 	}
 }
 
 void UQuestlineGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
-	// Node-specific context menu actions go here
+	Super::GetContextMenuActions(Menu, Context);
+	if (Context) FQuestGraphEditing::PopulateMenu(Menu, *Context);
+}
+
+int32 UQuestlineGraphSchema::GetNodeSelectionCount(const UEdGraph* Graph) const
+{
+	const TSharedPtr<SGraphEditor> Editor = Graph ? SGraphEditor::FindGraphEditorForGraph(Graph) : nullptr;
+	return Editor ? Editor->GetNumberOfSelectedNodes() : 0;
+}
+
+namespace
+{
+	struct FQuestlineCommentAction final : FEdGraphSchemaAction
+	{
+		FQuestlineCommentAction()
+			: FEdGraphSchemaAction(FText::GetEmpty(), NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
+				NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box to group and annotate nodes"), 0)
+		{}
+
+		virtual UEdGraphNode* PerformAction(UEdGraph* Graph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode) override
+		{
+			if (!Graph || !Graph->bEditable || FromPin) return nullptr;
+
+			UEdGraphNode_Comment* Template = NewObject<UEdGraphNode_Comment>();
+			FVector2f Position = Location;
+			const TSharedPtr<SGraphEditor> Editor = SGraphEditor::FindGraphEditorForGraph(Graph);
+			FSlateRect Bounds;
+			if (Editor && Editor->GetBoundsForSelectedNodes(Bounds, 50.0f))
+			{
+				Template->SetBounds(Bounds);
+				Position = FVector2f(Bounds.Left, Bounds.Top);
+			}
+			return FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate(Graph, Template, Position, bSelectNewNode);
+		}
+	};
+}
+
+TSharedPtr<FEdGraphSchemaAction> UQuestlineGraphSchema::GetCreateCommentAction() const
+{
+	return MakeShared<FQuestlineCommentAction>();
 }
 
 FLinearColor UQuestlineGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const
@@ -1546,6 +1608,7 @@ FLinearColor UQuestlineGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinTy
 
 bool UQuestlineGraphSchema::TryCreateConnection(UEdGraphPin* A, UEdGraphPin* B) const
 {
+    if (!ShareEditableGraph(A, B)) return false;
     UEdGraphPin* OutputPin = (A->Direction == EGPD_Output) ? A : B;
     UEdGraphPin* InputPin  = (A->Direction == EGPD_Input)  ? A : B;
 
@@ -1680,38 +1743,6 @@ bool UQuestlineGraphSchema::IsENPolicyFactoryActive()
 	return static_cast<bool>(GENPolicyFactory);
 }
 
-static TWeakObjectPtr<UEdGraphNode> GActiveDragFromNode;
-static FName GActiveDragFromPinName;
-
-void UQuestlineGraphSchema::SetActiveDragFromPin(UEdGraphPin* Pin)
-{
-	if (Pin)
-	{
-		GActiveDragFromNode = Pin->GetOwningNode();
-		GActiveDragFromPinName = Pin->PinName;
-	}
-	else
-	{
-		GActiveDragFromNode = nullptr;
-		GActiveDragFromPinName = NAME_None;
-	}
-}
-
-UEdGraphPin* UQuestlineGraphSchema::GetActiveDragFromPin()
-{
-	if (UEdGraphNode* Node = GActiveDragFromNode.Get())
-	{
-		return Node->FindPin(GActiveDragFromPinName);
-	}
-	return nullptr;
-}
-
-void UQuestlineGraphSchema::ClearActiveDragFromPin()
-{
-	GActiveDragFromNode = nullptr;
-	GActiveDragFromPinName = NAME_None;
-}
-
 int32 UQuestlineGraphSchema::CurrentCacheRefreshID = 0;
 
 bool UQuestlineGraphSchema::IsCacheVisualizationOutOfDate(int32 InVisualizationCacheID) const
@@ -1745,3 +1776,45 @@ FConnectionDrawingPolicy* UQuestlineGraphSchema::CreateConnectionDrawingPolicy(i
 
 
 
+
+namespace
+{
+    struct FLegacyDrag
+    {
+        FEdGraphPinReference Pin;
+        TWeakPtr<SWidget> Focus;
+        bool bHadFocus = false;
+		TWeakPtr<FDragDropOperation> Operation;
+		bool bDragging = false;
+    };
+    FLegacyDrag& CurrentDrag()
+    {
+        static FLegacyDrag Drag;
+        return Drag;
+    }
+}
+
+void UQuestlineGraphSchema::SetActiveDragFromPin(UEdGraphPin* Pin)
+{
+    auto& Drag = CurrentDrag();
+    Drag.Pin = FEdGraphPinReference(Pin);
+    Drag.Focus = FSlateApplication::Get().GetKeyboardFocusedWidget();
+    Drag.bHadFocus = Drag.Focus.IsValid();
+	Drag.Operation = FSlateApplication::Get().GetDragDroppingContent();
+	Drag.bDragging = Drag.Operation.IsValid();
+}
+
+UEdGraphPin* UQuestlineGraphSchema::GetActiveDragFromPin()
+{
+    auto& Drag = CurrentDrag();
+    auto& Slate = FSlateApplication::Get();
+	if ((Drag.bHadFocus && !Drag.Focus.IsValid()) || Drag.Focus.Pin() != Slate.GetKeyboardFocusedWidget()
+		|| (Drag.bDragging && (!Drag.Operation.IsValid() || Drag.Operation.Pin() != Slate.GetDragDroppingContent())))
+        ClearActiveDragFromPin();
+    return Drag.Pin.Get();
+}
+
+void UQuestlineGraphSchema::ClearActiveDragFromPin()
+{
+    CurrentDrag() = FLegacyDrag{};
+}

@@ -4,6 +4,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
 #include "ToolMenu.h"
 #include "GraphEditorActions.h"
+#include "ScopedTransaction.h"
 #include "SimpleQuestLog.h"
 
 void UQuestlineNode_PrerequisiteAnd::AllocateDefaultPins()
@@ -49,6 +50,7 @@ FText UQuestlineNode_PrerequisiteAnd::GetNodeTitle(ENodeTitleType::Type TitleTyp
 void UQuestlineNode_PrerequisiteAnd::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
     Super::GetNodeContextMenuActions(Menu, Context);
+    if (!CanEditInGraph(this)) return;
 
     FToolMenuSection& Section = Menu->AddSection(TEXT("PrereqAndNode"), FText::FromString(TEXT("Prerequisite")));
     Section.AddMenuEntry(
@@ -83,14 +85,11 @@ void UQuestlineNode_PrerequisiteAnd::GetNodeContextMenuActions(UToolMenu* Menu, 
 
 void UQuestlineNode_PrerequisiteAnd::AddConditionPin()
 {
+    if (!CanEditInGraph(this)) return;
+    const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "AddConditionPin", "Add Condition Pin"));
+    Modify();
     ++ConditionPinCount;
-
-    TArray<FName> DesiredNames;
-    for (int32 i = 0; i < ConditionPinCount; ++i)
-    {
-        DesiredNames.Add(*FString::Printf(TEXT("Condition_%d"), i));
-    }
-    SyncPinsByCategory(EGPD_Input, TEXT("QuestPrerequisite"), DesiredNames);
+    SyncConditionPins();
 }
 
 void UQuestlineNode_PrerequisiteAnd::SyncConditionPins()
@@ -102,7 +101,7 @@ void UQuestlineNode_PrerequisiteAnd::SyncConditionPins()
 
 void UQuestlineNode_PrerequisiteAnd::RemoveConditionPin(UEdGraphPin* PinToRemove)
 {
-    if (ConditionPinCount <= 2 || !PinToRemove) return;
+    if (!CanEditInGraph(this) || ConditionPinCount <= 2 || !PinToRemove) return;
 
     // Find which index is being removed
     int32 RemoveIndex = -1;
@@ -115,6 +114,9 @@ void UQuestlineNode_PrerequisiteAnd::RemoveConditionPin(UEdGraphPin* PinToRemove
         }
     }
     if (RemoveIndex < 0) return;
+
+    const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "RemoveConditionPin", "Remove Condition Pin"));
+    Modify();
 
     // Save surviving pins' connections, mapped to their new (shifted) index
     TMap<int32, TArray<UEdGraphPin*>> ShiftedConnections;
@@ -136,12 +138,7 @@ void UQuestlineNode_PrerequisiteAnd::RemoveConditionPin(UEdGraphPin* PinToRemove
 
     // Resize — sync removes the extra unwired pin, keeps sequential names
     --ConditionPinCount;
-    TArray<FName> DesiredNames;
-    for (int32 i = 0; i < ConditionPinCount; ++i)
-    {
-        DesiredNames.Add(*FString::Printf(TEXT("Condition_%d"), i));
-    }
-    SyncPinsByCategory(EGPD_Input, TEXT("QuestPrerequisite"), DesiredNames);
+    SyncConditionPins();
 
     // Re-establish connections on the renumbered pins
     for (auto& [Index, LinkedPins] : ShiftedConnections)

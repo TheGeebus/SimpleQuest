@@ -19,6 +19,11 @@ class SIMPLEQUESTEDITOR_API UQuestlineGraphSchema : public UEdGraphSchema
 	GENERATED_BODY()
 
 public:
+	// Legacy shortcut integrations scope a pin to the widget that started the drag.
+	static void SetActiveDragFromPin(UEdGraphPin* Pin);
+	static UEdGraphPin* GetActiveDragFromPin();
+	static void ClearActiveDragFromPin();
+
 	UQuestlineGraphSchema();
 	
 	/** Called when the graph is first created - populates it with the entry node */
@@ -32,8 +37,9 @@ public:
 	/** Populates the right-click context menu for the graph background */
 	virtual void GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const override;
 
-	/** Populates the right-click context menu when dragging off a pin */
 	virtual void GetContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
+	virtual int32 GetNodeSelectionCount(const UEdGraph* Graph) const override;
+	virtual TSharedPtr<FEdGraphSchemaAction> GetCreateCommentAction() const override;
 
 	/** Handle double-clicking a wire */
 	virtual void OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const override;
@@ -83,12 +89,6 @@ public:
 	static void RegisterENPolicyFactory(TFunction<FConnectionDrawingPolicy*(int32, int32, float, const FSlateRect&, FSlateWindowElementList&, UEdGraph*)> Factory);
 	static void UnregisterENPolicyFactory();
 	static bool IsENPolicyFactoryActive();
-
-	// ---- Static helpers for setting and retrieving the pin the user dragged from ----
-	
-	static void SetActiveDragFromPin(UEdGraphPin* Pin);
-	static UEdGraphPin* GetActiveDragFromPin();
-	static void ClearActiveDragFromPin();
 
 	// Node-title cache invalidation. SNodeTitle re-queries GetNodeTitle on its next Tick whenever the schema's
 	// visualization cache ID has moved. UEdGraphSchema no-ops these, so without them a title only ever refreshes

@@ -21,9 +21,10 @@ class SQuestlineOutlinerPanel;
 class UQuestlineGraph;
 
 
-class FQuestlineGraphEditor : public FAssetEditorToolkit, public FEditorUndoClient
+class SIMPLEQUESTEDITOR_API FQuestlineGraphEditor : public FAssetEditorToolkit, public FEditorUndoClient
 {
 public:
+	void AddGraphEditorPinActionsToContextMenu(FToolMenuSection& InSection) const override;
 	virtual ~FQuestlineGraphEditor() override;
 	void InitQuestlineGraphEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UQuestlineGraph* InQuestlineGraph);
 
@@ -60,25 +61,10 @@ public:
 	
 private:
 	TSharedRef<SDockTab> SpawnGraphViewportTab(const FSpawnTabArgs& Args);
+	void OnGraphViewportClosed(TSharedRef<SDockTab> Tab);
 	SGraphEditor::FGraphEditorEvents MakeGraphEvents();
 	TSharedRef<SQuestlineGraphPanel> CreateGraphEditorWidget();
 	void BindGraphCommands();
-	void DeleteSelectedNodes();
-	bool CanDeleteNodes() const;
-
-	// Standard edit commands — SGraphEditor doesn't wire these by default; each editor has to bind and implement.
-	void CopySelectedNodes();
-	bool CanCopyNodes() const;
-	void CutSelectedNodes();
-	bool CanCutNodes() const;
-	void PasteNodes();
-	void PasteNodesHere(UEdGraph* DestinationGraph, const FVector2f& GraphLocation);
-	bool CanPasteNodes() const;
-	void DuplicateNodes();
-	bool CanDuplicateNodes() const;
-
-	void OnCreateComment();
-	
 	// Compile and save graph data layer
 	void CompileQuestlineGraph();
 	void ValidatePrereqTags();
@@ -268,18 +254,25 @@ private:
 
 	void NavigateBack();
 	void NavigateForward();
+	void ShowGraph(UEdGraph* Graph);
 	TArray<FQuestlineBreadcrumb> BuildBreadcrumbs(UEdGraph* Graph) const;
 	void OnNodeDoubleClicked(UEdGraphNode* Node);
 
 	bool CanNavigateBack() const { return GraphBackwardStack.Num() > 1 || CrossAssetBackEditor.IsValid(); }
-	bool CanNavigateForward() const { return GraphForwardStack.Num() > 0; }
+	bool CanNavigateForward() const;
+	bool IsOwnedGraph(const UEdGraph* Graph) const;
+	bool CanEditActiveGraph() const;
+
 	
-	TArray<UEdGraph*> GraphBackwardStack;						// backwards-looking stack of opened graphs
-	TArray<UEdGraph*> GraphForwardStack;						// populates when using 'back' button, cleared on NavigateTo
-	TArray<FDelegateHandle> GraphChangedHandles;				// one per graph in stack
+	TArray<TWeakObjectPtr<UEdGraph>> GraphBackwardStack;						// backwards-looking stack of opened graphs
+	TArray<TWeakObjectPtr<UEdGraph>> GraphForwardStack;			// populates when using 'back' button, cleared on NavigateTo
+	TMap<TWeakObjectPtr<UEdGraph>, FDelegateHandle> GraphChangedHandles;				// one per graph in stack
 	TSharedPtr<SBox> GraphPanelContainer;						// swapped by NavigateTo
 	TSharedPtr<SQuestlineBreadcrumbBar> BreadcrumbBar;			// updated by NavigateTo
 	TWeakPtr<FQuestlineGraphEditor> CrossAssetBackEditor;		// manages navigation to and from linked questline assets 
+	TWeakObjectPtr<UEdGraphNode> CrossAssetBackNode;
+	int32 CrossAssetArrivalDepth = 0;
+	void NavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode = nullptr, UEdGraphNode* CallSite = nullptr);
 	bool bIsNavigatingHistory = false;
 
 	bool bSuppressDirtyOnGraphChange = false;					// set true across RefreshAllNodeWidgets — a compile-triggered

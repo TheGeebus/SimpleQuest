@@ -122,7 +122,7 @@ public:
     /**
      * Skip-the-cutscene primitive. Reveals the currently-displaying text's remainder + fires Start/End pairs
      * for every queued text in sequence (preserving event-pairing contract for telemetry / persistence), then
-     * fires OnFinalDisplayDelayEnd. After the call, the queue is empty and the widget is idle.
+     * fires OnFinalDisplayDelayEnd only when fully drained. Lines appended by callbacks survive.
      */
     UFUNCTION(BlueprintCallable, Category = "Typewriter")
     void SkipAllRemaining();
@@ -190,32 +190,25 @@ protected:
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
 private:
-    void DisplayQueuedTexts();
-    void AppendDisplayText();
-    void HandleDisplayTextEnd();
-    void HandleNextTextDelayEnd();
-    void HandleFinalDisplayDelayEnd() const;
-    
-    /**
-     * Preserves Start/End event pairing for any abort/interrupt path. If a text is in-flight — including a
-     * paused one — broadcasts OnDisplayTextEnd before the abort/interrupt destroys its display state. No-op
-     * when no in-flight typewriter exists. Called from any path that's about to kill an in-flight display
-     * (ClearTextQueue with bStopDisplayImmediately, or DisplayQueuedTexts triggered by a Queue*Text with
-     * bFlushQueue or bInterruptQueue while another text is mid-reveal).
-     */
-    void FireEndForInflightDisplay() const;
-
-    /**
-     * True when a typewriter is in flight, including a paused one. Read by FireEndForInflightDisplay and the
-     * skip functions so paused-in-flight texts are treated as still-active for abort / completion purposes.
-     */
-    bool HasInflightTypewriter() const;
-
-    /** True when a NextTextDelay dwell is in flight, including a paused one. */
-    bool HasInflightDwell() const;
-
-    UPROPERTY(Transient)
-    TArray<FText> QueuedTexts;
+    enum class EPhase : uint8 { Idle, Revealing, Dwell };
+    struct FLine { uint64 Id; FText Text; };
+    TArray<FLine> Lines;
+    EPhase Phase = EPhase::Idle;
+    uint64 NextId = 0;
+    uint64 Generation = 0;
+    bool bSkipping = false;
+    bool bDiscardAfterLine = false;
+    bool Current(uint64 Expected) const;
+    void CancelTimer();
+    void Schedule(float Seconds);
+    void Stop(bool bNotify);
+    // Only an interrupted display needs a provisional queue while its End callbacks run.
+    TOptional<TArray<FLine>> PendingLines;
+    void EditQueue(bool bRestart, TFunctionRef<void(TArray<FLine>&)> Edit);
+    void EditLine(int32 Index, const FText* Replacement);
+    void Start(bool bInstant = false);
+    void Reveal(bool bInstant);
+    void Advance(bool bInstant = false);
 
     /**
      * Enable character-by-character display with a randomized delay between each character defined by DisplayDelayMinMax.
@@ -246,13 +239,9 @@ private:
     FString DisplayString{};
     FString FullString{};
     int32 CharacterIndex{0};
-    FTimerHandle CharacterDisplayTimerHandle;
-    FTimerHandle NextTextDelayHandle;
-
-    /** Paused-state snapshot, captured by PauseTypewriter and consumed by ResumeTypewriter. */
+    FTimerHandle Timer;
     bool bIsPaused = false;
-    float PausedRemainingCharDelay = 0.0f;
-    float PausedRemainingDwell = 0.0f;    
+    float PausedRemaining = 0.f;
 
 public:
     UFUNCTION(BlueprintCallable, Category = "Typewriter")

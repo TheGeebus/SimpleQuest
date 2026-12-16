@@ -71,7 +71,7 @@ rm -rf "$REPORT_DIR"
 
 # Prefix matches on the test name, joined with "+". "StartsWith:SimpleQuest" matches names beginning "SimpleQuest.",
 # so a test elsewhere that merely mentions SimpleQuest in its name is never swept in.
-TEST_FILTER="StartsWith:SimpleQuest+StartsWith:SimpleCore"
+TEST_FILTER="StartsWith:SimpleQuest+StartsWith:SimpleCore+StartsWith:SimpleUI"
 
 echo "Running automation tests"
 echo "  UE:      $UE_EXE"

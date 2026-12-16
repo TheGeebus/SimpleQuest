@@ -377,8 +377,14 @@ bool FSignalDeliveryContract::RunTest(const FString&)
     };
     Bus->PublishMessage(Child, Payload);
     TestEqual(TEXT("Original and nested"), Receiver->CallsA, 2);
-    TestEqual(TEXT("Cancellation is immediate"), Receiver->CallsB, 0);
-    TestEqual(TEXT("Subscription starts with nested publication"), Next->CallsA, 1);
+    // The former publication-wide snapshot revoked ordinary notifications at unsubscribe.
+    // TestEqual(TEXT("Cancellation is immediate"), Receiver->CallsB, 0);
+    // TestEqual(TEXT("Subscription starts with nested publication"), Next->CallsA, 1);
+    TestEqual(TEXT("B remains in the outer channel snapshot only"), Receiver->CallsB, 1);
+    TestEqual(TEXT("Both walks reach the parent after registration"), Next->CallsA, 2);
+    Bus->PublishMessage(Child, Payload);
+    TestEqual(TEXT("The removed listener is absent on the next walk"), Receiver->CallsB, 1);
+    TestEqual(TEXT("The parent hears each publication once"), Next->CallsA, 3);
     return !HasAnyErrors();
 }
 

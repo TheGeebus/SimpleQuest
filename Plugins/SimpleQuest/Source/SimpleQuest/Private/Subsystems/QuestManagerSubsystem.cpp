@@ -748,6 +748,13 @@ void UQuestManagerSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
+bool UQuestManagerSubsystem::IsCurrentTriggerRecipient(FGameplayTag Tag) const
+{
+    // Legacy SimpleCore triggers carry no run token. The binding belongs to one activation.
+    const auto* Handle = LiveStepTriggerHandles.Find(Tag);
+    return Handle && QuestSignalSubsystem && QuestSignalSubsystem->IsCurrentRecipient(Tag, *Handle);
+}
+
 void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FInstancedStruct& RawEvent)
 {
     const FQuestTriggerFiredEvent* Event = RawEvent.GetPtr<FQuestTriggerFiredEvent>();
@@ -763,7 +770,9 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
         });
         return;
     }
-    CheckQuestObjective(Channel, *Event);
+    // The unguarded path is safe only if every sender captures AcceptedTargets before publishing.
+    // CheckQuestObjective(Channel, *Event);
+    if (IsCurrentTriggerRecipient(Channel)) CheckQuestObjective(Channel, *Event);
 }
 
 void UQuestManagerSubsystem::CheckQuestObjective(FGameplayTag Channel, const FQuestTriggerFiredEvent& Event)
@@ -5425,7 +5434,9 @@ void UQuestManagerSubsystem::CheckClassObjectives(FGameplayTag Channel, const FI
     const FQuestStateChange Updating(this);
     TArray<FGameplayTag> Matches;
     for (const auto& [Tag, Class] : ClassFilteredSteps)
-        if (Event->TriggeredActor->IsA(Class)) Matches.AddUnique(Tag);
+        // A persistent class bridge must check each candidate before issuing a new targeted command.
+        // if (Event->TriggeredActor->IsA(Class)) Matches.AddUnique(Tag);
+        if (IsCurrentTriggerRecipient(Tag) && Event->TriggeredActor->IsA(Class)) Matches.AddUnique(Tag);
 
     if (!Matches.IsEmpty()) PublishTriggerToLiveSteps(MoveTemp(Matches), RawEvent);
 }

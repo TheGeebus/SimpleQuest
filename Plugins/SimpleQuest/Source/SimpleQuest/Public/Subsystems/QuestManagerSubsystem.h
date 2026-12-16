@@ -595,6 +595,7 @@ private:
 	double QuestNow() const;
 	FOriginatingEventID MakeOriginatingEventID(const UQuestNodeBase* Node) const;
 
+	bool IsCurrentTriggerRecipient(FGameplayTag Tag) const;
 	void CheckQuestObjectives(FGameplayTag Channel, const FInstancedStruct& RawEvent);
 	void CheckQuestObjective(FGameplayTag Channel, const struct FQuestTriggerFiredEvent& Event);
 

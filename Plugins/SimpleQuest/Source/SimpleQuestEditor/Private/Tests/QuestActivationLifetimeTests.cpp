@@ -90,6 +90,7 @@
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Tests/QuestCompileRewardObserver.h"
 #include "Tests/QuestOperationTestObjects.h"
+#include "Tests/QuestExtensionListener.h"
 #include "Tests/QuestGraphFixture.h"
 #include "TimerManager.h"
 #include "Toolkit/QuestlineGraphEditor.h"
@@ -1836,6 +1837,88 @@ bool FQuestStepReactivationTest::RunTest(const FString&)
 	return TestTrue(TEXT("Re-watching in a callback keeps both the tag and its registration"),
 		Trigger->GetRegisteredStepTagsToTrigger().HasTagExact(Tag)
 		&& Game.Instance->GetSubsystem<UQuestStateSubsystem>()->GetActiveTriggersForTag(Tag).Num() == 1);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestReboundTrigger, "SimpleQuest.Runtime.Trigger.Rebound", QuestCompilePublicationTests::Flags)
+bool FQuestReboundTrigger::RunTest(const FString&)
+{
+    using namespace QuestCompilePublicationTests;
+    using API = USimpleQuestBlueprintLibrary;
+    enum class ERoute { Raw, Component, Class };
+    for (auto Route : {ERoute::Raw, ERoute::Component, ERoute::Class})
+    for (bool Reset : {false, true})
+    {
+        FCountingGraph Setup;
+        auto& Graph = *Setup.Source.Graph;
+        SetReplay(Graph, true);
+        if (!Setup.Build(UQuestEditingObjectiveProbe::StaticClass())) return false;
+        const auto Channel = Route == ERoute::Class
+            ? FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Channel.QuestTrigger")) : Setup.Tag;
+        const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+        auto& Root = *Graph.QuestlineEdGraph;
+        TArray<UQuestlineNode_Step*> Steps;
+        Root.GetNodesOfClass(Steps);
+        if (Route == ERoute::Class) Steps[0]->TargetClasses.Add(TSoftClassPtr<AActor>(AActor::StaticClass()));
+        auto* Exit = AddNode<UQuestlineNode_Exit>(Root);
+        Exit->OutcomeTag = Solved;
+        if (!Wire(Steps[0], TEXT("Any Outcome"), Exit, TEXT("Outcome"))) return false;
+        const auto Reward = AddXP(Graph, Solved, 5);
+        FQuestlineGraphCompiler Compiler;
+        if (!Compiler.Compile(&Graph)) return false;
+        const FQuestWorld Game;
+        TStrongObjectPtr<UQuestCompileRewardObserver> Observer(NewObject<UQuestCompileRewardObserver>());
+        ObserveXP(Game, *Observer, Reward);
+        TStrongObjectPtr<UQuestEditingObjectiveProbe> Next;
+        auto* Bus = Game.Instance->GetSubsystem<USignalSubsystem>();
+        auto Listen = [&](TFunction<void()> Fn)
+        {
+            auto* Receiver = NewObject<UQuestExtensionListener>(Game.Instance.Get());
+            Receiver->Callback = MoveTemp(Fn);
+            FOnSignalReceived Delegate;
+            Delegate.BindDynamic(Receiver, &UQuestExtensionListener::ReceiveDynamic);
+            Bus->SubscribeMessageOfType(Channel, FQuestTriggerFiredEvent::StaticStruct(), Delegate, FSignalRoutingDefaults::ExactOnly);
+            return TStrongObjectPtr<UQuestExtensionListener>(Receiver);
+        };
+        bool Restarted = false;
+        auto First = Listen([&]
+        {
+            if (Restarted) return;
+            Restarted = true;
+            if (Reset) API::ResetQuestState(Game.World);
+            else API::EndQuestlineRun(Game.World, &Graph);
+            Next.Reset(Cast<UQuestEditingObjectiveProbe>(Setup.Start(Game)));
+            if (!Next) return;
+            Next->SetCurrentElements(2);
+            Next->OnTriggered = [&] { CompleteInstance(Next.Get(), Solved); };
+        });
+        int32 Notices = 0;
+        auto Witness = Listen([&] { ++Notices; });
+        auto* Old = Setup.Start(Game);
+        if (!TestNotNull(TEXT("Original recipient"), Old)) return false;
+        FGameplayTagContainer Targets;
+        Targets.AddTag(Setup.Tag);
+        auto* Trigger = SpawnTrigger(*Game.World, Targets);
+        auto Fire = [&]
+        {
+            if (Route == ERoute::Component) Trigger->SendTriggerEvent();
+            else Bus->PublishMessage(Channel, FQuestTriggerFiredEvent(Trigger->GetOwner()));
+        };
+        AddInfo(FString::Printf(TEXT("route=%d reset=%d"), static_cast<int32>(Route), Reset));
+        Fire();
+        if (!TestTrue(TEXT("The first listener replaced the target"), Restarted && Next && Next.Get() != Old)) return false;
+        TestEqual(TEXT("Only a change of generation cancels an ordinary notification"), Notices, Reset ? 0 : 1);
+        TestEqual(TEXT("An old input cannot reach the new target"), Next->Triggers, 0);
+        TestTrue(TEXT("The replacement is still waiting at 2/3"), Next.Get() == Setup.Get(Game) && Next->GetCurrentElements() == 2);
+        auto* State = Game.Instance->GetSubsystem<UQuestStateSubsystem>();
+        TestEqual(TEXT("No completion from a stale trigger"), State->GetResolutionCount(Graph.GetIdentityTag()), 0);
+        TestEqual(TEXT("No reward from a stale trigger"), Observer->Grants, 0);
+        Fire();
+        TestEqual(TEXT("A new input reaches the replacement once"), Next->Triggers, 1);
+        TestEqual(TEXT("The new action completes the graph"), State->GetResolutionCount(Graph.GetIdentityTag()), 1);
+        TestEqual(TEXT("The new action grants the reward once"), Observer->Grants, 1);
+        TestEqual(TEXT("Observers also receive the new input"), Notices, Reset ? 1 : 2);
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestTriggerOwnsTargets, "SimpleQuest.Runtime.Trigger.OriginalRecipients",

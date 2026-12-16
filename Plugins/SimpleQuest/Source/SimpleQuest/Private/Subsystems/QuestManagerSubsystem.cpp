@@ -573,29 +573,45 @@ bool UQuestManagerSubsystem::IsRestoreComplete() const
     return SnapshotReadiness() == EQuestSnapshotCaptureResult::Captured;
 }
 
-EQuestSnapshotCaptureResult UQuestManagerSubsystem::SnapshotReadiness() const
+EQuestSnapshotCaptureResult UQuestManagerSubsystem::SnapshotReadiness(bool bAllowHeld) const
 {
     if (!QuestStateSubsystem || !QuestStateSubsystem->ProjectionKey.IsValid() || !RejectedSnapshot.IsEmpty() || !Restore.Failed.IsEmpty()) return EQuestSnapshotCaptureResult::Unavailable;
     if (QuestStateSubsystem->bApplyingSnapshot || RestoreDraft || OperationDepth || bReplayingParkedActivations
         || !DeactivationCascades.IsEmpty() || !ChainRecursionTags.IsEmpty() || Restore.IsBusy() || !PendingQuestlineStarts.IsEmpty())
         return EQuestSnapshotCaptureResult::Busy;
     if (Restore.HasUnclaimedWork() || !Restore.Failure.IsEmpty()) return EQuestSnapshotCaptureResult::Unavailable;
-    if (bRestoreArmed) return EQuestSnapshotCaptureResult::Busy;
+    if (bRestoreArmed || (!bAllowHeld && (!ActiveHolds.IsEmpty() || !ParkedActivations.IsEmpty())))
+        return EQuestSnapshotCaptureResult::Busy;
     return EQuestSnapshotCaptureResult::Captured;
 }
 
 EQuestSnapshotCaptureResult UQuestManagerSubsystem::TryCaptureState(FSimpleQuestSaveSnapshot& OutSnapshot, bool bAdvanceHeld)
 {
-    using EResult = EQuestSnapshotCaptureResult;
     OutSnapshot = {};
     OutSnapshot.Version = FSimpleQuestSaveSnapshot::InvalidVersion;
-    if (const auto Status = SnapshotReadiness(); Status != EResult::Captured) return Status;
+    return ReadForSave(bAdvanceHeld, [&OutSnapshot](FSimpleQuestSaveSnapshot&& Snapshot)
+    {
+        OutSnapshot = MoveTemp(Snapshot);
+        return true;
+    });
+}
+
+EQuestSnapshotCaptureResult UQuestManagerSubsystem::TryPrepareSave(TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare)
+{
+    return ReadForSave(false, Prepare);
+}
+
+EQuestSnapshotCaptureResult UQuestManagerSubsystem::ReadForSave(bool bAdvanceHeld, TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare)
+{
+    using EResult = EQuestSnapshotCaptureResult;
+    if (const auto Status = SnapshotReadiness(bAdvanceHeld); Status != EResult::Captured) return Status;
     if (QuestStateSubsystem->bCapturingSnapshot) return EResult::Busy;
 
-    const TGuardValue<bool> Capturing(QuestStateSubsystem->bCapturingSnapshot, true);
+    const TStrongObjectPtr<UQuestStateSubsystem> Registry(QuestStateSubsystem.Get());
+    const TStrongObjectPtr<UWorldStateSubsystem> Facts(WorldState.Get());
+    const TGuardValue<bool> Capturing(Registry->bCapturingSnapshot, true);
     const uint64 Session = GetSessionGeneration();
     // Replaying a held action can start or restore other graphs synchronously or asynchronously.
-    if (!bAdvanceHeld && (!ActiveHolds.IsEmpty() || !ParkedActivations.IsEmpty())) return EResult::Busy;
     if (bAdvanceHeld) DrainAdvancementHoldsForCapture();
     if (const auto Status = SnapshotReadiness(); Status != EResult::Captured) return Status;
     if (Session != GetSessionGeneration()) return EResult::Busy;
@@ -603,31 +619,39 @@ EQuestSnapshotCaptureResult UQuestManagerSubsystem::TryCaptureState(FSimpleQuest
     // A synchronous objective serializer can mutate a different system and return to the
     // same session with depth zero. Fence the entire read, after any intentional advancement.
     const uint64 Revision = StateRevision;
-    auto* Registry = QuestStateSubsystem.Get();
-    auto* Facts = WorldState.Get();
     auto MarkDirty = [this]() { ++StateRevision; };
     const auto RegistryHandle = Registry->OnAnyRegistryChanged.AddLambda(MarkDirty);
-    const auto FactHandle = Facts ? Facts->OnAnyFactChanged.AddLambda(MarkDirty) : FDelegateHandle();
+    const auto FactHandle = Facts.IsValid() ? Facts->OnAnyFactChanged.AddLambda(MarkDirty) : FDelegateHandle();
     ON_SCOPE_EXIT
     {
         Registry->OnAnyRegistryChanged.Remove(RegistryHandle);
-        if (Facts) Facts->OnAnyFactChanged.Remove(FactHandle);
+        if (Facts.IsValid()) Facts->OnAnyFactChanged.Remove(FactHandle);
     };
 
-    auto Candidate = QuestStateSubsystem->ReadRegistry();
+    const auto CheckRead = [&]()
+    {
+        if (QuestStateSubsystem != Registry.Get() || WorldState != Facts.Get() || Session != GetSessionGeneration())
+            return EResult::Unavailable;
+        if (const auto Status = SnapshotReadiness(bAdvanceHeld); Status != EResult::Captured) return Status;
+        return Revision == StateRevision ? EResult::Captured : EResult::Busy;
+    };
+    auto Candidate = Registry->ReadRegistry();
     if (!CaptureObligations(Candidate)) return EResult::Unavailable;
-    const TGuardValue<const FCaptureWork*> Scope(ActiveCaptureWork, &Candidate.RequiredPlacements);
-    Candidate.DeferredActivations = CaptureDeferredActivations();
-    // A subclass may have ended a run. Validate the read before consulting its old obligations.
-    if (Session != GetSessionGeneration() || Revision != StateRevision) return EResult::Busy;
-    CaptureDeferredQuestState(Candidate);
-    Candidate.ObjectiveStates = CaptureObjectiveStates();
-    if (const auto Status = SnapshotReadiness(); Status != EResult::Captured) return Status;
-    if (Session != GetSessionGeneration() || Revision != StateRevision) return EResult::Busy;
-    // A capture hook may supply private data, but cannot invent another placement.
+    {
+        const TGuardValue<const FCaptureWork*> Scope(ActiveCaptureWork, &Candidate.RequiredPlacements);
+        Candidate.DeferredActivations = CaptureDeferredActivations();
+        if (const auto Status = CheckRead(); Status != EResult::Captured) return Status;
+        CaptureDeferredQuestState(Candidate);
+        Candidate.ObjectiveStates = CaptureObjectiveStates();
+    }
+    if (const auto Status = CheckRead(); Status != EResult::Captured) return Status;
     if (!CheckEnvelope(Candidate).IsEmpty()) return EResult::Unavailable;
-    OutSnapshot = MoveTemp(Candidate);
-    return EResult::Captured;
+
+    // The callback owns its buffer, never the right to commit. Keep the revision
+    // observers alive, but let a nested load report its normal rejection or replacement.
+    const TGuardValue<bool> AllowReplacement(Registry->bCapturingSnapshot, false);
+    if (!Prepare(MoveTemp(Candidate))) return EResult::Unavailable;
+    return CheckRead();
 }
 
 void UQuestManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)

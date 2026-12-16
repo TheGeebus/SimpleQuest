@@ -574,10 +574,18 @@ private:
 	bool StageRestore(const FSimpleQuestSaveSnapshot& Snapshot);
 	void CaptureDeferredQuestState(FSimpleQuestSaveSnapshot& Snapshot) const;
 	friend class FQuestStateChange;
-	EQuestSnapshotCaptureResult SnapshotReadiness() const;
+	EQuestSnapshotCaptureResult SnapshotReadiness(bool bAllowHeld = true) const;
+	EQuestSnapshotCaptureResult ReadForSave(bool bAdvanceHeld, TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare);
 
 public:
 	EQuestSnapshotCaptureResult TryCaptureState(FSimpleQuestSaveSnapshot& OutSnapshot, bool bAdvanceHeld = true);
+
+	/**
+	 * Prepare a synchronous save without advancing held work. Prepare may run game code and
+	 * serialize into memory, but must not write to disk. Only commit the prepared bytes on
+	 * Captured, immediately on return. Discard them on Busy or Unavailable.
+	 */
+	EQuestSnapshotCaptureResult TryPrepareSave(TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare);
 private:
 	bool CaptureObligations(FSimpleQuestSaveSnapshot& Out) const;
 	bool ValidateObligations(const UQuestlineGraph& Definition, const FSoftObjectPath& Path);

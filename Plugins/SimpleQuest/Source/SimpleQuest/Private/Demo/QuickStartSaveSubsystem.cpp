@@ -11,6 +11,7 @@
 #include "SimpleQuestLog.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "Subsystems/QuestStateSubsystem.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 
 namespace
 {
@@ -80,9 +81,39 @@ void UQuickStartSaveSubsystem::SaveForSession(const FString& SlotName, uint64 Ge
 	const auto* State = GetGameInstance()->GetSubsystem<UQuestStateSubsystem>();
 	if (!State || State->GetSessionGeneration() != Generation) return;
 
-	FSimpleQuestSaveSnapshot Snapshot;
-	const auto Result = USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(GetGameInstance(), Snapshot);
-	if (Result == EQuestSnapshotCaptureResult::Busy)
+	auto* Manager = GetGameInstance()->GetSubsystem<UQuestManagerSubsystem>();
+	if (!Manager) return;
+	TArray<uint8> Image;
+	FString Destination;
+	bool bSlotRefused = false;
+	FName Level;
+	const auto Result = Manager->TryPrepareSave([&](FSimpleQuestSaveSnapshot&& Snapshot)
+	{
+		TStrongObjectPtr<UQuickStartSaveGame> Save(Cast<UQuickStartSaveGame>(
+			UGameplayStatics::CreateSaveGameObject(UQuickStartSaveGame::StaticClass())));
+		if (!Save.IsValid()) return false;
+		Level = FName(*UGameplayStatics::GetCurrentLevelName(GetGameInstance(), true));
+		Save->Snapshot = MoveTemp(Snapshot);
+		Save->LevelName = Level;
+		ForEachLiveTarget([&](UObject& Target)
+		{
+			IQuickStartSaveTarget::Execute_CaptureSaveData(&Target, Save.Get());
+		});
+
+		Save->LogicalSlot = SlotName;
+		if (!UGameplayStatics::SaveGameToMemory(Save.Get(), Image)) return false;
+		const auto Slot = ResolveSlot(SlotName);
+		if (!Slot.bCanWrite)
+		{
+			bSlotRefused = true;
+			UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Refusing to overwrite incompatible or occupied slot '%s'. Choose another name."), *Slot.Destination);
+			return false;
+		}
+		Destination = Slot.Destination;
+		return true;
+	});
+	if (bSlotRefused) return;
+	if (Result == EQuestSnapshotCaptureResult::Busy && Image.IsEmpty())
 	{
 		// Only an in-flight game operation is retried automatically. A held narrative waits for another request.
 		if (USimpleQuestBlueprintLibrary::HasActiveNarrativeHold(GetGameInstance()))
@@ -95,40 +126,16 @@ void UQuickStartSaveSubsystem::SaveForSession(const FString& SlotName, uint64 Ge
 			[this, SlotName, Generation] { SaveForSession(SlotName, Generation); }));
 		return;
 	}
-	if (Result == EQuestSnapshotCaptureResult::Unavailable)
+	// A target may have changed the world, requested a rejected load, or
+	// acquired a hold. Never retry an obsolete image or run any more game code.
+	if (Result != EQuestSnapshotCaptureResult::Captured)
 	{
 		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("RequestSave: no quest state available for slot '%s'."), *SlotName);
 		return;
 	}
-
-	UQuickStartSaveGame* Save = Cast<UQuickStartSaveGame>(
-		UGameplayStatics::CreateSaveGameObject(UQuickStartSaveGame::StaticClass()));
-	if (!Save)
+	if (UGameplayStatics::SaveDataToSlot(Image, Destination, 0))
 	{
-		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("RequestSave: could not create a save object for slot '%s'."), *SlotName);
-		return;
-	}
-
-	Save->Snapshot  = MoveTemp(Snapshot);
-	Save->LevelName = FName(*UGameplayStatics::GetCurrentLevelName(GetGameInstance(), true));
-
-	// Every target writes its OWN fields. Nothing here reaches into an actor to read them, which is why this function
-	// does not know what a pawn is and does not break when a second kind of thing needs persisting.
-	ForEachLiveTarget([Save](UObject& Target)
-	{
-		IQuickStartSaveTarget::Execute_CaptureSaveData(&Target, Save);
-	});
-
-	Save->LogicalSlot = SlotName;
-	const auto Slot = ResolveSlot(SlotName);
-	if (!Slot.bCanWrite)
-	{
-		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Refusing to overwrite incompatible or occupied slot '%s'. Choose another name."), *Slot.Destination);
-		return;
-	}
-	if (State->GetSessionGeneration() == Generation && UGameplayStatics::SaveGameToSlot(Save, Slot.Destination, 0))
-	{
-		UE_LOG(LogSimpleQuestActivation, Log, TEXT("RequestSave: wrote slot '%s' from level '%s'."), *SlotName, *Save->LevelName.ToString());
+		UE_LOG(LogSimpleQuestActivation, Log, TEXT("RequestSave: wrote slot '%s' from level '%s'."), *SlotName, *Level.ToString());
 	}
 }
 

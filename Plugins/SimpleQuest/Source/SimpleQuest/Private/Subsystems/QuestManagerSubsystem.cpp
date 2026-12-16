@@ -409,11 +409,91 @@ bool UQuestManagerSubsystem::HasOutstandingAdvancement() const
 
 namespace
 {
+    // A placement can publish to its own address, aliases of a linked asset,
+    // and the identity of an inner graph. Each distinct fact counts once.
+    struct FPlacementView
+    {
+        FGameplayTag Address;
+        TConstArrayView<FGameplayTag> Aliases;
+        FGameplayTag Inner;
+
+        TArray<FGameplayTag> Facts(EQuestStateLeaf Leaf) const
+        {
+            TArray<FGameplayTag> Result;
+            auto Append = [&](FGameplayTag Tag)
+            {
+                if (!Tag.IsValid()) return;
+                const auto Fact = FQuestTagComposer::ResolveStateFactTag(Tag, Leaf);
+                if (Fact.IsValid()) Result.AddUnique(Fact);
+            };
+            Append(Address);
+            for (const auto Alias : Aliases) Append(Alias);
+            if (Leaf != EQuestStateLeaf::Completed) Append(Inner);
+            return Result;
+        }
+    };
+
+    struct FPlacementContributions
+    {
+        TMap<FGameplayTag, int32> Counts;
+        TSet<FGameplayTag> Exact;
+        TMap<FGameplayTag, FGuid> Sources;
+
+        // A known canonical address also needs a zero when a flag was lost.
+        // An alias alone does not establish ownership: a block may predate registration.
+        bool AddFlag(const FPlacementView& View, const FGuid& Key, EQuestStateLeaf Leaf, bool Present)
+        {
+            if (!View.Address.IsValid()) return !Present;
+            const auto Own = FQuestTagComposer::ResolveStateFactTag(View.Address, Leaf);
+            if (!Own.IsValid()) return !Present;
+            Exact.Add(Own);
+            Counts.FindOrAdd(Own);
+            Sources.FindOrAdd(Own, Key);
+            if (Present)
+                for (const auto Fact : View.Facts(Leaf))
+                {
+                    ++Counts.FindOrAdd(Fact);
+                    Sources.FindOrAdd(Fact, Key);
+                }
+            return true;
+        }
+
+        bool AddFlags(const FPlacementView& View, const FGuid& Key, bool Blocked, bool Deactivated)
+        {
+            return AddFlag(View, Key, EQuestStateLeaf::Blocked, Blocked)
+                && AddFlag(View, Key, EQuestStateLeaf::Deactivated, Deactivated);
+        }
+
+        FString Check(const FSimpleQuestSaveSnapshot& Snapshot, const TMap<FGameplayTag, int32>& Facts) const
+        {
+            for (const auto& [Fact, Count] : Counts)
+            {
+                const int32 Actual = Facts.FindRef(Fact);
+                if (Actual >= Count && (!Exact.Contains(Fact) || Actual == Count)) continue;
+                const auto& Work = Snapshot.RequiredPlacements.FindChecked(Sources.FindChecked(Fact));
+                return FString::Printf(TEXT("Inconsistent %s in %s, placement %s: expected %d, found %d"),
+                    *Fact.ToString(), *Work.Root.ToString(), *Work.Placement.ToString(), Count, Actual);
+            }
+            return {};
+        }
+    };
+
     // One definition check, used before replacing any state and again at attachment
     // (the loaded asset may have changed during travel). No subscriptions or writes.
     struct FQuestDefinitionIndex
     {
         TMap<FGuid, const UQuestNodeBase*> Nodes;
+        TMap<FGuid, FName> Names;
+        TMap<FName, TArray<FGameplayTag>> Aliases;
+
+        FPlacementView View(const FGuid& Key) const
+        {
+            const FName Name = Names.FindChecked(Key);
+            const auto* List = Aliases.Find(Name);
+            return {FGameplayTag::RequestGameplayTag(Name, false),
+                List ? TConstArrayView<FGameplayTag>(*List) : TConstArrayView<FGameplayTag>(),
+                Nodes.FindChecked(Key)->GetLinkedInnerIdentityTag()};
+        }
 
         FString Check(const UQuestlineGraph& Definition, const FSoftObjectPath& Path,
                       const TMap<FGuid, FQuestSavedPlacement>& Required, const TMap<FGuid, FName>& Legacy)
@@ -429,9 +509,12 @@ namespace
                 if (Nodes.Contains(Key) && (Required.Contains(Key) || Legacy.Contains(Key)))
                     return Error(Key, TEXT("Ambiguous placement"));
                 Nodes.Add(Key, Pair.Value.Get());
+                Names.Add(Key, Pair.Key);
                 if (Legacy.Contains(Key) && !Pair.Value->IsA<UQuestStep>())
                     return Error(Key, TEXT("Incompatible legacy step"));
             }
+            for (const auto& Alias : Definition.GetCompiledNodeAliases())
+                Aliases.FindOrAdd(Alias.ContextualFName).Add(FGameplayTag::RequestGameplayTag(Alias.AliasFName, false));
             for (const auto& [Key, Work] : Required)
             {
                 if (Work.Root != Path) continue;
@@ -455,9 +538,10 @@ namespace
 
     // The public apply operation is synchronous. Only definitions that own saved work
     // need to be resident before commit. World-dependent bindings stay in the attach phase.
-    FString PrepareDefinitions(const FSimpleQuestSaveSnapshot& Data,
+    FString PrepareDefinitions(const FSimpleQuestSaveSnapshot& Data, const TMap<FGameplayTag, int32>& Facts,
                                TArray<TStrongObjectPtr<UQuestlineGraph>>& Pins)
     {
+        FPlacementContributions Contributions;
         TSet<FSoftObjectPath> Paths;
         for (const auto& Pair : Data.RequiredPlacements) Paths.Add(Pair.Value.Root);
         if (!Data.RequiredSteps.IsEmpty()) for (const auto& Path : Data.ActiveGraphs) Paths.Add(Path);
@@ -472,9 +556,14 @@ namespace
             auto Error = Index.Check(*Graph, Path, Data.RequiredPlacements, Data.RequiredSteps);
             if (!Error.IsEmpty()) return Error;
             for (const auto& Node : Index.Nodes) Missing.Remove(Node.Key);
+            if (Data.Version >= 3)
+                for (const auto& [Key, Work] : Data.RequiredPlacements)
+                    if (Work.Root == Path && !Contributions.AddFlags(Index.View(Key), Key,
+                        Data.BlockedPlacements.Contains(Key), Data.DeactivatedPlacements.Contains(Key)))
+                        return TEXT("Missing state fact for placement ") + Work.Placement.ToString();
         }
         if (!Missing.IsEmpty()) return TEXT("Missing legacy placement ") + Missing.CreateConstIterator()->ToString();
-        return {};
+        return Contributions.Check(Data, Facts);
     }
 }
 
@@ -544,7 +633,7 @@ bool UQuestManagerSubsystem::ApplySession(const FSimpleQuestSaveSnapshot& Source
             Pair.Value.bHasState = true;
     TArray<TStrongObjectPtr<UQuestlineGraph>> Definitions;
     FString Error = CheckEnvelope(Snapshot);
-    if (Error.IsEmpty()) Error = PrepareDefinitions(Snapshot, Definitions);
+    if (Error.IsEmpty()) Error = PrepareDefinitions(Snapshot, UQuestStateSubsystem::ResolveSavedFacts(Snapshot), Definitions);
     if (!QuestStateSubsystem || Preparing != GetSessionGeneration() || !AllowsReplacement()) return false;
     if (!Error.IsEmpty())
     {
@@ -1267,25 +1356,13 @@ void UQuestManagerSubsystem::AdoptPlacementBlock(const UQuestNodeBase& Node)
 
 TArray<FGameplayTag> UQuestManagerSubsystem::GetStateFactsAcrossPerspectives(FGameplayTag CanonicalTag, EQuestStateLeaf Leaf) const
 {
-    TArray<FGameplayTag> Facts;
-    const auto AppendFact = [&Facts, Leaf](FGameplayTag Tag)
+    FPlacementView View{CanonicalTag, {}, {}};
+    if (const auto* Instance = LoadedNodeInstances.FindRef(CanonicalTag.GetTagName()).Get())
     {
-        if (const FGameplayTag Fact = FQuestTagComposer::ResolveStateFactTag(Tag, Leaf); Fact.IsValid()) Facts.AddUnique(Fact);
-    };
-    AppendFact(CanonicalTag);
-    if (const UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(CanonicalTag.GetTagName()))
-    {
-        for (const FGameplayTag& AliasTag : Instance->GetAssetScopedAliasTags())
-        {
-            if (AliasTag.IsValid()) AppendFact(AliasTag);
-        }
-        // The placement represents its linked asset as well. The linked graph's Exit owns Completed at that identity.
-        if (const FGameplayTag Inner = Instance->GetLinkedInnerIdentityTag(); Inner.IsValid() && Leaf != EQuestStateLeaf::Completed)
-        {
-            AppendFact(Inner);
-        }
+        View.Aliases = Instance->GetAssetScopedAliasTags();
+        View.Inner = Instance->GetLinkedInnerIdentityTag();
     }
-    return Facts;
+    return View.Facts(Leaf);
 }
 
 // The public tag may also name one or more linked copies. Only this
@@ -2330,12 +2407,11 @@ FGuid UQuestManagerSubsystem::GetNodeSaveKey(const UQuestNodeBase& Node) const
     return Owner ? MakeNodeSaveKey(Owner->SaveRoot, Node.GetQuestGuid()) : Node.GetQuestGuid();
 }
 
-bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) const
+// Independent C++ readers need placement identity and activity, even when
+// there is no full save in progress. Selection and whole-snapshot validation
+// belong to the writer, after this common enumeration.
+bool UQuestManagerSubsystem::CollectPlacementWork(FCaptureWork& WorkSet) const
 {
-    // Initial registration includes passive graphs. New Game may also have reinstalled
-    // listeners inherited from the old environment. Promote them on first use.
-    TSet<FSoftObjectPath> Roots = KnownLoadedGraphPaths.Difference(EnvironmentPaths);
-    Roots.Append(SessionRoots);
     for (const auto& Pair : LoadedNodeInstances)
     {
         const auto* Node = Pair.Value.Get();
@@ -2353,20 +2429,17 @@ bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) c
         const bool HasWork = Live || Offered || Pending || Completing;
         if (!HasWork && !HasFlags) continue;
         const auto Key = GetNodeSaveKey(*Node);
-        if (!Owner || !Key.IsValid() || Out.RequiredPlacements.Contains(Key))
+        if (!Owner || !Key.IsValid() || WorkSet.Contains(Key))
         {
             UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Cannot identify active placement %s (%s)."), *Pair.Key.ToString(), *Key.ToString());
             return false;
         }
-        auto& Work = Out.RequiredPlacements.Add(Key);
-        if (Owner->bBlocked) Out.BlockedPlacements.Add(Key);
-        if (Owner->bDeactivated) Out.DeactivatedPlacements.Add(Key);
+        auto& Work = WorkSet.Add(Key);
         Work.Root = Owner->SaveRoot;
         Work.Placement = Node->GetQuestGuid();
         Work.Route = Pair.Key;
         Work.NodeClass = FSoftClassPath(Node->GetClass());
         if (Step) Work.ObjectiveClass = FSoftClassPath(Step->GetQuestObjective().ToSoftObjectPath().ToString());
-        Roots.Add(Work.Root);
         // Dormant owners carry only their identity. Never replay input from a retired activation.
         if (!HasWork) continue;
         Work.Input = Live && Step ? Step->GetReceivedRuntimeContext() : Node->PendingActivationContext;
@@ -2377,14 +2450,41 @@ bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) c
         Work.bOffered = Offered;
         Work.bWaiting = Pending;
         Work.bCompleting = Completing;
-        if (Live && !Completing && Step)
-        {
-            const auto* Objective = Step->GetLiveObjective();
-            if (!Objective) return false;
-            const EQuestProgressPolicy Policy = Objective->GetProgressPolicy();
-            if (Policy == EQuestProgressPolicy::BlockCapture) return false;
-            Work.bRequiresProgress = Policy == EQuestProgressPolicy::Required;
-        }
+    }
+    return true;
+}
+
+bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) const
+{
+    // Initial registration includes passive graphs. New Game may also have reinstalled
+    // listeners inherited from the old environment. Promote them on first use.
+    FPlacementContributions Contributions;
+    TSet<FSoftObjectPath> Roots = KnownLoadedGraphPaths.Difference(EnvironmentPaths);
+    Roots.Append(SessionRoots);
+    if (!CollectPlacementWork(Out.RequiredPlacements)) return false;
+    for (auto& [Key, Work] : Out.RequiredPlacements)
+    {
+        const auto* Node = LoadedNodeInstances.FindRef(Work.Route).Get();
+        if (!Node) return false;
+        const auto* Owner = RegisteredNodeOwners.Find(Node);
+        if (!Owner) return false;
+        Roots.Add(Work.Root);
+        if (!Contributions.AddFlags({Node->GetContextualTag(), Node->GetAssetScopedAliasTags(), Node->GetLinkedInnerIdentityTag()},
+            Key, Owner->bBlocked, Owner->bDeactivated)) return false;
+        if (Owner->bBlocked) Out.BlockedPlacements.Add(Key);
+        if (Owner->bDeactivated) Out.DeactivatedPlacements.Add(Key);
+        if (!Work.bLive || Work.bCompleting) continue;
+        const auto* Step = Cast<UQuestStep>(Node);
+        const auto* Objective = Step ? Step->GetLiveObjective() : nullptr;
+        if (!Objective) return false;
+        const EQuestProgressPolicy Policy = Objective->GetProgressPolicy();
+        if (Policy == EQuestProgressPolicy::BlockCapture) return false;
+        Work.bRequiresProgress = Policy == EQuestProgressPolicy::Required;
+    }
+    if (const auto Error = Contributions.Check(Out, Out.WorldFacts); !Error.IsEmpty())
+    {
+        UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Cannot capture: %s"), *Error);
+        return false;
     }
     // The virtual contract chooses the roots. Only live obligations restrict that choice.
     CapturePaths = MoveTemp(Roots);
@@ -2412,7 +2512,7 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
     if (const auto Error = Index.Check(Definition, Path, Restore.Required, Restore.LegacySteps); !Error.IsEmpty())
         return Fail({}, *Error);
     const auto& ByPlacement = Index.Nodes;
-    TMap<FGameplayTag,int32> Contributions;
+    FPlacementContributions Contributions;
     // Seed the full domain even when a save lost the final owner of a live fact.
     if (Restore.Schema >= 3)
     {
@@ -2424,7 +2524,11 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
             for (auto Leaf : {EQuestStateLeaf::Live, EQuestStateLeaf::PendingGiver})
             {
                 const auto Fact = FQuestTagComposer::ResolveStateFactTag(Tag, Leaf);
-                if (Fact.IsValid()) Contributions.FindOrAdd(Fact);
+                if (Fact.IsValid())
+                {
+                    Contributions.Counts.FindOrAdd(Fact);
+                    Contributions.Exact.Add(Fact);
+                }
             }
         }
     }
@@ -2432,51 +2536,50 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
     {
         const auto& Saved = Item.Value;
         if (Saved.Root != Path) continue;
-        const auto* Node = ByPlacement.FindRef(Item.Key);
+        const auto View = Index.View(Item.Key);
         if (Saved.bRequiresProgress && !Restore.Objectives.Contains(Item.Key))
             return Fail(Item.Key, TEXT("Missing required objective progress"));
         if ((Saved.bWaiting && !Restore.Activations.Contains(Item.Key)) ||
             (Saved.bCompleting && !Restore.Completions.Contains(Item.Key)))
             return Fail(Item.Key, TEXT("Missing pending work"));
+        if (Restore.Schema >= 3 && !Contributions.AddFlags(View, Item.Key,
+            Restore.BlockedPlacements.Contains(Item.Key), Restore.DeactivatedPlacements.Contains(Item.Key)))
+            return Fail(Item.Key, TEXT("Missing placement state fact"));
         if (Saved.bLive || Saved.bOffered)
         {
-            FName Current;
-            for (const auto& Pair : Definition.GetCompiledNodes()) if (Pair.Value == Node) { Current = Pair.Key; break; }
-            const auto Tag = FGameplayTag::RequestGameplayTag(Current, false);
+            const auto Tag = View.Address;
             if (!Tag.IsValid() || (Saved.bLive && !FQuestLifecycleQuery::IsLive(WorldState, Tag))
                 || (Saved.bOffered && !FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag)))
                 return Fail(Item.Key, TEXT("Required lifecycle not restored"));
-            TSet<FName> Perspectives{Current};
-            for (const auto& Alias : Definition.GetCompiledNodeAliases())
-                if (Alias.ContextualFName == Current) Perspectives.Add(Alias.AliasFName);
-            for (const auto Name : Perspectives)
+            const auto Leaf = Saved.bLive ? EQuestStateLeaf::Live : EQuestStateLeaf::PendingGiver;
+            for (auto Fact : View.Facts(Leaf))
             {
-                const auto Perspective = FGameplayTag::RequestGameplayTag(Name,false);
-                if (!Perspective.IsValid()) continue;
-                const auto Leaf = Saved.bLive ? EQuestStateLeaf::Live : EQuestStateLeaf::PendingGiver;
-                const auto Fact = FQuestTagComposer::ResolveStateFactTag(Perspective,Leaf);
-                if (!Fact.IsValid()) continue;
-                const int32 Required = ++Contributions.FindOrAdd(Fact) + Restore.Contributions.FindRef(Fact);
-                const int32 Actual = WorldState->GetFactValue(Fact);
-                // Only reject a provable deficit. Other systems may contribute too.
-                if (Required > Actual)
-                    return Fail(Saved.Placement, *FString::Printf(TEXT("%s needs %d contributions, found %d"),
-                        *Fact.ToString(),Required,Actual));
+                ++Contributions.Counts.FindOrAdd(Fact);
+                Contributions.Exact.Add(Fact);
             }
         }
+    }
+    for (const auto& [Fact, Count] : Contributions.Counts)
+    {
+        const int32 Required = Count + Restore.Contributions.FindRef(Fact);
+        const int32 Actual = WorldState->GetFactValue(Fact);
+        if (Required > Actual)
+            return Fail(Contributions.Sources.FindRef(Fact), *FString::Printf(TEXT("%s needs %d contributions, found %d"),
+                *Fact.ToString(), Required, Actual));
     }
     for (const auto& Pair : ByPlacement)
     {
         if (!Restore.LegacySteps.Contains(Pair.Key)) continue;
         Restore.LegacySteps.Remove(Pair.Key);
     }
-    for (const auto& Pair : Contributions) Restore.Contributions.FindOrAdd(Pair.Key) += Pair.Value;
+    for (const auto& Pair : Contributions.Counts) Restore.Contributions.FindOrAdd(Pair.Key) += Pair.Value;
+    Restore.ExactContributions.Append(Contributions.Exact);
     Restore.Validated.Add(Path);
     if (Restore.bExactPlacements && Restore.Validated.Num() == Restore.Roots.Num())
     {
         for (const auto& Pair : Restore.Contributions)
         {
-            if (WorldState->GetFactValue(Pair.Key) != Pair.Value)
+            if (Restore.ExactContributions.Contains(Pair.Key) && WorldState->GetFactValue(Pair.Key) != Pair.Value)
                 return Fail({}, *FString::Printf(TEXT("Unowned contribution to %s"), *Pair.Key.ToString()));
         }
     }
@@ -2893,17 +2996,17 @@ void UQuestManagerSubsystem::HandleWorldInitForRestore(UWorld* World, const UWor
         }));
 }
 
-const UQuestManagerSubsystem::FCaptureWork& UQuestManagerSubsystem::CaptureWorkOrBuild(FSimpleQuestSaveSnapshot& Standalone) const
+const UQuestManagerSubsystem::FCaptureWork& UQuestManagerSubsystem::CaptureWorkOrBuild(FCaptureWork& Standalone) const
 {
     if (ActiveCaptureWork) return *ActiveCaptureWork;
-    if (!CaptureObligations(Standalone)) Standalone.RequiredPlacements.Reset();
-    return Standalone.RequiredPlacements;
+    if (!CollectPlacementWork(Standalone)) Standalone.Reset();
+    return Standalone;
 }
 
 TMap<FGuid, FQuestObjectiveRuntimeContext> UQuestManagerSubsystem::CaptureDeferredActivations() const
 {
     TMap<FGuid, FQuestObjectiveRuntimeContext> Out;
-    FSimpleQuestSaveSnapshot Standalone;
+    FCaptureWork Standalone;
     for (const auto& [Key, Work] : CaptureWorkOrBuild(Standalone))
     {
         if (!Work.bWaiting) continue;
@@ -2917,7 +3020,7 @@ void UQuestManagerSubsystem::CaptureDeferredQuestState(FSimpleQuestSaveSnapshot&
 {
     Snapshot.DeferredEntryQueues.Reset();
     Snapshot.DeferredCompletions.Reset();
-    FSimpleQuestSaveSnapshot Standalone;
+    FCaptureWork Standalone;
     for (const auto& [Key, Work] : CaptureWorkOrBuild(Standalone))
     {
         const auto* Node = LoadedNodeInstances.FindRef(Work.Route).Get();
@@ -2972,7 +3075,7 @@ bool UQuestManagerSubsystem::StageRestore(const FSimpleQuestSaveSnapshot& Snapsh
 TMap<FGuid, FSimpleQuestObjectiveSaveState> UQuestManagerSubsystem::CaptureObjectiveStates() const
 {
     TMap<FGuid, FSimpleQuestObjectiveSaveState> Out;
-    FSimpleQuestSaveSnapshot Standalone;
+    FCaptureWork Standalone;
     const uint64 Revision = StateRevision;
     for (const auto& [Key, Work] : CaptureWorkOrBuild(Standalone))
     {

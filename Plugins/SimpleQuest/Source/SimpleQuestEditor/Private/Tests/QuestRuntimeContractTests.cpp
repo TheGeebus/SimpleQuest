@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Tests/QuestPlacementFixture.h"
+#include "Tests/QuestManagerExtensionProbe.h"
+#include "Settings/SimpleQuestSettings.h"
 #include "Tests/QuestOperationLifetimeTestSupport.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Events/QuestEndedEvent.h"
@@ -201,6 +203,103 @@ bool FQuestDirectCompletion::RunTest(const FString&)
 		{
 			const auto* Now = Graph.Get(Game);
 			TestTrue(TEXT("A retired listener cannot edit the replacement"), Now && Now != First && Now->GetCurrentElements() == 0);
+		}
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestBlockedConsistency, "SimpleQuest.Runtime.Contract.SnapshotFlags", QuestCompilePublicationTests::Flags)
+bool FQuestBlockedConsistency::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	FCountingGraph Graph;
+	if (!Graph.Build()) return false;
+	auto& Setting = GetMutableDefault<USimpleQuestSettings>()->QuestManagerClass;
+	const TGuardValue<TSoftClassPtr<UQuestManagerSubsystem>> ManagerClass(Setting, UQuestManagerExtensionProbe::StaticClass());
+	const FQuestWorld Writer;
+	auto* Objective = Graph.Start(Writer);
+	if (!Objective) return false;
+	Objective->SetCurrentElements(2);
+	API::SetQuestBlocked(Writer.World, Graph.Tag);
+	const auto Block = FQuestTagComposer::ResolveStateFactTag(Graph.Tag, EQuestStateLeaf::Blocked);
+	FSimpleQuestSaveSnapshot Good;
+	if (API::TryCaptureWithoutAdvancing(Writer.World, Good) != EQuestSnapshotCaptureResult::Captured ||
+		Good.BlockedPlacements.Num() != 1 || Good.WorldFacts.FindRef(Block) != 1) return false;
+	// The same 2/3 must be visible to a C++ extension calling Super outside a save pass.
+	const auto* Client = CastChecked<UQuestManagerExtensionProbe>(Writer.Instance->GetSubsystem<UQuestManagerSubsystem>());
+	const auto State = Client->CaptureObjectiveStates();
+	for (const auto& Pair : Good.ObjectiveStates)
+		TestEqual(TEXT("Standalone progress agrees with a full snapshot"), State.FindRef(Pair.Key).CurrentElements, 2);
+	TestEqual(TEXT("One active counter despite the block"), State.Num(), 1);
+	// Before registration an exact block has no placement row to own it yet.
+	{
+		const FQuestWorld Cold;
+		API::SetQuestBlocked(Cold.World, Graph.Tag, {}, false);
+		FSimpleQuestSaveSnapshot Early;
+		if (!TestEqual(TEXT("Capture pre-registration block"), API::TryCaptureWithoutAdvancing(Cold.World, Early),
+			EQuestSnapshotCaptureResult::Captured)) return false;
+		TestTrue(TEXT("No invented owner"), Early.WorldFacts.FindRef(Block) == 1 && Early.BlockedPlacements.IsEmpty());
+		const FQuestWorld Fresh;
+		if (!RestoreChecked(*this, Fresh.World, Early)) return false;
+		TestNull(TEXT("Early block still prevents the first start"), Graph.Start(Fresh));
+		API::ClearQuestBlocked(Fresh.World, Graph.Tag);
+		TestFalse(TEXT("Adopted block can be released"), Fresh.Instance->GetSubsystem<UWorldStateSubsystem>()->HasFact(Block));
+	}
+	for (bool LoseFlag : {false, true})
+	{
+		const FQuestWorld Game;
+		auto* Live = Graph.Start(Game);
+		if (!Live) return false;
+		Live->SetCurrentElements(2);
+		auto Broken = Good;
+		if (LoseFlag) Broken.BlockedPlacements.Reset();
+		else Broken.WorldFacts.Remove(Block);
+		TestFalse(TEXT("Inconsistent block rejected before replacement"), API::TryApplyQuestSnapshot(Game.World, Broken, false));
+		TestTrue(TEXT("The previous activation is intact"), Graph.Get(Game) == Live && Live->GetCurrentElements() == 2);
+		FSimpleQuestSaveSnapshot Output;
+		TestEqual(TEXT("Rejected data cannot be overwritten"), API::TryCaptureWithoutAdvancing(Game.World, Output),
+			EQuestSnapshotCaptureResult::Unavailable);
+		if (!RestoreChecked(*this, Game.World, Good)) return false;
+		TestTrue(TEXT("Valid restore retains progress"), Graph.Get(Game) && Graph.Get(Game)->GetCurrentElements() == 2);
+		API::ClearQuestBlocked(Game.World, Graph.Tag);
+		TestEqual(TEXT("Unblock clears the contribution"), Game.Instance->GetSubsystem<UWorldStateSubsystem>()->GetFactValue(Block), 0);
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestBlockAliasCounts, "SimpleQuest.Runtime.Contract.BlockAliases", QuestCompilePublicationTests::Flags)
+bool FQuestBlockAliasCounts::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	FPlacementGraphs Layout;
+	if (!Layout.Build(false)) return false;
+	const auto Child = StepTag(*Layout.Child.Graph, TEXT("First"));
+	const auto Alias = FQuestTagComposer::ResolveStateFactTag(Child, EQuestStateLeaf::Blocked);
+	for (bool Reverse : {false, true})
+	{
+		const FQuestWorld Source;
+		const auto A = StepTag(*Layout.Left.Graph, TEXT("Placement.First"));
+		const auto B = StepTag(*Layout.Right.Graph, TEXT("Placement.First"));
+		API::StartQuestline(Source.World, Reverse ? Layout.Right.Graph : Layout.Left.Graph);
+		API::StartQuestline(Source.World, Reverse ? Layout.Left.Graph : Layout.Right.Graph);
+		API::SetQuestBlocked(Source.World, A);
+		API::SetQuestBlocked(Source.World, B);
+		FSimpleQuestSaveSnapshot Checkpoint;
+		if (API::TryCaptureWithoutAdvancing(Source.World, Checkpoint) != EQuestSnapshotCaptureResult::Captured ||
+			!TestEqual(TEXT("Two placements share the alias"), Checkpoint.WorldFacts.FindRef(Alias), 2)) return false;
+		const FQuestWorld Reader;
+		auto Short = Checkpoint;
+		Short.WorldFacts[Alias] = 1;
+		TestFalse(TEXT("The same contribution cannot satisfy both roots"), API::TryApplyQuestSnapshot(Reader.World, Short, false));
+		auto* Facts = Reader.Instance->GetSubsystem<UWorldStateSubsystem>();
+		for (int32 Repeat = 0; Repeat < 2; ++Repeat)
+		{
+			if (!RestoreChecked(*this, Reader.World, Checkpoint)) return false;
+			TestEqual(TEXT("Restored both owners"), Facts->GetFactValue(Alias), 2);
+			API::ClearQuestBlocked(Reader.World, Reverse ? B : A);
+			TestEqual(TEXT("One owner left"), Facts->GetFactValue(Alias), 1);
+			API::ClearQuestBlocked(Reader.World, Reverse ? A : B);
+			TestEqual(TEXT("No owners left"), Facts->GetFactValue(Alias), 0);
 		}
 	}
 	return !HasAnyErrors();

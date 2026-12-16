@@ -1002,6 +1002,18 @@ bool UQuestStateSubsystem::ApplySnapshot(const FSimpleQuestSaveSnapshot& Snapsho
 	return ReplaceRegistry(Snapshot);
 }
 
+TMap<FGameplayTag, int32> UQuestStateSubsystem::ResolveSavedFacts(const FSimpleQuestSaveSnapshot& Snapshot)
+{
+	TMap<FGameplayTag, int32> Facts;
+	Facts.Reserve(Snapshot.WorldFacts.Num());
+	for (const auto& [SavedTag, Count] : Snapshot.WorldFacts)
+	{
+		int32& RestoredCount = Facts.FindOrAdd(FQuestTagComposer::ResolveStateFactRedirect(SavedTag));
+		RestoredCount = FMath::Max(RestoredCount, Count);
+	}
+	return Facts;
+}
+
 bool UQuestStateSubsystem::ReplaceRegistry(const FSimpleQuestSaveSnapshot& Snapshot, EFactScope Scope)
 {
 	// Offline tooling can rebuild the indices without a world. A connected registry
@@ -1047,13 +1059,7 @@ bool UQuestStateSubsystem::ReplaceRegistry(const FSimpleQuestSaveSnapshot& Snaps
 	if (WorldState)
 	{
 		// Identity redirects also apply to the derived facts in older slots, which store their full tag names.
-		TMap<FGameplayTag, int32> Facts;
-		Facts.Reserve(Snapshot.WorldFacts.Num());
-		for (const auto& [SavedTag, Count] : Snapshot.WorldFacts)
-		{
-			int32& RestoredCount = Facts.FindOrAdd(FQuestTagComposer::ResolveStateFactRedirect(SavedTag));
-			RestoredCount = FMath::Max(RestoredCount, Count);
-		}
+		const auto Facts = ResolveSavedFacts(Snapshot);
 		if (Scope == EFactScope::QuestsAndShared) WorldState->RestoreSnapshot(ProjectionKey, Facts);
 		else WorldState->RestoreProjection(ProjectionKey, Facts);
 	}

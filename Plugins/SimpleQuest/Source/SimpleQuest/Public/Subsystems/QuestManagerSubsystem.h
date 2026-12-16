@@ -132,6 +132,7 @@ struct FQuestRestoreOperation
     bool bExactPlacements = false;
     TSet<FSoftObjectPath> Validated;
     TMap<FGameplayTag, int32> Contributions;
+    TSet<FGameplayTag> ExactContributions;
 	TSet<FGuid> BlockedPlacements;
 	TSet<FGuid> DeactivatedPlacements;
 	TMap<FGuid, FName> LegacySteps;
@@ -797,7 +798,8 @@ private:
 	// The existing virtual capture hooks share the same work set during a snapshot.
 	using FCaptureWork = TMap<FGuid, FQuestSavedPlacement>;
 	const FCaptureWork* ActiveCaptureWork = nullptr;
-	const FCaptureWork& CaptureWorkOrBuild(FSimpleQuestSaveSnapshot& Standalone) const;
+	bool CollectPlacementWork(FCaptureWork& WorkSet) const;
+	const FCaptureWork& CaptureWorkOrBuild(FCaptureWork& Standalone) const;
 	uint64 GetRunGeneration(UQuestlineGraph* Root) const;
 	enum class ETargetScope : uint8 { Run, LiveObjective, PendingOffer };
 	FQuestDispatchTargets CaptureActivationTargets(TConstArrayView<FGameplayTag> CanonicalTags,

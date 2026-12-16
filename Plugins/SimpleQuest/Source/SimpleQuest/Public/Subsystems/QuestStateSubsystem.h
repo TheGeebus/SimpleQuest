@@ -526,6 +526,7 @@ private:
 	TMap<FGameplayTag, TWeakObjectPtr<UQuestObjective>> ActiveObjectivesByTag;
 	friend class UQuestManagerSubsystem;
 	FSimpleQuestSaveSnapshot ReadRegistry() const;
+	static TMap<FGameplayTag, int32> ResolveSavedFacts(const FSimpleQuestSaveSnapshot& Snapshot);
 	enum class EFactScope : uint8 { Quests, QuestsAndShared };
 	bool ReplaceRegistry(const FSimpleQuestSaveSnapshot& Snapshot) { return ReplaceRegistry(Snapshot, EFactScope::QuestsAndShared); }
 	bool ReplaceRegistry(const FSimpleQuestSaveSnapshot& Snapshot, EFactScope Scope);

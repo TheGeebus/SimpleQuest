@@ -135,6 +135,8 @@ protected:
 		Super::StashPendingRestore(Graphs, Deferred, ObjectiveStates);
 		if (AfterStash) { auto Callback = MoveTemp(AfterStash); Callback(); }
 	}
+public:
+	// Custom adapters may inspect these two views independently of a full save.
 	TMap<FGuid, FQuestObjectiveRuntimeContext> CaptureDeferredActivations() const override
 	{
 		Calls.Add(TEXT("CaptureDeferredActivations"));
@@ -147,6 +149,7 @@ protected:
 		Calls.Add(TEXT("CaptureObjectiveStates"));
 		return Super::CaptureObjectiveStates();
 	}
+protected:
 	void ResetQuestRunState(FGameplayTag QuestTag) override
 	{
 		Calls.Add(TEXT("ResetQuestRunState"));

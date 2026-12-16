@@ -855,7 +855,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 
     // The run is over; whether the questline can START again is its own setting, not this call's. Said here, where the
     // designer acted, and not only in the skip line a later Start Questline prints.
-    if (Graph->GetResettableReplay() != EResettableReplay::Enabled && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
+    if (!Graph->IsCompiledResettableReplay() && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
     {
         UE_LOG(LogSimpleQuestActivation, Log,
             TEXT("EndQuestlineRun: '%s' has Resettable Replay off, so a later Start Questline will skip it as already started. ")
@@ -1187,9 +1187,9 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     // fires exactly once per session and then stops, with only this log line to say so.
     const bool bAlreadyStarted = QuestlineTag.IsValid() && FQuestLifecycleQuery::IsStarted(WorldState, QuestlineTag);
     const bool bCurrentlyLive  = QuestlineTag.IsValid() && FQuestLifecycleQuery::IsLive(WorldState, QuestlineTag);
-    const bool bAuthoredReplay = Graph->GetResettableReplay() == EResettableReplay::Enabled;
+    const bool bPublishedReplay = Graph->IsCompiledResettableReplay();
 
-    if (bAlreadyStarted && !(bAuthoredReplay && !bCurrentlyLive))
+    if (bAlreadyStarted && !(bPublishedReplay && !bCurrentlyLive))
     {
         UE_LOG(LogSimpleQuestActivation, Log,
             TEXT("ActivateQuestlineGraph: '%s' already started (running or restored from a save) - skipping fresh activation. ")
@@ -1230,7 +1230,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     // runs again so gates wired from it re-gate honestly. Inner nodes need no explicit walk - each resets itself as the
     // inward cascade reaches it, exactly as ActivateNodeByTag does. The append-only Started and Completed anchors are
     // never touched; only the clearable projection. ResetQuestRunState no-ops on a Live quest as a second guard.
-    if (bAlreadyStarted && bAuthoredReplay)
+    if (bAlreadyStarted && bPublishedReplay)
     {
         ResetQuestRunState(QuestlineTag);
         UE_LOG(LogSimpleQuestActivation, Verbose,
@@ -1914,6 +1914,16 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
         };
 
         // Always-activate Any-Outcome entries. Fire ONCE per OnNodeStarted, not per cascade.
+        auto DeactivateEach = [this](const auto& TagNames)
+        {
+            for (const FName& Tag : TagNames)
+            {
+                const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
+                const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
+                if (CanonicalTarget.IsValid()) SetQuestDeactivated(CanonicalTarget, EDeactivationSource::Internal);
+            }
+        };
+        DeactivateEach(QuestNode->GetEntryDeactivateTags());
         for (const FName& StepTag : QuestNode->GetEntryStepTags())
         {
             StampWithParams(StepTag, FirstCascade, AnyOutcomeChain);
@@ -1968,37 +1978,14 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                 InnerForwardChain.Add(QuestNode->GetContextualTag());
             }
 
-            // Outcome-specific, source-filtered entries.
-            if (IncomingOutcomeTag.IsValid())
+            TArray<FName> ActivateTargets;
+            TArray<FName> TargetsToDeactivate;
+            QuestNode->CollectEntryTargets(IncomingOutcomeTag, IncomingSourceTag, ActivateTargets, TargetsToDeactivate);
+            DeactivateEach(TargetsToDeactivate);
+            for (const FName& Target : ActivateTargets)
             {
-                if (const FQuestEntryRouteList* RouteList = QuestNode->GetEntryStepTagsByPath().Find(IncomingOutcomeTag.GetTagName()))
-                {
-                    for (const FQuestEntryDestination& Entry : RouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
-            }
-
-            // Any-outcome-from-source entries - bucket keyed by invalid FGameplayTag. Fires when the incoming
-            // source matches, regardless of which specific outcome triggered entry.
-            if (IncomingSourceTag != NAME_None)
-            {
-                if (const FQuestEntryRouteList* AnyRouteList = QuestNode->GetEntryStepTagsByPath().Find(NAME_None))
-                {
-                    for (const FQuestEntryDestination& Entry : AnyRouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
+                StampWithParams(Target, CascadeContext, InnerForwardChain);
+                ActivateNodeByTag(Target, EQuestActivationProvenance::ChainCascade);
             }
         }
     }
@@ -2107,7 +2094,9 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
         {
             DestInstance->PendingActivationContext = Node->PendingActivationContext;
         }
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade);
+        const auto& ForwardContext = Node->PendingActivationContext;
+        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade, ForwardContext.IncomingOutcomeTag,
+            ForwardContext.IncomingParams.OriginTag.GetTagName());
     }
 }
 

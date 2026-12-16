@@ -36,5 +36,6 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	bool bSuppressBroadcast = false;
 
+	virtual bool ForwardsImmediately() const override { return true; }
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 };

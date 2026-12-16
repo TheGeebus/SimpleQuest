@@ -198,35 +198,35 @@ void USimpleCoreObserverComponent::RemoveObservedFact(const FGameplayTag FactTag
 	}
 }
 
+bool USimpleCoreObserverComponent::FindTagRenameConflict(const TMap<FName, FName>& Renames,
+	FObservedTagRenameConflict& OutConflict) const
+{
+	return FindTagRenameConflictIn(ObservedFacts, Renames,
+		GET_MEMBER_NAME_CHECKED(USimpleCoreObserverComponent, ObservedFacts), OutConflict);
+}
+
 int32 USimpleCoreObserverComponent::ApplyTagRenames(const TMap<FName, FName>& Renames)
 {
-	// ObservedFacts has FGameplayTag KEYS, which the editor's reflection sweep cannot address: TMap does not permit
-	// in-place key mutation, so the rewrite is remove-then-readd.
-	int32 Count = 0;
-	for (const TPair<FName, FName>& Rename : Renames)
+	TMap<FName, FName> RegisteredRenames;
+	for (const auto& [Old, New] : Renames)
 	{
-		FGameplayTag FoundKey;
-		for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : ObservedFacts)
-		{
-			if (Entry.Key.GetTagName() == Rename.Key)
-			{
-				FoundKey = Entry.Key;
-				break;
-			}
-		}
-		if (!FoundKey.IsValid()) continue;
-
-		const FGameplayTag NewTag = FGameplayTag::RequestGameplayTag(Rename.Value, false);
-		if (!NewTag.IsValid()) continue;
-
-		FObservedFactSettings Moved = MoveTemp(ObservedFacts[FoundKey]);
-		ObservedFacts.Remove(FoundKey);
-		ObservedFacts.Add(NewTag, MoveTemp(Moved));
-		++Count;
-		UE_LOG(LogSimpleCore, Verbose, TEXT("FactObserver::ApplyTagRenames: '%s' '%s' -> '%s'"),
-			*GetPathName(), *FoundKey.ToString(), *NewTag.ToString());
+		if (Old != New && FGameplayTag::RequestGameplayTag(New, false).IsValid()) RegisteredRenames.Add(Old, New);
 	}
-	return Count;
+	if (RegisteredRenames.IsEmpty()) return 0;
+	FObservedTagRenameConflict Conflict;
+	if (FindTagRenameConflict(RegisteredRenames, Conflict))
+	{
+		UE_LOG(LogSimpleCore, Warning, TEXT("Cannot rename %s on '%s': '%s' and '%s' would both use '%s'."),
+			*Conflict.Property.ToString(), *GetPathName(), *Conflict.First.ToString(), *Conflict.Second.ToString(), *Conflict.Target.ToString());
+		return 0;
+	}
+	bool bModified = false;
+	return ApplyValidatedTagRenames(RegisteredRenames, bModified);
+}
+
+int32 USimpleCoreObserverComponent::ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified)
+{
+	return RekeyObservedTags(ObservedFacts, Renames, bModified);
 }
 
 int32 USimpleCoreObserverComponent::RemoveTags(const TArray<FGameplayTag>& TagsToRemove)

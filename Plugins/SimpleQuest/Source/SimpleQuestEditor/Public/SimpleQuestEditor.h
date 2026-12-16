@@ -28,7 +28,9 @@ public:
 	virtual void UnregisterCompilerFactory() override;
 	virtual TUniquePtr<FQuestlineGraphCompiler> CreateCompiler() const override;
 	virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) override;
+	virtual void RecordCompiledTagRenames(UQuestlineGraph& Graph, const TMap<FName, FName>& Renames) override;
 	virtual void BeginCompileBatch() override;
+	virtual bool BeginStandaloneCompileBatch() override;
 	virtual void EndCompileBatch() override;
 	TMap<FString, TArray<FName>> CompiledTagRegistry; // keyed by graph package path
 	
@@ -86,6 +88,11 @@ public:
 	FSimpleMulticastDelegate& OnCompiledTagsRegistered() { return CompiledTagsRegisteredDelegate; }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	void BeginPublicationTest(class FAutomationTestBase* Test);
+	void EndPublicationTest(class FAutomationTestBase* Test);
+	TUniqueFunction<void()> RestorePublication;
+#endif
 	TSharedPtr<FQuestlineGraphAssetTypeActions> QuestlineGraphAssetTypeActions;
 
 	/**

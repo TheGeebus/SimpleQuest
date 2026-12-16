@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Graph/QuestTopology.h"
 
 #include "GameplayTagsManager.h"
 #include "ISimpleQuestEditorModule.h"
@@ -10,6 +11,9 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphPin.h"
 #include "Internationalization/TextPackageNamespaceUtil.h"
+#include "Misc/PackageName.h"
+#include "Misc/PackagePath.h"
+#include "Misc/ScopeExit.h"
 #include "Nodes/QuestlineNode_ContentBase.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/QuestlineNode_Step.h"
@@ -61,6 +65,10 @@
 #include "Serialization/ArchiveObjectCrc32.h"
 #include "Toolkit/QuestlineGraphEditor.h"
 #include "Types/QuestPinRole.h"
+#include "UObject/Linker.h"
+#include "UObject/LinkerInstancingContext.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectGlobals.h"
 #include "Utilities/QuestlineGraphTraversalPolicy.h"
 #include "Utilities/QuestOrdering.h"
 #include "Utilities/QuestTagComposer.h"
@@ -216,7 +224,7 @@ void FQuestlineGraphCompiler::WarnOnDeprecatedRewards(const TArray<TObjectPtr<UQ
  */
 void FQuestlineGraphCompiler::HarvestQuestlineRewards(const UQuestlineGraph* SourceGraph, UQuestlineGraph* OwnerGraph, FName IdentityName)
 {
-	if (!SourceGraph || !OwnerGraph || IdentityName.IsNone()) return;
+	if (!SourceGraph || !OwnerGraph || IdentityName.IsNone() || OwnerGraph->CompiledQuestlineRewards.Contains(IdentityName)) return;
 
 	const TMap<FGameplayTag, FQuestRewardSet>& Authored = SourceGraph->GetQuestlineRewards();
 	if (Authored.IsEmpty()) return;
@@ -509,8 +517,24 @@ uint32 FQuestlineGraphCompiler::ComputeSourceHash(UQuestlineGraph* Root)
 	return Combined;
 }
 
+// Keep the original per-compiler override point. The default resolves the module's policy
+// on each classification, including for compilers that predate a factory change.
+namespace
+{
+    class FModuleTraversal final : public FQuestlineGraphTraversalPolicy
+    {
+        static const FQuestlineGraphTraversalPolicy& Shared() { return ISimpleQuestEditorModule::Get().GetTraversalPolicy(); }
+    public:
+        bool IsExitNode(const UEdGraphNode* Node) const override { return Shared().IsExitNode(Node); }
+        bool IsContentNode(const UEdGraphNode* Node) const override { return Shared().IsContentNode(Node); }
+        bool IsPassThroughNode(const UEdGraphNode* Node) const override { return Shared().IsPassThroughNode(Node); }
+        const UEdGraphPin* GetPassThroughOutputPin(const UEdGraphNode* Node) const override { return Shared().GetPassThroughOutputPin(Node); }
+        const UEdGraphPin* GetPassThroughInputPin(const UEdGraphNode* Node) const override { return Shared().GetPassThroughInputPin(Node); }
+    };
+}
+
 FQuestlineGraphCompiler::FQuestlineGraphCompiler()
-    : TraversalPolicy(MakeUnique<FQuestlineGraphTraversalPolicy>())
+    : TraversalPolicy(MakeUnique<FModuleTraversal>())
 {
 }
 
@@ -520,21 +544,320 @@ FQuestlineGraphCompiler::~FQuestlineGraphCompiler() = default;
 // Entry point
 // -------------------------------------------------------------------------------------------------
 
+static UQuestlineGraph* LoadSavedQuestline(const FAssetData& Asset)
+{
+	if (!Asset.IsValid()) return nullptr;
+	const FPackagePath PackagePath = FPackagePath::FromPackageNameChecked(Asset.PackageName);
+	if (!FPackageName::DoesPackageExist(PackagePath)) return nullptr;
+
+	// Instance the on-disk package so LinkerLoad cannot return the draft already resident under its real path.
+	const FName ReadbackName(*(TEXT("/Temp/SimpleQuestLegacy_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+	FLinkerInstancingContext Instancing;
+	Instancing.AddPackageMapping(Asset.PackageName, ReadbackName);
+	FLoadPackageAsyncOptionalParams Params;
+	Params.CustomPackageName = ReadbackName;
+	Params.PackageFlags = PKG_ForDiffing;
+	Params.InstancingContext = &Instancing;
+	Params.LoadFlags = LOAD_DisableCompileOnLoad;
+	const int32 Request = LoadPackageAsync(PackagePath, MoveTemp(Params));
+	if (Request == INDEX_NONE) return nullptr;
+	FlushAsyncLoading(Request);
+	UPackage* Package = FindPackage(nullptr, *ReadbackName.ToString());
+	if (!Package) return nullptr;
+	// The snapshot is loaded. Release its linker so the editor can replace the original file immediately.
+	ResetLoaders(Package);
+	return FindObjectFast<UQuestlineGraph>(Package, Asset.AssetName);
+}
+
+FSoftObjectPath FQuestlineGraphCompiler::FindLegacyPlacementSource(const UQuestlineGraph& Parent,
+	const FSoftObjectPath& ParentPath, const UQuestNodeBase& Placement,
+	TFunctionRef<const UQuestlineGraph*(const UQuestlineGraph*)> ReadSavedGraph)
+{
+	const FGuid AuthoredGuid = Placement.GetAuthoredNodeGuid();
+	const FGuid PlacementGuid = Placement.GetQuestGuid();
+	if (!AuthoredGuid.IsValid() || !PlacementGuid.IsValid()) return {};
+
+	TSet<FSoftObjectPath> ActiveAssets{ParentPath};
+	TFunction<FSoftObjectPath(const UEdGraph*, const FGuid&)> Visit;
+	Visit = [&](const UEdGraph* Graph, const FGuid& OuterChain) -> FSoftObjectPath
+	{
+		if (!Graph) return {};
+		for (const UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (const auto* Inline = Cast<UQuestlineNode_Quest>(Node))
+			{
+				const auto Found = Visit(Inline->GetInnerGraph(), OuterChain);
+				if (!Found.IsNull()) return Found;
+			}
+			if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
+			{
+				const FGuid LinkedChain = CombineGuids(OuterChain, Linked->QuestGuid);
+				if (Linked->QuestGuid == AuthoredGuid && LinkedChain == PlacementGuid)
+					return Linked->LinkedGraph.ToSoftObjectPath();
+
+				const UQuestlineGraph* Child = Linked->LinkedGraph.LoadSynchronous();
+				if (!Child) continue;
+				const FSoftObjectPath ChildPath(Child);
+				if (ActiveAssets.Contains(ChildPath)) continue;
+				Child = ReadSavedGraph(Child);
+				if (!Child) continue;
+				ActiveAssets.Add(ChildPath);
+				const auto Found = Visit(Child->QuestlineEdGraph, LinkedChain);
+				ActiveAssets.Remove(ChildPath);
+				if (!Found.IsNull()) return Found;
+			}
+		}
+		return {};
+	};
+	return Visit(Parent.QuestlineEdGraph, FGuid());
+}
+
+bool FQuestlineGraphCompiler::CompileForVerification(UQuestlineGraph& Copy, const UQuestlineGraph& Author)
+{
+	if (!Copy.GetOutermost()->HasAnyFlags(RF_Transient) || &Copy == &Author ||
+		Copy.GetEffectiveID() != Author.GetEffectiveID()) return false;
+	TGuardValue<ITransaction*> SuppressTransactions(GUndo, nullptr);
+	TGuardValue<const UQuestlineGraph*> ScopedCopy(VerificationCopy, &Copy);
+	TGuardValue<const UQuestlineGraph*> ScopedAuthor(VerificationAuthor, &Author);
+	return Compile(&Copy);
+}
+
+bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Source, const FString& Prefix,
+	const UEdGraphNode* Placement)
+{
+	if (Prefix.IsEmpty())
+	{
+		AddError(FString::Printf(TEXT("Questline '%s' has an empty effective ID after sanitizing it."), *Source.GetPathName()), Placement);
+		return false;
+	}
+	if (&Source == VerificationCopy) return ValidateIdentityOwner(*VerificationAuthor, Prefix, Placement);
+	const FName Identity = FQuestTagComposer::MakeIdentityTag(Prefix, {});
+	const FSoftObjectPath SourcePath(&Source);
+	auto Reject = [&](const FSoftObjectPath& Other)
+	{
+		AddError(FString::Printf(TEXT("QuestlineID '%s' is already used by '%s' (while compiling '%s')."),
+			*Prefix, *Other.ToString(), *SourcePath.ToString()), Placement);
+		return false;
+	};
+	if (const FSoftObjectPath* Checked = CompileIdentityOwners.Find(Identity))
+	{
+		return *Checked == SourcePath || Reject(*Checked);
+	}
+
+	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+	if (Registry.IsLoadingAssets())
+	{
+		AddError(TEXT("Wait for the Asset Registry to finish scanning before compiling questlines."), Placement);
+		return false;
+	}
+	FARFilter Filter;
+	Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
+	TArray<FAssetData> Assets;
+	Registry.GetAssets(Filter, Assets);
+	TMap<FSoftObjectPath, TStrongObjectPtr<UQuestlineGraph>> Readbacks;
+	const auto ReadSavedGraph = [&](const UQuestlineGraph* Loaded) -> const UQuestlineGraph*
+	{
+		if (!Loaded || !Loaded->GetOutermost()->IsDirty()) return Loaded;
+		const FSoftObjectPath Path(Loaded);
+		if (const auto* Snapshot = Readbacks.Find(Path)) return Snapshot->Get();
+		return Readbacks.Add(Path, TStrongObjectPtr<UQuestlineGraph>(
+			LoadSavedQuestline(Registry.GetAssetByObjectPath(Path, true)))).Get();
+	};
+
+	auto PublishedByGraph = [Identity](const UQuestlineGraph& Graph)
+	{
+		return Graph.GetCompiledIdentityTag() == Identity && Graph.HasPublishedIdentity();
+	};
+	auto PublishedOnDisk = [Identity](const FAssetData& Asset)
+	{
+		if (Asset.GetTagValueRef<FName>(TEXT("CompiledIdentityTag")) != Identity) return false;
+		TArray<FString> Tags;
+		Asset.GetTagValueRef<FString>(TEXT("CompiledQuestTags")).ParseIntoArray(Tags, TEXT("|"));
+		return Tags.ContainsByPredicate([Identity](const FString& Tag) { return FName(*Tag) == Identity; });
+	};
+	const bool bOwnPublishedID = PublishedByGraph(Source) || PublishedOnDisk(Registry.GetAssetByObjectPath(SourcePath, true));
+
+	auto ClaimsDirectly = [&](const FAssetData& Asset)
+	{
+		return PublishedOnDisk(Asset) ||
+			FQuestTagComposer::MakeIdentityTag(SanitizeTagSegment(Asset.GetTagValueRef<FString>(TEXT("QuestlineEffectiveID"))), {}) == Identity;
+	};
+	auto ReservesPlacement = [&](const FAssetData& Asset)
+	{
+		TArray<FString> Owners, Placements;
+		Asset.GetTagValueRef<FString>(TEXT("CompiledPlacementOwners")).ParseIntoArray(Owners, TEXT("|"));
+		FString Key, Value;
+		for (const FString& Owner : Owners)
+		{
+			if (!Owner.Split(TEXT("="), &Key, &Value) || FName(Key) != Identity) continue;
+			const FSoftObjectPath OwnerPath(Value);
+			return OwnerPath != SourcePath && OwnerPath.ResolveObject() != &Source;
+		}
+		// Older assets kept contextual placement IDs but omitted the source path. Find the exact
+		// compiled placement's authored link in the saved parent if the child never published alone.
+		if (bOwnPublishedID) return false;
+		Asset.GetTagValueRef<FString>(TEXT("CompiledPlacementIdentities")).ParseIntoArray(Placements, TEXT("|"));
+		return Placements.ContainsByPredicate([&](const FString& Pair)
+		{
+			if (!Pair.Split(TEXT("="), &Key, &Value) || FName(Value) != Identity) return false;
+			const UQuestlineGraph* Parent = ReadSavedGraph(Cast<UQuestlineGraph>(Asset.GetAsset()));
+			const auto* Placement = Parent ? Parent->GetCompiledNodes().FindRef(FName(Key)).Get() : nullptr;
+			if (!Placement) return true;
+			const FSoftObjectPath OwnerPath = FindLegacyPlacementSource(*Parent, Asset.GetSoftObjectPath(), *Placement, ReadSavedGraph);
+			if (OwnerPath != SourcePath && OwnerPath.ResolveObject() != &Source) return true;
+
+			// A saved draft can retarget the same wrapper GUID without republishing it. Confirm the
+			// candidate against the children frozen in the compiled placement, not merely the wrapper's pin.
+			TSet<FGuid> PublishedChildren;
+			const FString PlacementPrefix = Key + TEXT(".");
+			for (const auto& [ChildTag, Child] : Parent->GetCompiledNodes())
+			{
+				if (!Child || !ChildTag.ToString().StartsWith(PlacementPrefix)) continue;
+				const FGuid Authored = Child->GetAuthoredNodeGuid();
+				if (Authored.IsValid() && Child->GetQuestGuid() == CombineGuids(Placement->GetQuestGuid(), Authored))
+					PublishedChildren.Add(Authored);
+			}
+			if (PublishedChildren.IsEmpty()) return true;
+
+			const auto CanOwnPlacement = [&PublishedChildren](const UQuestlineGraph& Graph)
+			{
+				TSet<FGuid> Remaining = PublishedChildren;
+				TArray<const UEdGraph*> Levels{ Graph.QuestlineEdGraph.Get() };
+				while (!Levels.IsEmpty() && !Remaining.IsEmpty())
+				{
+					const UEdGraph* Level = Levels.Pop(EAllowShrinking::No);
+					if (!Level) continue;
+					for (const UEdGraphNode* Node : Level->Nodes)
+					{
+						if (const auto* QuestNode = Cast<UQuestlineNodeBase>(Node))
+							Remaining.Remove(QuestNode->QuestGuid);
+						if (const auto* Inline = Cast<UQuestlineNode_Quest>(Node)) Levels.Add(Inline->GetInnerGraph());
+					}
+				}
+				return Remaining.IsEmpty();
+			};
+			const auto* SavedSource = Registry.GetAssetByObjectPath(SourcePath, true).IsValid() ? ReadSavedGraph(&Source) : &Source;
+			if (!SavedSource || !CanOwnPlacement(*SavedSource)) return true;
+
+			// Source Data preserves authored identities. If a second asset matches the same evidence,
+			// leave the legacy reservation intact until the parent is successfully republished.
+			for (const FAssetData& OtherAsset : Assets)
+			{
+				if (OtherAsset.GetSoftObjectPath() == SourcePath) continue;
+				const auto* Other = Cast<UQuestlineGraph>(OtherAsset.GetAsset());
+				if (!Other || Other == &Source) continue;
+				const auto* SavedOther = Registry.GetAssetByObjectPath(OtherAsset.GetSoftObjectPath(), true).IsValid()
+					? ReadSavedGraph(Other) : Other;
+				if (!SavedOther || CanOwnPlacement(*SavedOther)) return true;
+			}
+			return false;
+		});
+	};
+
+	for (const FAssetData& Asset : Assets)
+	{
+		const FSoftObjectPath Path = Asset.GetSoftObjectPath();
+		const auto* Loaded = Cast<UQuestlineGraph>(Path.ResolveObject());
+		const FAssetData OnDisk = Loaded ? Registry.GetAssetByObjectPath(Path, true) : Asset;
+		if (Path != SourcePath && (ClaimsDirectly(Asset) || ClaimsDirectly(OnDisk) ||
+			(Loaded && (PublishedByGraph(*Loaded) ||
+				FQuestTagComposer::MakeIdentityTag(SanitizeTagSegment(Loaded->GetEffectiveID()), {}) == Identity))))
+		{
+			return Reject(Path);
+		}
+		if (Loaded)
+		{
+			if (const FSoftObjectPath* Owner = Loaded->CompiledPlacementOwners.Find(Identity))
+			{
+				if (*Owner != SourcePath && Owner->ResolveObject() != &Source) return Reject(Path);
+			}
+		}
+		if (ReservesPlacement(Asset) || ReservesPlacement(OnDisk)) return Reject(Path);
+	}
+
+	// ── Validate questline-level rewards against the graph's top-level Exit outcomes ──
+	// QuestlineRewards is keyed by outcome tag; each key MUST correspond to a top-level Exit's OutcomeTag on this graph.
+	// A stale key (its Exit was retyped/removed) would silently grant nothing at runtime - refuse it at compile so the
+	// designer fixes the key (re-picking preserves the reward values). Gather this graph's root-scope Exit outcomes once,
+	// then check every authored key against them.
+	if (Source.QuestlineRewards.Num() > 0)
+	{
+		TSet<FGameplayTag> TopLevelExitOutcomes;
+		for (UEdGraphNode* Node : Source.QuestlineEdGraph->Nodes)
+		{
+			if (const UQuestlineNode_Exit* ExitNode = Cast<UQuestlineNode_Exit>(Node))
+			{
+				if (ExitNode->OutcomeTag.IsValid()) TopLevelExitOutcomes.Add(ExitNode->OutcomeTag);
+			}
+		}
+		// Any-Outcome is a valid key that is NEVER an Exit outcome (it means "on every completion, regardless of
+		// outcome"). Treat it as always-current so it isn't flagged as drift. Matches the details panel's picker + stale check.
+		TopLevelExitOutcomes.Add(TAG_Outcome_AnyOutcome.GetTag());
+
+		for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : Source.QuestlineRewards)
+		{
+			// An entry grants through its inline rewards, its referenced sets, or both, the same two questions
+			// HarvestQuestlineRewards asks. Checking only the inline array let an entry holding only sets, on a stale key,
+			// compile clean and then never grant.
+			if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
+			if (!TopLevelExitOutcomes.Contains(Pair.Key))
+			{
+				AddError(FString::Printf(
+					TEXT("[%s] Questline-level rewards are keyed on outcome '%s', but no top-level Exit node on this questline "
+						 "resolves with that outcome. Re-key the reward entry to a current Exit outcome (its rewards carry over), "
+						 "or remove it."),
+					*Prefix, *Pair.Key.ToString()), Placement);
+				return false;
+			}
+		}
+	}
+
+	CompileIdentityOwners.Add(Identity, SourcePath);
+	return true;
+}
+
 bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_Compile);
+    bVerifiedByNameOnly = false;
+
+    bHasErrors = false;
+    Messages.Reset();
+    NumErrors = 0;
+    NumWarnings = 0;
+    DetectedTagRenames.Reset();
+    RootGraph = InGraph;
+
+    ON_SCOPE_EXIT
+    {
+        if (!InGraph || !bHasErrors) return;
+
+        TArray<FString> Errors;
+        for (const TSharedRef<FTokenizedMessage>& Message : Messages)
+        {
+            if (Message->GetSeverity() == EMessageSeverity::Error) Errors.Add(Message->ToText().ToString());
+        }
+
+        if (InGraph->LastCompileErrors != Errors)
+        {
+            InGraph->LastCompileErrors = MoveTemp(Errors);
+            InGraph->MarkPackageDirty();
+        }
+    };
+
     if (!InGraph || !InGraph->QuestlineEdGraph)
     {
         AddError(TEXT("Invalid graph asset. QuestlineEdGraph is null."));
         return false;
     }
 
-	TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_Compile);
-
-    bHasErrors = false;
-    Messages.Empty();
-    NumErrors = 0;
-    NumWarnings = 0;
-    RootGraph = InGraph;
+    const UPackage* SourcePackage = InGraph->GetOutermost();
+    const bool bCanPublish = SourcePackage != GetTransientPackage() && !SourcePackage->HasAnyFlags(RF_Transient)
+        && FPackageName::IsValidLongPackageName(SourcePackage->GetName());
+    auto& Editor = ISimpleQuestEditorModule::Get();
+    const bool bOwnsBatch = bCanPublish && Editor.BeginStandaloneCompileBatch();
+    ON_SCOPE_EXIT { if (bOwnsBatch) Editor.EndCompileBatch(); };
 
 	// A running play session keeps the compile it started with - the manager holds the previous instances and rewards, and
 	// only the next session sees this one. Say so, because from the viewport nothing changed and that reads as a failed
@@ -546,7 +869,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	}
 
 	// Derive the effective questline ID; designer override takes priority, asset name is the fallback
-	const FString TagPrefix = SanitizeTagSegment(InGraph->QuestlineID.IsEmpty() ? InGraph->GetName() : InGraph->QuestlineID);
+	const FString TagPrefix = SanitizeTagSegment(InGraph->GetEffectiveID());
 
 	// A QuestlineID of only whitespace is NOT IsEmpty(), so the asset-name fallback above never fires - and the sanitizer
 	// trims it away to nothing. An empty prefix composes the tag "SimpleQuest.Questline." which the engine rejects for its
@@ -562,65 +885,10 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 		return false;
 	}
 
-    // Validate that no other questline asset shares this effective ID
-    IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
-    TArray<FAssetData> AllQuestlineGraphs;
-    FARFilter Filter;
-    Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
-    Filter.bRecursiveClasses = true;
-    AssetRegistry.GetAssets(Filter, AllQuestlineGraphs);
+    const FName RootAssetIdentityName = FQuestTagComposer::MakeIdentityTag(TagPrefix, {});
+	CompileIdentityOwners.Reset();
+	if (!ValidateIdentityOwner(*InGraph, TagPrefix)) return false;
 
-    for (const FAssetData& Asset : AllQuestlineGraphs)
-    {
-        if (Asset.GetObjectPathString() == InGraph->GetPathName()) continue;
-        FAssetTagValueRef TagValue = Asset.TagsAndValues.FindTag(TEXT("QuestlineEffectiveID"));
-        if (TagValue.IsSet() && SanitizeTagSegment(TagValue.GetValue()) == TagPrefix)
-        {
-            AddError(FString::Printf(
-                TEXT("QuestlineID '%s' is already used by '%s'. Set a unique QuestlineID on one of these assets to resolve the conflict."),
-                *TagPrefix,
-                *Asset.GetObjectPathString()));
-            return false;
-        }
-    }
-
-	// ── Validate questline-level rewards against the graph's top-level Exit outcomes ──
-	// QuestlineRewards is keyed by outcome tag; each key MUST correspond to a top-level Exit's OutcomeTag on this graph.
-	// A stale key (its Exit was retyped/removed) would silently grant nothing at runtime - refuse it at compile so the
-	// designer fixes the key (re-picking preserves the reward values). Gather this graph's root-scope Exit outcomes once,
-	// then check every authored key against them.
-	if (InGraph->QuestlineRewards.Num() > 0)
-	{
-		TSet<FGameplayTag> TopLevelExitOutcomes;
-		for (UEdGraphNode* Node : InGraph->QuestlineEdGraph->Nodes)
-		{
-			if (const UQuestlineNode_Exit* ExitNode = Cast<UQuestlineNode_Exit>(Node))
-			{
-				if (ExitNode->OutcomeTag.IsValid()) TopLevelExitOutcomes.Add(ExitNode->OutcomeTag);
-			}
-		}
-		// Any-Outcome is a valid key that is NEVER an Exit outcome (it means "on every completion, regardless of
-		// outcome"). Treat it as always-current so it isn't flagged as drift. Matches the details panel's picker + stale check.
-		TopLevelExitOutcomes.Add(TAG_Outcome_AnyOutcome.GetTag());
-
-		for (const TPair<FGameplayTag, FQuestRewardSet>& Pair : InGraph->QuestlineRewards)
-		{
-			// An entry grants through its inline rewards, its referenced sets, or both, the same two questions
-			// HarvestQuestlineRewards asks. Checking only the inline array let an entry holding only sets, on a stale key,
-			// compile clean and then never grant.
-			if (Pair.Value.Rewards.IsEmpty() && Pair.Value.RewardSets.IsEmpty()) continue;
-			if (!TopLevelExitOutcomes.Contains(Pair.Key))
-			{
-				AddError(FString::Printf(
-					TEXT("[%s] Questline-level rewards are keyed on outcome '%s', but no top-level Exit node on this questline "
-						 "resolves with that outcome. Re-key the reward entry to a current Exit outcome (its rewards carry over), "
-						 "or remove it."),
-					*TagPrefix, *Pair.Key.ToString()));
-				return false;
-			}
-		}
-	}
-    
     UE_LOG(LogSimpleQuestCompiler, Log, TEXT("Compile: starting '%s' (prefix='%s')"),
         *InGraph->GetName(),
         *TagPrefix);
@@ -635,7 +903,6 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
         }
     }
 	CurrentOuterGuidChain = FGuid();
-    DetectedTagRenames.Empty();
 
 	// Clear parallel-path tracking so a fresh compile doesn't inherit stale data from a prior compile.
 	DirectReachesByDest.Empty();
@@ -655,8 +922,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	CompiledFingerprint(InGraph, PreCompileFingerprint);
 	const bool bPackageWasDirtyBeforeCompile = InGraph->GetPackage() && InGraph->GetPackage()->IsDirty();
 
-	// Verbose-only: capture each compiled node's saved properties as text NOW, while the previous compile's nodes are
-	// still alive. After the teardown below they are gone, and a checksum delta on its own cannot name a field.
+	// Capture the previous property values before the publish step moves those nodes out of the asset.
 	TMap<FName, FString> PreCompileNodeText;
 	if (UE_LOG_ACTIVE(LogSimpleQuestCompiler, Verbose))
 	{
@@ -666,44 +932,17 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 		}
 	}
 
-	// Move the previous compile's subobjects out of the graph before dropping them. They survive until the next GC, and
-	// the new pass names its nodes deterministically from their tags - so without this, every recompile would collide
-	// with its own predecessor and UE would silently uniquify the name, reintroducing the churn this exists to remove.
-	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Stale : InGraph->CompiledNodes)
-	{
-		if (UQuestNodeBase* Node = Stale.Value)
-		{
-			Node->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty);
-		}
-	}
-
-	// Questline-level rewards are outered to the graph itself, so they outlive the map that references them exactly as the
-	// nodes do, and their now-stable names would collide with the next compile's.
-	for (const TPair<FName, FQuestCompiledQuestlineRewards>& StaleGraph : InGraph->CompiledQuestlineRewards)
-	{
-		for (const TPair<FGameplayTag, FQuestRewardSet>& StaleSet : StaleGraph.Value.RewardsByOutcome)
-		{
-			for (const TObjectPtr<UQuestRewardBase>& StaleReward : StaleSet.Value.Rewards)
-			{
-				if (StaleReward)
-				{
-					StaleReward->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty);
-				}
-			}
-		}
-	}
-
-	InGraph->CompiledNodes.Empty(); 
-	InGraph->CompiledQuestlineRewards.Empty();
-	InGraph->EntryNodeTags.Empty();
-	InGraph->CompiledQuestTags.Empty();
-	InGraph->CompiledNodeAliases.Empty();
-	InGraph->EntryDeactivatedActivateTags.Empty();
-	InGraph->EntryDeactivatedDeactivateTags.Empty();
-	AllCompiledNodes.Empty();
-	UtilityNodeKeyMap.Empty();
+	// Stage subobjects separately, in the asset's localization package. Keep the published objects there
+	// under their existing names until validation has accepted the whole candidate.
+	TStrongObjectPtr<UQuestlineGraph> Pending(NewObject<UQuestlineGraph>(InGraph, NAME_None, RF_Transient));
+	TGuardValue<UQuestlineGraph*> PendingScope(PendingGraph, Pending.Get());
+	AllCompiledNodes.Reset();
+	AllCompiledEditorNodes.Reset();
+	AllCompiledQuestTags.Reset();
 	CompiledAliasFNamesByContextualTag.Empty();
-	RootGraph = InGraph;
+	GraphExitRoutes.Reset();
+	EntryDeactivationsByScope.Reset();
+	LinkedAssetIdentities.Reset();
 
 	// Compose the root asset's identity tag (SimpleQuest.Questline.<AssetSegment>) so any Exit visited at
 	// the root asset's root scope can attribute its graph-resolution publish to this asset. Save/restore
@@ -713,22 +952,19 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	// PublishGraphResolutions WSV write to land at a registered fact tag rather than no-op on an unregistered
 	// one. The per-outcome path facts need the same treatment and cannot be expanded from the identity alone,
 	// because which outcomes exist is a property of this graph's Exits.
-	const FName RootAssetIdentityName = FQuestTagComposer::MakeIdentityTag(TagPrefix, {});
 	AllCompiledQuestTags.Add(RootAssetIdentityName);
 	RegisterAssetIdentityPathFacts(InGraph, RootAssetIdentityName, AllCompiledQuestTags);
-	CurrentAssetIdentityTag = UGameplayTagsManager::Get().RequestGameplayTag(RootAssetIdentityName, false);
+	CurrentAssetIdentityName = RootAssetIdentityName;
 
 	// Stamp it on the asset as well, so consumers read the identity rather than rebuilding it. TagPrefix has already been
 	// through SanitizeQuestlineTagSegment and the empty-ID asset-name fallback - neither of which runtime code can
 	// perform - so a recomposed identity elsewhere can only be right by coincidence.
-	InGraph->CompiledIdentityTag = RootAssetIdentityName;
+	Pending->CompiledIdentityTag = RootAssetIdentityName;
 
 	// Resolve the root scope's replay setting once and stamp it, so the runtime can read a resolved bool instead of
 	// re-deriving one from the authored tri-state it cannot resolve. The inner compile below takes the same value.
 	const bool RootResettable = ResolveResettable(InGraph->GetResettableReplay(), false);
-	InGraph->bCompiledResettableReplay = RootResettable;
-	
-	CurrentAssetIdentityTag = UGameplayTagsManager::Get().RequestGameplayTag(RootAssetIdentityName, false);
+	Pending->bCompiledResettableReplay = RootResettable;
 
     // Refresh outcome pins on all step nodes so that changes to outcomes on an objective class are reflected without
     // the designer having to touch ObjectiveClass again.
@@ -753,26 +989,49 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 		nullptr,
 		RootResettable);
 	
-	InGraph->EntryNodeTags = EntryTags;
+	Pending->EntryNodeTags = MoveTemp(EntryTags);
+	EntryDeactivationsByScope.RemoveAndCopyValue(TagPrefix, Pending->EntryDeactivateNodeTags);
 
 	// Both of these read the WHOLE compiled set, so they belong here rather than inside CompileGraph - that recurses
 	// once per linked asset, and running them there walked an ever-growing accumulation on every pass.
 	AssignAuthoredPositions();
 	SortRoutingByAuthoredOrder();
+	EmitParallelPathWarnings();
 
-	InGraph->CompiledNodes = MoveTemp(AllCompiledNodes);
-    InGraph->CompiledEditorNodes = MoveTemp(AllCompiledEditorNodes);
-    InGraph->CompiledQuestTags = MoveTemp(AllCompiledQuestTags);
+	Pending->CompiledNodes = MoveTemp(AllCompiledNodes);
+	Pending->CompiledEditorNodes = MoveTemp(AllCompiledEditorNodes);
+	Pending->CompiledQuestTags = MoveTemp(AllCompiledQuestTags);
+	if (bHasErrors) return false;
+
+	for (const auto& [Tag, Node] : Pending->CompiledNodes)
+	{
+		if (!Node) continue;
+		if (const FName* OldTag = OldTagsByGuid.Find(Node->GetQuestGuid()); OldTag && *OldTag != Tag
+			&& Editor.IsTagRenameAwaitingPublication(*InGraph, *OldTag))
+		{
+			AddError(FString::Printf(TEXT("Cannot publish '%s': the previous rename to '%s' is still waiting for DefaultGameplayTags.ini. Restore write access and compile again."),
+				*Tag.ToString(), *OldTag->ToString()), Pending->CompiledEditorNodes.FindRef(Tag));
+		}
+		const UQuestNodeBase* Previous = InGraph->GetCompiledNodes().FindRef(Tag).Get();
+		if (Previous && Previous->GetQuestGuid() == Node->GetQuestGuid()) continue;
+		if ((Previous && Previous->GetQuestGuid().IsValid()))
+		{
+			AddError(FString::Printf(TEXT("Cannot publish '%s': its canonical tag belongs to another node or redirects old references."),
+				*Tag.ToString()), Pending->CompiledEditorNodes.FindRef(Tag));
+		}
+	}
+	if (bHasErrors) return false;
 	
 	// This graph's own questline-level rewards, harvested under its root identity (linked children are harvested
 	// separately inside the LinkedQuestline recursion below, each under its own inner identity).
-	HarvestQuestlineRewards(InGraph, InGraph, RootAssetIdentityName);
+	HarvestQuestlineRewards(InGraph, Pending.Get(), RootAssetIdentityName);
 
 	// This graph's OWN Entry-node Deactivated routing. The output-wiring loop handles the same pin for inner graphs
 	// wrapped by a Quest container or a LinkedQuestline placement, landing it on those nodes' instances - a top-level
 	// graph has no instance at its identity tag to carry it, so it is filed on the asset and dispatched by identity.
 	// TagPrefix unqualified here, not TagPrefix + label: the root graph's own nodes compile directly under it.
-	MergeEntryDeactivatedRouting(InGraph->QuestlineEdGraph, TagPrefix, VisitedAssetPaths, InGraph->EntryDeactivatedActivateTags, InGraph->EntryDeactivatedDeactivateTags);
+	MergeEntryDeactivatedRouting(InGraph->QuestlineEdGraph, TagPrefix, VisitedAssetPaths,
+		Pending->EntryDeactivatedActivateTags, Pending->EntryDeactivatedDeactivateTags);
 
 	// Flatten contextual→alias map into the persisted pairs array. One entry per (Contextual, Alias) pair so a node with
 	// N aliases produces N entries; nodes without aliases (top-level, no LinkedQuestline ancestors) produce none.
@@ -783,44 +1042,56 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 			FQuestCompiledNodeAlias Pair;
 			Pair.ContextualFName = Entry.Key;
 			Pair.AliasFName = AliasFName;
-			InGraph->CompiledNodeAliases.Add(Pair);
+			Pending->CompiledNodeAliases.Add(Pair);
 		}
 	}
-	InGraph->OutwardSetterGroupTags = CompiledSetterGroupTags.Array();
-	InGraph->ListenerGroupTags = CompiledListenerGroupTags.Array();
-	
-    // Detect renames via GUID bridge
-    DetectAndRecordTagRenames(InGraph, OldTagsByGuid);
+	Pending->OutwardSetterGroupTags = CompiledSetterGroupTags.Array();
+	Pending->ListenerGroupTags = CompiledListenerGroupTags.Array();
 
-	// Name each compiled subobject from its own registry key rather than letting NewObject auto-number it. UE's default
-	// naming draws from a per-class counter that keeps advancing, so an unchanged graph produced QuestStep_12 on one
-	// compile and QuestStep_47 on the next - different export tables, a rewritten .uasset, and a binary diff on a graph
-	// nobody touched. The key is unique per compiled node by construction, so it is both stable and collision-free.
-	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Compiled : InGraph->CompiledNodes)
+	// Walk compiled placements after inline expansion. Only unconditional
+	// synchronous paths are errors. Conditional edges remain runtime decisions.
+	TSet<FName> Visited;
+	TArray<FName> Active;
+	const auto& Definitions = Pending->GetCompiledNodes();
+	auto Walk = [&](auto&& Self, FName Key) -> bool
 	{
-		if (UQuestNodeBase* Node = Compiled.Value)
+		if (Visited.Contains(Key)) return true;
+		const auto* Node = Definitions.FindRef(Key).Get();
+		if (!Node || !Node->ForwardsImmediately() || !Node->GetPrerequisiteExpression().IsAlways()) return true;
+		if (Active.Contains(Key))
 		{
-			const FString StableName = Compiled.Key.ToString().Replace(TEXT("."), TEXT("_"));
-			if (Node->GetFName() != FName(*StableName))
-			{
-				Node->Rename(*StableName, nullptr, REN_DontCreateRedirectors | REN_DoNotDirty);
-			}
+			Active.Add(Key);
+			AddError(TEXT("Unconditional forward cycle: ") + FString::JoinBy(Active, TEXT(" -> "), [](FName K){ return K.ToString(); }));
+			return false;
 		}
+		Active.Add(Key);
+		for (FName Next : Node->GetNextNodesOnForward()) if (!Self(Self, Next)) return false;
+		Active.Pop(EAllowShrinking::No);
+		Visited.Add(Key);
+		return true;
+	};
+	for (const auto& Pair : Definitions) if (!Walk(Walk, Pair.Key)) return false;
+	RefuseOverlappingExitAttribution(Pending.Get());
+	if (bHasErrors) return false;
+	DetectAndRecordTagRenames(Pending.Get(), OldTagsByGuid);
+	if (!PublishCompiledGraph(*InGraph, *Pending))
+	{
+		DetectedTagRenames.Reset();
+		return false;
 	}
 
-	RegisterCompiledTags(InGraph);
 	// Phase 1 of container lifecycle alignment - compute structural reachability data so the downstream
 	// lifecycle methods (SetQuestLive auto-propagation, path-aware giver gate, etc.) can branch on
 	// structural containment rather than re-deriving it at runtime.
 	ComputeContainerReachability(InGraph);
 	BuildRewardManifest(InGraph);
-	// Reads only - no compiled state written, so the fingerprint window below is unaffected.
-	RefuseOverlappingExitAttribution(InGraph);
 
 	// Stamp the authoring input's checksum BEFORE the comparison below, so it sits inside the compared window: a source
 	// edit moves the hash, the comparison sees it, and the asset dirties. Outside the window it would silently diverge
 	// from what was saved and the status icon would report stale forever.
 	InGraph->CompiledSourceHash = ComputeSourceHash(InGraph);
+	const bool bClearedCompileErrors = !InGraph->LastCompileErrors.IsEmpty();
+	InGraph->LastCompileErrors.Reset();
 	
 	// Dirty the package only if the compile actually produced something different. Two ordering constraints, both of them
 	// load-bearing. It must come AFTER the naming pass, because only then do old and new nodes share names and the object
@@ -851,7 +1122,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	{
 		// Nothing observable changed. The subobjects are fresh instances but byte-identical in content, so a save would
 		// write the same file - marking the asset dirty would only prompt the user to re-save what they already have.
-		Package->SetDirtyFlag(bPackageWasDirtyBeforeCompile);
+		Package->SetDirtyFlag(bPackageWasDirtyBeforeCompile || bClearedCompileErrors);
 	}
 	
     UE_LOG(LogSimpleQuestCompiler, Log, TEXT("Compile: '%s' finished - %d node(s), %d tag(s), %d error(s), %d warning(s)"),
@@ -861,9 +1132,141 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
         NumErrors,
         NumWarnings);
 
-	EmitParallelPathWarnings();
-	
-    return !bHasErrors;
+    if (bOwnsBatch)
+    {
+        Editor.RecordCompiledTagRenames(*InGraph, GetDetectedRenames());
+        Editor.AccumulateCompiledDisplay(InGraph);
+    }
+    return true;
+}
+
+bool FQuestlineGraphCompiler::PublishCompiledGraph(UQuestlineGraph& Asset, UQuestlineGraph& Pending)
+{
+	auto VisitRewards = [](const UQuestlineGraph& Graph, auto Visit)
+	{
+		for (const auto& [Identity, Rewards] : Graph.CompiledQuestlineRewards)
+		{
+			for (const auto& [Outcome, Set] : Rewards.RewardsByOutcome)
+			{
+				for (UQuestRewardBase* Reward : Set.Rewards)
+				{
+					if (Reward) Visit(Reward);
+				}
+			}
+		}
+	};
+	TSet<UObject*> Previous;
+	for (const auto& [Tag, Node] : Asset.CompiledNodes)
+	{
+		if (Node && Node->GetOuter() == &Asset) Previous.Add(Node.Get());
+	}
+	VisitRewards(Asset, [&](UObject* Reward) { if (Reward->GetOuter() == &Asset) Previous.Add(Reward); });
+
+	// Reuse the compiled exports' stable names. Check the entire destination before moving any published object.
+	TArray<TPair<FName, UObject*>> Exports;
+	for (const auto& [Tag, Node] : Pending.CompiledNodes)
+	{
+		if (Node) Exports.Emplace(FName(Tag.ToString().Replace(TEXT("."), TEXT("_"))), Node.Get());
+	}
+	VisitRewards(Pending, [&](UObject* Reward) { Exports.Emplace(Reward->GetFName(), Reward); });
+
+	constexpr ERenameFlags Flags = REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional;
+	TSet<FName> Names;
+	for (const auto& [Name, Object] : Exports)
+	{
+		UObject* Existing = FindObjectFast<UObject>(&Asset, Name);
+		if (Names.Contains(Name) || (Existing && !Previous.Contains(Existing)))
+		{
+			AddError(FString::Printf(TEXT("Cannot publish '%s': compiled subobject name '%s' is already in use."),
+				*Asset.GetName(), *Name.ToString()));
+			return false;
+		}
+		if (!Object->Rename(nullptr, &Asset, Flags | REN_Test))
+		{
+			AddError(FString::Printf(TEXT("Cannot publish '%s': compiled subobject '%s' cannot move into the asset."),
+				*Asset.GetName(), *Name.ToString()));
+			return false;
+		}
+		Names.Add(Name);
+	}
+
+	for (UObject* Object : Previous)
+	{
+		if (!Object->Rename(nullptr, GetTransientPackage(), Flags | REN_Test))
+		{
+			AddError(FString::Printf(TEXT("Cannot publish '%s': previous subobject '%s' is still loading."),
+				*Asset.GetName(), *Object->GetName()));
+			return false;
+		}
+	}
+
+	// Resolve the candidate locally. The compiler override owns publication of the finished asset.
+	UPackage* Package = Asset.GetPackage();
+	const bool bHasRegistry = Package && Package != GetTransientPackage() && !Package->HasAnyFlags(RF_Transient);
+	if (!MaterializeGraphIdentities(Pending, bHasRegistry || VerificationCopy)) return false;
+
+	struct FExportLocation
+	{
+		UObject* Object;
+		UObject* Outer;
+		FName Name;
+	};
+	TArray<FExportLocation> Relocated;
+	Relocated.Reserve(Previous.Num() + Exports.Num());
+	const bool bRecordTransaction = GUndo && Asset.HasAnyFlags(RF_Transactional);
+	const ERenameFlags MoveFlags = bRecordTransaction ? REN_DontCreateRedirectors | REN_DoNotDirty : Flags;
+	if (bRecordTransaction)
+	{
+		// The compiled object pointers and their Outer/name changes must be restored by the same edit transaction.
+		Asset.Modify(false);
+	}
+	auto Move = [&](UObject* Object, UObject* Outer, FName Name)
+	{
+		const FExportLocation Original{Object, Object->GetOuter(), Object->GetFName()};
+		if (bRecordTransaction) Object->SetFlags(RF_Transactional);
+		if ((Name.IsNone() || !FindObjectFast<UObject>(Outer, Name))
+			&& Object->Rename(Name.IsNone() ? nullptr : *Name.ToString(), Outer, MoveFlags))
+		{
+			Relocated.Add(Original);
+			return true;
+		}
+
+		for (int32 Index = Relocated.Num() - 1; Index >= 0; --Index)
+		{
+			const FExportLocation& Prior = Relocated[Index];
+			const bool bRestored = Prior.Object->Rename(*Prior.Name.ToString(), Prior.Outer, Flags);
+			ensureMsgf(bRestored, TEXT("Could not restore the compiled export '%s'."), *Prior.Name.ToString());
+		}
+		AddError(FString::Printf(TEXT("Cannot publish '%s': cannot move compiled subobject '%s'."),
+			*Asset.GetName(), *Original.Name.ToString()));
+		return false;
+	};
+	for (UObject* Object : Previous)
+	{
+		if (!Move(Object, GetTransientPackage(), NAME_None)) return false;
+	}
+	for (const auto& [Name, Object] : Exports)
+	{
+		if (!Move(Object, &Asset, Name)) return false;
+	}
+
+	Asset.CompiledPlacementOwners = CompileIdentityOwners;
+	Asset.CompiledPlacementOwners.Remove(Pending.CompiledIdentityTag);
+	Asset.CompiledIdentityTag = Pending.CompiledIdentityTag;
+	Asset.bCompiledResettableReplay = Pending.bCompiledResettableReplay;
+	Asset.CompiledNodes = MoveTemp(Pending.CompiledNodes);
+	Asset.CompiledEditorNodes = MoveTemp(Pending.CompiledEditorNodes);
+	Asset.CompiledQuestTags = MoveTemp(Pending.CompiledQuestTags);
+	Asset.CompiledQuestlineRewards = MoveTemp(Pending.CompiledQuestlineRewards);
+	Asset.CompiledNodeAliases = MoveTemp(Pending.CompiledNodeAliases);
+	Asset.EntryNodeTags = MoveTemp(Pending.EntryNodeTags);
+	Asset.EntryDeactivateNodeTags = MoveTemp(Pending.EntryDeactivateNodeTags);
+	Asset.EntryDeactivatedActivateTags = MoveTemp(Pending.EntryDeactivatedActivateTags);
+	Asset.EntryDeactivatedDeactivateTags = MoveTemp(Pending.EntryDeactivatedDeactivateTags);
+	Asset.OutwardSetterGroupTags = MoveTemp(Pending.OutwardSetterGroupTags);
+	Asset.ListenerGroupTags = MoveTemp(Pending.ListenerGroupTags);
+    RegisterCompiledTags(&Asset);
+	return true;
 }
 
 
@@ -879,6 +1282,22 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 	TArray<FString>& VisitedAssetPaths, TMap<FName, FQuestEntryRouteList>* OutEntryTagsByPath, bool bIncomingResettable)		
 {
     if (!Graph) return {};
+
+    for (UEdGraphNode* Node : Graph->Nodes)
+    {
+        if (!Node) continue;
+        for (UEdGraphPin* Pin : Node->Pins)
+        {
+            if (!Pin || !QuestTopology::OverCapacity(*Pin, Pin->LinkedTo.Num())) continue;
+            AddError(FString::Printf(TEXT("Multiple prerequisite sources on %s.%s (%s)"),
+                *Node->GetPathName(), *Pin->PinName.ToString(), *TagPrefix), Node);
+            return {};
+        }
+    }
+
+    const auto* AssetRoot = Cast<UQuestlineGraph>(Graph->GetOuter());
+	if (AssetRoot) ActivePlacementPrefixes.Add(AssetRoot, TagPrefix);
+	ON_SCOPE_EXIT { if (AssetRoot) ActivePlacementPrefixes.Remove(AssetRoot); };
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_CompileGraph);
 	
@@ -926,16 +1345,13 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 	// ---- Collect activation group metadata for parallel-path analysis ----
 	CollectActivationGroupMetadata(Graph, TagPrefix);
 
-	// ---- Pass 2b: Forward output wiring for utility-keyed nodes that live in THIS graph ----
-	// UtilityNodeKeyMap is a compiler-wide map accumulated across recursion; iterating it unconditionally would
-	// rewrite nested utility nodes with the outer graph's TagPrefix each time recursion unwinds. Scope the loop
-	// to this graph's nodes so each utility node's forward wiring is resolved against the prefix it was born with.
+	// ---- Pass 2b: Forward output wiring for utility nodes in this graph placement ----
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
-		const FName* UtilKey = UtilityNodeKeyMap.Find(Node);
-		if (!UtilKey) continue;
+		const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
+		if (UtilKey.IsNone()) continue;
 
-		UQuestNodeBase* Inst = AllCompiledNodes.FindRef(*UtilKey);
+		UQuestNodeBase* Inst = AllCompiledNodes.FindRef(UtilKey);
 		if (!Inst) continue;
 
 		Inst->NextNodesOnForward.Empty();
@@ -958,12 +1374,15 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 			TArray<FName> ForwardTags;
 			TArray<FName> ForwardDeactivateTags;
 			TArray<FQuestBoundaryCompletion> ForwardBoundaries;
-			TArray<FQuestGraphResolution> ForwardResolutions;
-			ResolvePinToTags(ForwardPin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, ForwardTags, ForwardBoundaries, nullptr, &ForwardResolutions, &ForwardDeactivateTags);
+			auto ForwardResolutions = ResolveCompilePin(ForwardPin, TagPrefix, BoundaryCompletionsByPath,
+				VisitedAssetPaths, ForwardTags, ForwardBoundaries, nullptr, ForwardDeactivateTags);
 			for (const FName& Tag : ForwardTags) Inst->NextNodesOnForward.Add(Tag);
 			for (const FName& Tag : ForwardDeactivateTags) Inst->NextNodesToDeactivateOnForward.Add(Tag);
 			for (const FQuestBoundaryCompletion& BC : ForwardBoundaries) Inst->BoundaryCompletionsOnForward.AddUnique(BC);
-			for (const FQuestGraphResolution& Res : ForwardResolutions) Inst->ResolvedGraphsOnForward.AddUnique(Res);
+			if (!ForwardResolutions.IsEmpty())
+			{
+				GraphExitRoutes.FindOrAdd(UtilKey).Forward = MoveTemp(ForwardResolutions);
+			}
 		}
 	}
 
@@ -984,7 +1403,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_CompileNodeRegistration);
 	
-    TMap<FString, UQuestlineNode_ContentBase*> LabelMap;
+    TSet<FName> UsedLabels;
 
     for (UEdGraphNode* Node : Graph->Nodes)
     {
@@ -1004,7 +1423,8 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
             AddError(FString::Printf(TEXT("[%s] A content node has an empty label. All Quest and Step nodes must have a label before compiling."), *TagPrefix), ContentNode);
             continue;
         }
-    	if (LabelMap.Contains(Label))
+		const FName CanonicalLabel(*Label);
+		if (UsedLabels.Contains(CanonicalLabel))
     	{
     		AddError(FString::Printf(TEXT("[%s] Duplicate node label '%s'. Labels must be unique within a graph."), *TagPrefix, *Label), ContentNode);
     		continue;
@@ -1023,7 +1443,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
     		AddWarning(FString::Printf(TEXT("[%s] Node label '%s' matches a reserved tag segment - compiles to an ambiguous tag (e.g. SimpleQuest.Questline.<...>.%s). "
 				"Recommend renaming. (Warning only - compile proceeds.)"), *TagPrefix, *Label, *Label), ContentNode);
     	}
-    	LabelMap.Add(Label, ContentNode);
+		UsedLabels.Add(CanonicalLabel);
 
     	// TagName computed up-front so wrapper branches can pass it as their inner CompileGraph's container tag
     	// (see CurrentInnerContainerTag save/restore below). Originally computed after the type-cascade; moved up
@@ -1049,7 +1469,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 
     	if (UQuestlineNode_Quest* QuestEdNode = Cast<UQuestlineNode_Quest>(ContentNode))
     	{
-    		UQuest* QuestInstance = NewObject<UQuest>(RootGraph);
+            UQuest* QuestInstance = NewObject<UQuest>(PendingGraph);
     		if (QuestEdNode->GetInnerGraph())
     		{
     			TMap<FName, TArray<FQuestBoundaryCompletion>> InlineBoundaryCompletionsByPath;
@@ -1074,6 +1494,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
     			const FName PreviousContainer = CurrentInnerContainerTag;
     			CurrentInnerContainerTag = TagName;
     			QuestInstance->EntryStepTags = CompileGraph(QuestEdNode->GetInnerGraph(), InnerPrefix, InnerAliasPrefixes, InlineBoundaryCompletionsByPath, VisitedAssetPaths, &InnerEntryByPath, bNodeResettable);
+				EntryDeactivationsByScope.RemoveAndCopyValue(InnerPrefix, QuestInstance->EntryDeactivateTags);
     			CurrentInnerContainerTag = PreviousContainer;
 
     			QuestInstance->EntryStepTagsByPath = MoveTemp(InnerEntryByPath);
@@ -1087,7 +1508,14 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
                 AddError(FString::Printf(TEXT("[%s] Step node '%s' has no Objective Class assigned."), *TagPrefix, *Label), ContentNode);
                 continue;
             }
-            UQuestStep* StepInstance = NewObject<UQuestStep>(RootGraph);
+            const UClass* Objective = StepNode->ObjectiveClass.LoadSynchronous();
+            if (!Objective || !Objective->IsChildOf(UQuestObjective::StaticClass()) || Objective->HasAnyClassFlags(CLASS_Abstract))
+            {
+                AddError(FString::Printf(TEXT("[%s] Step node '%s' cannot use Objective Class '%s'. Assign a concrete Objective class."),
+                    *TagPrefix, *Label, *StepNode->ObjectiveClass.ToString()), ContentNode);
+                continue;
+            }
+            UQuestStep* StepInstance = NewObject<UQuestStep>(PendingGraph);
             StepInstance->QuestObjective = StepNode->ObjectiveClass;
             StepInstance->TargetClasses = StepNode->TargetClasses;
             StepInstance->NumberOfElements = StepNode->NumberOfElements;
@@ -1110,7 +1538,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 					*Label),
 					LinkedNode);
 				{
-					UQuest* LinkedInstance = NewObject<UQuest>(RootGraph);
+					UQuest* LinkedInstance = NewObject<UQuest>(PendingGraph);
 					LinkedInstance->bIsLinkedQuestlinePlacement = true;
 					Instance = LinkedInstance;
 				}
@@ -1131,7 +1559,9 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 				// Refresh outcome pins before reading them - the linked graph's Exit tags may have changed since this node
 				// was last edited or loaded, without triggering PostLoad/PostEditChangeProperty on the parent. Runs once
 				// per compile, per placement, which is cheap.
-				LinkedNode->RebuildOutcomePinsFromLinkedGraph();
+				// HQ-TX. Verification owns only its transient copy. Nested linked assets are read-only.
+				if (!VerificationCopy || LinkedNode->GetTypedOuter<UQuestlineGraph>() == VerificationCopy)
+					LinkedNode->RebuildOutcomePinsFromLinkedGraph();
 
 				const FString LinkedPath = LinkedGraph->GetPathName();
 				if (VisitedAssetPaths.Contains(LinkedPath))
@@ -1157,7 +1587,9 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 					continue;
 				}
 
-				UQuest* QuestInstance = NewObject<UQuest>(RootGraph);
+				const FString LinkedAssetPrefix = SanitizeTagSegment(LinkedGraph->GetEffectiveID());
+				if (!ValidateIdentityOwner(*LinkedGraph, LinkedAssetPrefix, LinkedNode)) continue;
+				UQuest* QuestInstance = NewObject<UQuest>(PendingGraph);
 				QuestInstance->bIsLinkedQuestlinePlacement = true;
 				
 				// Per-path boundary tag map for the linked graph. Keys are completion path identities as FNames (matching
@@ -1190,7 +1622,6 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 				{
 					InnerAliasPrefixes.Add(AliasPrefix + TEXT(".") + Label);
 				}
-				const FString LinkedAssetPrefix = SanitizeTagSegment(LinkedGraph->QuestlineID.IsEmpty() ? LinkedGraph->GetName() : LinkedGraph->QuestlineID);
 				InnerAliasPrefixes.Add(LinkedAssetPrefix);
 				
 				// Save/restore CurrentInnerContainerTag around the linked inner CompileGraph so nested
@@ -1198,29 +1629,28 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 				const FName PreviousContainer = CurrentInnerContainerTag;
 				CurrentInnerContainerTag = TagName;
 
-				// Save/restore CurrentAssetIdentityTag around the linked inner CompileGraph so any Exits
+				// Save/restore CurrentAssetIdentityName around the linked inner CompileGraph so any Exits
 				// inside the linked asset attribute their graph-resolution publish to the linked asset's
 				// identity tag (not the outer asset's). Symmetric save/restore with CurrentInnerContainerTag.
 				// Linked asset identity also added to AllCompiledQuestTags so its state-leaf facts get
 				// registered at module init even when the inner asset isn't auto-loaded standalone - outer
 				// asset's compile is the sole source of registration in that scenario.
-				const FGameplayTag PreviousAssetIdentity = CurrentAssetIdentityTag;
 				const FName LinkedAssetIdentityName = FQuestTagComposer::MakeIdentityTag(LinkedAssetPrefix, {});
 				AllCompiledQuestTags.AddUnique(LinkedAssetIdentityName);
 				RegisterAssetIdentityPathFacts(LinkedGraph, LinkedAssetIdentityName, AllCompiledQuestTags);
-				CurrentAssetIdentityTag = UGameplayTagsManager::Get().RequestGameplayTag(LinkedAssetIdentityName, false);
+				const TGuardValue<FName> AssetIdentityScope(CurrentAssetIdentityName, LinkedAssetIdentityName);
 
 				// Bridge the placement to its inner asset identity: the same tag HarvestQuestlineRewards files the inner
 				// questline's rewards under (below), so a query resolving this wrapper by its contextual tag can reach them.
-				QuestInstance->LinkedInnerIdentityTag = CurrentAssetIdentityTag;
+				LinkedAssetIdentities.Add(QuestInstance, LinkedAssetIdentityName);
 
 				QuestInstance->EntryStepTags = CompileGraph(LinkedGraph->QuestlineEdGraph, InnerPrefix, InnerAliasPrefixes, LinkedBoundaryCompletionsByPath, VisitedAssetPaths, &InnerEntryByPath, ResolveResettable(LinkedGraph->GetResettableReplay(), bNodeResettable));
+				EntryDeactivationsByScope.RemoveAndCopyValue(InnerPrefix, QuestInstance->EntryDeactivateTags);
 
 				// Harvest the linked questline's own questline-level rewards onto the root graph under the linked asset's
 				// identity, so they deliver/advertise at runtime even though the linked asset is never loaded then.
-				HarvestQuestlineRewards(LinkedGraph, RootGraph, LinkedAssetIdentityName);
+				HarvestQuestlineRewards(LinkedGraph, PendingGraph, LinkedAssetIdentityName);
 
-				CurrentAssetIdentityTag = PreviousAssetIdentity;
 				CurrentInnerContainerTag = PreviousContainer;
 
 				QuestInstance->EntryStepTagsByPath = MoveTemp(InnerEntryByPath);
@@ -1360,7 +1790,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
 			continue;  // Skip Monitor creation for this tag - asset is in error state.
 		}
 		
-	    UQuestPrereqRuleNode* Monitor = NewObject<UQuestPrereqRuleNode>(RootGraph);
+	    UQuestPrereqRuleNode* Monitor = NewObject<UQuestPrereqRuleNode>(PendingGraph);
 	    Monitor->GroupTag = RuleTag;
 		Monitor->AuthoredNodeGuid = Entries[0]->QuestGuid;
 
@@ -1406,12 +1836,11 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
 
     	CompiledSetterGroupTags.Add(Setter->GroupTag);
 
-    	UActivationGroupSetterNode* Inst = NewObject<UActivationGroupSetterNode>(RootGraph);
+        UActivationGroupSetterNode* Inst = NewObject<UActivationGroupSetterNode>(PendingGraph);
     	Inst->GroupTag = Setter->GroupTag;
     	Inst->AuthoredNodeGuid = Setter->QuestGuid;
 
-        const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
-        UtilityNodeKeyMap.Add(Node, UtilKey);
+        const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
         AllCompiledNodes.Add(UtilKey, Inst);
         AllCompiledEditorNodes.Add(UtilKey, Node);
 
@@ -1435,12 +1864,11 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
 
     	CompiledListenerGroupTags.Add(Getter->GroupTag);
 
-    	UActivationGroupListenerNode* Inst = NewObject<UActivationGroupListenerNode>(RootGraph);
+        UActivationGroupListenerNode* Inst = NewObject<UActivationGroupListenerNode>(PendingGraph);
     	Inst->GroupTag = Getter->GroupTag;
     	Inst->AuthoredNodeGuid = Getter->QuestGuid;
 
-    	const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
-    	UtilityNodeKeyMap.Add(Node, UtilKey);
+		const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
     	AllCompiledNodes.Add(UtilKey, Inst);
     	AllCompiledEditorNodes.Add(UtilKey, Node);
 
@@ -1473,7 +1901,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
 
     	if (UQuestlineNode_SetBlocked* BlockNode = Cast<UQuestlineNode_SetBlocked>(UtilEdNode))
     	{
-    		USetBlockedNode* Inst = NewObject<USetBlockedNode>(RootGraph);
+            USetBlockedNode* Inst = NewObject<USetBlockedNode>(PendingGraph);
     		Inst->TargetQuestTags = BlockNode->TargetQuestTags;
     		Inst->bAlsoDeactivateTargets = BlockNode->bAlsoDeactivateTargets;
     		Inst->AuthoredNodeGuid = BlockNode->QuestGuid;
@@ -1481,14 +1909,14 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
     	}
     	else if (UQuestlineNode_ClearBlocked* ClearBlockNode = Cast<UQuestlineNode_ClearBlocked>(UtilEdNode))
     	{
-    		UClearBlockedNode* Inst = NewObject<UClearBlockedNode>(RootGraph);
+            UClearBlockedNode* Inst = NewObject<UClearBlockedNode>(PendingGraph);
     		Inst->TargetQuestTags = ClearBlockNode->TargetQuestTags;
     		Inst->AuthoredNodeGuid = ClearBlockNode->QuestGuid;
     		Instance = Inst;
     	}
     	else if (UQuestlineNode_DeactivateQuest* DeactivateNode = Cast<UQuestlineNode_DeactivateQuest>(UtilEdNode))
     	{
-    		UDeactivateQuestNode* Inst = NewObject<UDeactivateQuestNode>(RootGraph);
+            UDeactivateQuestNode* Inst = NewObject<UDeactivateQuestNode>(PendingGraph);
     		Inst->TargetQuestTags = DeactivateNode->TargetQuestTags;
     		Inst->AuthoredNodeGuid = DeactivateNode->QuestGuid;
     		Instance = Inst;
@@ -1532,7 +1960,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
                 }
             }
 
-            UStartQuestlineNode* Inst = NewObject<UStartQuestlineNode>(RootGraph);
+            UStartQuestlineNode* Inst = NewObject<UStartQuestlineNode>(PendingGraph);
             Inst->Graph = StartNode->Graph;
             Inst->Params = StartNode->Params;
             Inst->AuthoredNodeGuid = StartNode->QuestGuid;
@@ -1540,13 +1968,13 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
         }
         else if (UQuestlineNode_PrereqGate* GateNode = Cast<UQuestlineNode_PrereqGate>(UtilEdNode))
         {
-            UPrereqGateNode* Inst = NewObject<UPrereqGateNode>(RootGraph);
+            UPrereqGateNode* Inst = NewObject<UPrereqGateNode>(PendingGraph);
             Inst->AuthoredNodeGuid = GateNode->QuestGuid;
             Instance = Inst;
         }
         else if (UQuestlineNode_AddFact* AddFactNode = Cast<UQuestlineNode_AddFact>(UtilEdNode))
         {
-        	UAddFactNode* Inst = NewObject<UAddFactNode>(RootGraph);
+            UAddFactNode* Inst = NewObject<UAddFactNode>(PendingGraph);
         	Inst->Facts = AddFactNode->Facts;
         	Inst->BroadcastMode = AddFactNode->BroadcastMode;
         	Inst->AuthoredNodeGuid = AddFactNode->QuestGuid;
@@ -1554,7 +1982,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
         }
         else if (UQuestlineNode_RemoveFact* RemoveFactNode = Cast<UQuestlineNode_RemoveFact>(UtilEdNode))
         {
-        	URemoveFactNode* Inst = NewObject<URemoveFactNode>(RootGraph);
+            URemoveFactNode* Inst = NewObject<URemoveFactNode>(PendingGraph);
         	Inst->Facts = RemoveFactNode->Facts;
         	Inst->BroadcastMode = RemoveFactNode->BroadcastMode;
         	Inst->AuthoredNodeGuid = RemoveFactNode->QuestGuid;
@@ -1562,7 +1990,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
         }
         else if (UQuestlineNode_ClearFact* ClearFactNode = Cast<UQuestlineNode_ClearFact>(UtilEdNode))
         {
-        	UClearFactNode* Inst = NewObject<UClearFactNode>(RootGraph);
+            UClearFactNode* Inst = NewObject<UClearFactNode>(PendingGraph);
         	Inst->Facts = ClearFactNode->Facts;
         	Inst->bSuppressBroadcast = ClearFactNode->bSuppressBroadcast;
         	Inst->AuthoredNodeGuid = ClearFactNode->QuestGuid;
@@ -1571,7 +1999,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
 
         else if (UQuestlineNode_Reward* RewardEdNode = Cast<UQuestlineNode_Reward>(UtilEdNode))
         {
-        	UQuestRewardNode* Inst = NewObject<UQuestRewardNode>(RootGraph);
+            UQuestRewardNode* Inst = NewObject<UQuestRewardNode>(PendingGraph);
         	// Deep-copy each authored reward as a sub-object of the runtime node so every placement gets its own
         	// instances (per-placement isolation for future escrow state). A shallow assign would share the editor
         	// node's sub-objects. Null array slots are preserved as null and skipped at runtime.
@@ -1618,9 +2046,8 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
             }
         }
 
-        const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
+        const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
         OutUtilityEdNodes.Add(UtilEdNode);
-        UtilityNodeKeyMap.Add(Node, UtilKey);
         AllCompiledNodes.Add(UtilKey, Instance);
         AllCompiledEditorNodes.Add(UtilKey, Node);
     }
@@ -1695,9 +2122,9 @@ void FQuestlineGraphCompiler::CompileOutputWiring(
         	TArray<FName> ResolvedTags;
         	TArray<FName> ResolvedDeactivateTags;
         	TArray<FQuestBoundaryCompletion> ResolvedBoundaryCompletions;
-        	TArray<FQuestGraphResolution> ResolvedGraphs;
-        	TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>> VisitedExitsByPath;
-        	ResolvePinToTags(Pin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, ResolvedTags, ResolvedBoundaryCompletions, &VisitedExitsByPath, &ResolvedGraphs, &ResolvedDeactivateTags);
+			TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>> VisitedExitsByPath;
+			const auto ResolvedGraphs = ResolveCompilePin(Pin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths,
+				ResolvedTags, ResolvedBoundaryCompletions, &VisitedExitsByPath, ResolvedDeactivateTags);
 
         	// Duplicate-path-routing check: one outcome pin reaching multiple distinct Outcome terminals that share
         	// a path identity is almost always an authoring mistake. The compiler accepts the union of their destinations
@@ -1735,10 +2162,11 @@ void FQuestlineGraphCompiler::CompileOutputWiring(
         		// Parallel append for graph-resolution attributions - each entry causes ChainToNextNodes to
         		// publish a resolution on that asset's identity tag (with the Exit's authored OutcomeTag),
         		// inner-first before BoundaryCompletions fire.
-        		for (const FQuestGraphResolution& Resolution : ResolvedGraphs)
-        		{
-        			List.ResolvedGraphs.AddUnique(Resolution);
-        		}
+				if (!ResolvedGraphs.IsEmpty())
+				{
+					auto& Route = GraphExitRoutes.FindOrAdd(SourceTag).ByPath.FindOrAdd(Pin->PinName);
+					for (const FNamedGraphResolution& Resolution : ResolvedGraphs) Route.AddUnique(Resolution);
+				}
         		// Record per-destination direct reach for (source, specific-path).
         		const FSourcePathKey Key{ SourceTag, Pin->PinName };
         		for (const FName& Tag : ResolvedTags)
@@ -1767,10 +2195,11 @@ void FQuestlineGraphCompiler::CompileOutputWiring(
         			Instance->BoundaryCompletionsOnAnyOutcome.AddUnique(BC);
         		}
         		// Parallel append for Any-Outcome graph-resolution attributions.
-        		for (const FQuestGraphResolution& Resolution : ResolvedGraphs)
-        		{
-        			Instance->ResolvedGraphsOnAnyOutcome.AddUnique(Resolution);
-        		}
+				if (!ResolvedGraphs.IsEmpty())
+				{
+					auto& Route = GraphExitRoutes.FindOrAdd(SourceTag).AnyOutcome;
+					for (const FNamedGraphResolution& Resolution : ResolvedGraphs) Route.AddUnique(Resolution);
+				}
 
         		for (const FName& Tag : ResolvedDeactivateTags)
         		{
@@ -1815,7 +2244,7 @@ void FQuestlineGraphCompiler::CompileOutputWiring(
             auto CheckExit = [this](UEdGraphPin* Pin) -> bool
             {
                 TSet<const UEdGraphNode*> V;
-                return TraversalPolicy->HasDownstreamExit(Pin, V);
+                return (*TraversalPolicy).HasDownstreamExit(Pin, V);
             };
             bool bCompletesParent = false;
             for (UEdGraphPin* Pin : ContentNode->Pins)
@@ -1843,6 +2272,19 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 	{
 		UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(Node);
 		if (!EntryNode) continue;
+		if (!EntryNode->HasConsistentSignalPinOwners())
+		{
+			AddError(FString::Printf(TEXT("[%s] Entry has a persistent pin claimed by different incoming signals."), *TagPrefix), EntryNode);
+			continue;
+		}
+
+
+		for (const UEdGraphPin* Pin : EntryNode->Pins)
+		{
+			if (!Pin || !Pin->bOrphanedPin || Pin->LinkedTo.IsEmpty() || Pin->PinType.PinCategory != TEXT("QuestOutcome")) continue;
+			AddWarning(FString::Printf(TEXT("[%s] Entry output '%s' has a stale wire. Reconnect it to the intended active output or remove the wire."),
+				*TagPrefix, *EntryNode->GetPinDisplayName(Pin).ToString()), EntryNode);
+		}
 
 		TArray<FQuestBoundaryCompletion> UnusedBoundaryCompletions;
 
@@ -1863,7 +2305,8 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 			if (Pin->PinType.PinCategory == TEXT("QuestDeactivated")) continue;
 			
 		    TArray<FName> PinDests;
-		    ResolvePinToTags(Pin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, PinDests, UnusedBoundaryCompletions);
+		    ResolvePinToTags(Pin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, PinDests, UnusedBoundaryCompletions,
+				nullptr, nullptr, &EntryDeactivationsByScope.FindOrAdd(TagPrefix));
 		    EntryTags.Append(PinDests);
 
 		    
@@ -1875,7 +2318,7 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 			if (UQuestlineNodeBase::GetPinRoleOf(Pin) == EQuestPinRole::AnyOutcomeOut && PinDests.Num() > 0)
 		    {
 		        TSet<FQuestEffectiveSource> ReachingSources;
-		        FQuestlineGraphTraversalPolicy GraphTraversalPolicy;
+		        const auto& GraphTraversalPolicy = (*TraversalPolicy);
 		        GraphTraversalPolicy.CollectEntryReachingSources(Graph, ReachingSources);
 
 		        for (const FQuestEffectiveSource& Source : ReachingSources)
@@ -1927,15 +2370,13 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 					continue;
 				}
 
-				const FName PinName = UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals);
-				UEdGraphPin* SpecPin = EntryNode->FindPin(PinName, EGPD_Output);
+				UEdGraphPin* SpecPin = EntryNode->FindActiveOutcomePin(Spec);
 				if (!SpecPin)
 				{
-					AddWarning(FString::Printf(TEXT("[%s] Entry spec (outcome '%s', source '%s') has no corresponding pin '%s' - skipped."),
+					AddWarning(FString::Printf(TEXT("[%s] Entry spec (outcome '%s', source '%s') has no active pin - skipped."),
 						*TagPrefix,
 						Spec.Outcome.IsValid() ? *Spec.Outcome.ToString() : TEXT("any"),
-						*Spec.CachedSourceLabel,
-						*PinName.ToString()),
+						*Spec.CachedSourceLabel),
 						EntryNode);
 					continue;
 				}
@@ -1952,12 +2393,21 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 				}
 
 				TArray<FName> DestTags;
-				ResolvePinToTags(SpecPin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, DestTags, UnusedBoundaryCompletions);
+				TArray<FName> DeactivateTags;
+				ResolvePinToTags(SpecPin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, DestTags,
+					UnusedBoundaryCompletions, nullptr, nullptr, &DeactivateTags);
 
 				// Bucket key: specific outcome for specific specs, FGameplayTag() (invalid) for any-outcome specs. The runtime looks
 				// up both the specific bucket (for matching IncomingOutcomeTag) and the invalid bucket (for source-only matches)
 				// when activating entry destinations.
 				FQuestEntryRouteList& RouteList = OutEntryTagsByPath->FindOrAdd(Spec.Outcome.GetTagName());
+				for (const FName Target : DeactivateTags)
+				{
+					FQuestEntryDestination& Dest = RouteList.Destinations.AddDefaulted_GetRef();
+					Dest.DestTag = Target;
+					Dest.SourceFilter = SourceFilter;
+					Dest.bDeactivate = true;
+				}
 				for (const FName& DestTag : DestTags)
 				{
 					FQuestEntryDestination Dest;
@@ -2028,6 +2478,23 @@ void FQuestlineGraphCompiler::DetectAndRecordTagRenames(UQuestlineGraph* InGraph
 // ResolvePinToTags - the node traversal engine
 // -------------------------------------------------------------------------------------------------
 
+TArray<FQuestlineGraphCompiler::FNamedGraphResolution> FQuestlineGraphCompiler::ResolveCompilePin(
+	UEdGraphPin* Pin, const FString& TagPrefix,
+	const TMap<FName, TArray<FQuestBoundaryCompletion>>& BoundaryCompletionsByPath,
+	TArray<FString>& VisitedAssetPaths,
+	TArray<FName>& OutTags, TArray<FQuestBoundaryCompletion>& OutBoundaries,
+	TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* OutVisitedExits,
+	TArray<FName>& OutDeactivations)
+{
+	TArray<FNamedGraphResolution> Exits;
+	TArray<FQuestGraphResolution> RegisteredExits;
+	ResolvePinToTags(Pin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, OutTags, OutBoundaries,
+		OutVisitedExits, &RegisteredExits, &OutDeactivations);
+	// Keep the protected virtual hook's typed output for custom compilers. Both paths now validate by name.
+	for (const FQuestGraphResolution& Exit : RegisteredExits) Exits.AddUnique({Exit.GraphTag.GetTagName(), Exit.OutcomeTag, Exit.PlacementTagName});
+	return Exits;
+}
+
 void FQuestlineGraphCompiler::ResolvePinToTags(
 	UEdGraphPin* FromPin,
 	const FString& TagPrefix,
@@ -2043,12 +2510,13 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
 	
     for (UEdGraphPin* LinkedPin : FromPin->LinkedTo)
     {
+        if (!LinkedPin || LinkedPin->bOrphanedPin) continue;
         UEdGraphNode* Node = LinkedPin->GetOwningNode();
 
         // Knot: pass through to the other side
         if (UQuestlineNode_Knot* Knot = Cast<UQuestlineNode_Knot>(Node))
         {
-            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output))
+            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output); KnotOut && !KnotOut->bOrphanedPin)
             {
                 ResolvePinToTags(KnotOut, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, OutTags, OutBoundaryCompletions, OutVisitedExitsByPath, OutResolvedGraphs, OutDeactivateTags);
             }
@@ -2077,7 +2545,7 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         	// questline asset. Record the asset's identity tag so ChainToNextNodes publishes a graph-scope
         	// resolution at runtime. Quest container Exits are skipped - the container's own resolution
         	// publish (FQuestEndedEvent on the container node) already covers that case.
-        	if (OutResolvedGraphs && CurrentAssetIdentityTag.IsValid())
+			if (OutResolvedGraphs && !CurrentAssetIdentityName.IsNone())
         	{
         		const UEdGraph* OwningGraph = ExitNode->GetGraph();
         		const UQuestlineGraph* OwningAsset = OwningGraph ? Cast<UQuestlineGraph>(OwningGraph->GetOuter()) : nullptr;
@@ -2087,8 +2555,23 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         			// outcome that led to this Exit. AddUnique on the {GraphTag, OutcomeTag} pair so multiple paths
         			// through the same Exit produce a single attribution; multiple Exits with distinct OutcomeTags
         			// on the same path produce distinct attributions.
-        			OutResolvedGraphs->AddUnique(FQuestGraphResolution{CurrentAssetIdentityTag, ExitNode->OutcomeTag});
-        		}
+				FGameplayTag Identity = FGameplayTag::RequestGameplayTag(CurrentAssetIdentityName, false);
+				if (!Identity.IsValid())
+				{
+					// UE preserves unregistered serialized tag names. Provide the typed value to the
+					// existing virtual hook while keeping the candidate out of the tag registry.
+					UGameplayTagsManager::Get().ImportSingleGameplayTag(Identity, CurrentAssetIdentityName, true);
+				}
+				if (Identity.GetTagName() == CurrentAssetIdentityName)
+				{
+					OutResolvedGraphs->AddUnique({Identity, ExitNode->OutcomeTag, FQuestTagComposer::MakeIdentityTag(TagPrefix, {})});
+				}
+				else
+				{
+					AddError(FString::Printf(TEXT("Cannot resolve the authored questline identity '%s'."), *CurrentAssetIdentityName.ToString()), ExitNode);
+				}
+		}
+
         	}
 
         	// Accumulate the IMMEDIATE wrapper's boundary completion only - bucket[0] is the Exit's own
@@ -2142,12 +2625,14 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         }
         
         // Utility node: return its GUID-based key so the caller can route into NextNodesOnForward
-        else if (const FName* UtilKey = UtilityNodeKeyMap.Find(Node))
+        else if (LinkedPin->PinType.PinCategory == TEXT("QuestActivation"))
         {
-            OutTags.AddUnique(*UtilKey);
+            const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
+            if (!UtilKey.IsNone()) OutTags.AddUnique(UtilKey);
         }
     }
 }
+
 
 
 // -------------------------------------------------------------------------------------------------
@@ -2157,6 +2642,18 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
 FString FQuestlineGraphCompiler::SanitizeTagSegment(const FString& InLabel) const
 {
     return FSimpleQuestEditorUtilities::SanitizeQuestlineTagSegment(InLabel);
+}
+
+FName FQuestlineGraphCompiler::MakeUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix, EFindName FindType)
+{
+	return FName(*FString::Printf(TEXT("Util_%s__%s"), *Node.NodeGuid.ToString(), *TagPrefix), FindType);
+}
+
+FName FQuestlineGraphCompiler::FindCompiledUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix) const
+{
+	// Linked placements share the authored node. Use the same placement prefix as registration.
+	const FName Key = MakeUtilityKey(Node, TagPrefix, FNAME_Find);
+	return AllCompiledEditorNodes.FindRef(Key) == &Node ? Key : NAME_None;
 }
 
 FName FQuestlineGraphCompiler::MakeNodeTagName(const FString& TagPrefix, const FString& SanitizedLabel) const
@@ -2207,7 +2704,7 @@ void FQuestlineGraphCompiler::CollectTransitiveParentSources(UEdGraph* InGraph, 
 	VisitedGraphs.Add(InGraph);
 
 	TSet<FQuestEffectiveSource> LocalSources;
-	TraversalPolicy->CollectEntryReachingSources(InGraph, LocalSources);
+	(*TraversalPolicy).CollectEntryReachingSources(InGraph, LocalSources);
 
 	for (const FQuestEffectiveSource& Source : LocalSources)
 	{
@@ -2245,24 +2742,13 @@ void FQuestlineGraphCompiler::CollectTransitiveParentSources(UEdGraph* InGraph, 
 				continue;
 			}
 
-			// B2: Source-qualified spec pin. The spec's SourceNodeGuid already encodes the original content source (that's
-			// the whole point of specs), so no recursion needed - resolve the source tag directly and record. Match the pin
-			// to its spec by recomputing the disambiguated pin name.
-			if (Source.Pin->PinType.PinCategory == TEXT("QuestOutcome"))
+			// A qualified pin already identifies its original content source; no recursion is needed.
+			if (const FIncomingSignalPinSpec* Spec = EntryNode->FindExposedSignal(*Source.Pin))
 			{
-				for (const FIncomingSignalPinSpec& Spec : EntryNode->IncomingSignals)
-				{
-					if (!Spec.bExposed) continue;
-					if (UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals) != Source.Pin->PinName) continue;
-
-					const FName SourceTag = ResolveSourceFilterTag(Spec, Source.Asset);
-					if (SourceTag.IsNone()) continue;
-
-					OutKeys.Add(FSourcePathKey{ SourceTag, Spec.Outcome.GetTagName() });
-					break;
-				}
-				continue;
+				const FName SourceTag = ResolveSourceFilterTag(*Spec, Source.Asset);
+				if (!SourceTag.IsNone()) OutKeys.Add(FSourcePathKey{SourceTag, Spec->Outcome.GetTagName()});
 			}
+			continue;
 		}
 
 		// Utility/prereq/other nodes as Entry-reaching sources shouldn't occur; if they do, we ignore them.
@@ -2296,7 +2782,8 @@ FName FQuestlineGraphCompiler::ComputeCompiledTagForContentNode(const UQuestline
 
 	if (LabelsTopDown.IsEmpty()) return NAME_None;
 
-	const FString AssetPrefix = SanitizeTagSegment(ContainingAsset->GetQuestlineID().IsEmpty() ? ContainingAsset->GetName() : ContainingAsset->GetQuestlineID());
+	const FString* PlacementPrefix = ActivePlacementPrefixes.Find(ContainingAsset);
+	const FString AssetPrefix = PlacementPrefix ? *PlacementPrefix : SanitizeTagSegment(ContainingAsset->GetEffectiveID());
 	return FQuestTagComposer::MakeIdentityTag(AssetPrefix, LabelsTopDown);
 }
 
@@ -2343,6 +2830,34 @@ FName FQuestlineGraphCompiler::ResolveSourceFilterTag(const FIncomingSignalPinSp
 	return ComputeCompiledTagForContentNode(SourceNode, SourceAsset);
 }
 
+void FQuestlineGraphCompiler::ResolvePrerequisiteTags(const UQuestlineGraph& Graph)
+{
+	const auto BindTag = [&](FName& Name, FGameplayTag& Value, bool bRequired)
+	{
+		if (Name.IsNone()) return;
+		Value = BindCompiledName(Name, bRequired);
+		Name = NAME_None;
+	};
+	const auto BindExpression = [&](FPrerequisiteExpression& Expression)
+	{
+		for (FPrerequisiteExpressionNode& Leaf : Expression.Nodes)
+		{
+			BindTag(Leaf.PendingQuestTagName, Leaf.LeafQuestTag, true);
+			BindTag(Leaf.PendingFactTagName, Leaf.LeafTag, Leaf.Type != EPrerequisiteExpressionType::Leaf_Path || Leaf.bResettableRead);
+		}
+	};
+
+	for (const auto& [Tag, Node] : Graph.GetCompiledNodes())
+	{
+		if (!Node) continue;
+		BindExpression(Node->PrerequisiteExpression);
+		if (auto* Rule = Cast<UQuestPrereqRuleNode>(Node.Get()))
+		{
+			BindExpression(Rule->Expression);
+		}
+	}
+}
+
 int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 	UEdGraphPin* OutputPin,
 	const FString& TagPrefix,
@@ -2350,7 +2865,7 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 	TSet<const UEdGraphNode*>& OnPath,
 	FPrerequisiteExpression& OutExpression)
 {
-	if (!OutputPin) return INDEX_NONE;
+	if (!OutputPin || OutputPin->bOrphanedPin) return INDEX_NONE;
 	UEdGraphNode* Node = OutputPin->GetOwningNode();
 	if (!Node) return INDEX_NONE;
 	
@@ -2469,21 +2984,36 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 	}
     
     // Entry node: outcome pin to leaf checking entry outcome fact; "Any Outcome" → parent quest Live fact
-    if (Cast<UQuestlineNode_Entry>(Node))
+    if (const auto* Entry = Cast<UQuestlineNode_Entry>(Node))
     {
     	const FName QuestTagName = FName(*(FQuestTagComposer::IdentityNamespace + TagPrefix));
-    	
+
+		if (const FIncomingSignalPinSpec* Signal = Entry->FindExposedSignal(*OutputPin))
+		{
+			const FName Source = ResolveSourceFilterTag(*Signal, Entry->GetTypedOuter<UQuestlineGraph>());
+			if (Source.IsNone())
+			{
+				AddError(FString::Printf(TEXT("[%s] Cannot resolve the source of Entry prerequisite '%s'."),
+					*TagPrefix, *OutputPin->PinName.ToString()), Entry);
+				return INDEX_NONE;
+			}
+			const int32 LeafIndex = OutExpression.AddEntryLeafFromSource(QuestTagName, Signal->Outcome, Source);
+			OutExpression.Nodes[LeafIndex].PendingQuestTagName = QuestTagName;
+			return LeafIndex;
+		}
+
     	if (UQuestlineNodeBase::GetPinRoleOf(OutputPin) == EQuestPinRole::AnyOutcomeOut)
     	{
     		// The parent quest's Live fact is always set when the inner graph is running
-    		const FGameplayTag LiveFactTag = UGameplayTagsManager::Get().RequestGameplayTag(FQuestTagComposer::MakeStateFact(QuestTagName, EQuestStateLeaf::Live), false);
-    		return OutExpression.AddFactLeaf(LiveFactTag);
+			const int32 LeafIndex = OutExpression.AddFactLeaf(FGameplayTag());
+			OutExpression.Nodes[LeafIndex].PendingFactTagName = FQuestTagComposer::MakeStateFact(QuestTagName, EQuestStateLeaf::Live);
+			return LeafIndex;
     	}
 
         const FGameplayTag OutcomeTag = UGameplayTagsManager::Get().RequestGameplayTag(OutputPin->PinName, false);
         if (!OutcomeTag.IsValid())
         {
-            AddWarning(FString::Printf(TEXT("[%s] Entry outcome pin '%s' does not resolve to a valid gameplay tag - prerequisite skipped."),
+            AddError(FString::Printf(TEXT("[%s] Entry outcome pin '%s' does not resolve to a valid prerequisite."),
                                        *TagPrefix, *OutputPin->PinName.ToString()), Node);
             return INDEX_NONE;
         }
@@ -2499,7 +3029,9 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
     	// Entry pin prereq: stamps a Leaf_Entry leaf carrying (ContextualTag, OutcomeTag). Runtime evaluation reads the
     	// QuestStateSubsystem entry registry via HasEnteredWith; subscription routes through FQuestEntryRecorded-
     	// Event on the parent quest's tag channel.
-    	return OutExpression.AddEntryLeaf(QuestTagName, OutcomeTag);
+		const int32 LeafIndex = OutExpression.AddEntryLeaf(QuestTagName, OutcomeTag);
+		OutExpression.Nodes[LeafIndex].PendingQuestTagName = QuestTagName;
+		return LeafIndex;
     }
 
     
@@ -2512,19 +3044,20 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
             const FString Label = SanitizeTagSegment(CN->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
             const FName NodeTagName = MakeNodeTagName(TagPrefix, Label);
 
-            // Collect all named QuestOutcome pins on this node
+            // The outcome wildcard covers active output pins, including on a reconstructed node.
             TArray<UEdGraphPin*> OutcomePins;
             for (UEdGraphPin* Pin : Node->Pins)
             {
-                if (Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestOutcome"))
+                if (Pin && !Pin->bOrphanedPin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestOutcome"))
                     OutcomePins.Add(Pin);
             }
 
 			// No named outcomes. This node is satisfied by Leaf_Completed alone
 			if (OutcomePins.IsEmpty())
 			{
-				const FGameplayTag CompletedFactTag = UGameplayTagsManager::Get().RequestGameplayTag(FQuestTagComposer::MakeStateFact(NodeTagName, EQuestStateLeaf::Completed), false);
-				return OutExpression.AddFactLeaf(CompletedFactTag);
+				const int32 LeafIndex = OutExpression.AddFactLeaf(FGameplayTag());
+				OutExpression.Nodes[LeafIndex].PendingFactTagName = FQuestTagComposer::MakeStateFact(NodeTagName, EQuestStateLeaf::Completed);
+				return LeafIndex;
 			}
 
 			// Build OR over all named output paths. AnyOutcomeOut is satisfied when ANY of the source node's
@@ -2546,6 +3079,9 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 				// AddPathLeaf may reallocate Nodes; AddCombinatorChild's parent index is reused after the leaf
 				// add so the index stays valid (TArray Add returns by value, no dangling reference into the array).
 				const int32 LeafIdx = OutExpression.AddPathLeaf(NodeTagName, OutcomePin->PinName, bResettable);
+				auto& Leaf = OutExpression.Nodes[LeafIdx];
+				Leaf.PendingQuestTagName = NodeTagName;
+				Leaf.PendingFactTagName = FQuestTagComposer::MakeNodePathFact(NodeTagName, OutcomePin->PinName);
 				OutExpression.AddCombinatorChild(OrIndex, LeafIdx);
 			}
 
@@ -2564,7 +3100,11 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
     	const FName NodeTagName = MakeNodeTagName(TagPrefix, Label);
     	if (OutputPin->PinName.IsNone()) return INDEX_NONE;
 
-    	return OutExpression.AddPathLeaf(NodeTagName, OutputPin->PinName, IsNodeTagResettable(NodeTagName));
+		const int32 LeafIndex = OutExpression.AddPathLeaf(NodeTagName, OutputPin->PinName, IsNodeTagResettable(NodeTagName));
+		auto& Leaf = OutExpression.Nodes[LeafIndex];
+		Leaf.PendingQuestTagName = NodeTagName;
+		Leaf.PendingFactTagName = FQuestTagComposer::MakeNodePathFact(NodeTagName, OutputPin->PinName);
+		return LeafIndex;
     }
 
     return INDEX_NONE;
@@ -2669,12 +3209,19 @@ FGuid FQuestlineGraphCompiler::CombineGuids(const FGuid& Outer, const FGuid& Inn
 FPrerequisiteExpression FQuestlineGraphCompiler::CompilePrerequisiteExpression(UEdGraphPin* PrerequisiteInputPin, const FString& TagPrefix, TArray<FString>& VisitedAssetPaths)
 {
     FPrerequisiteExpression Expression;
-    if (!PrerequisiteInputPin || PrerequisiteInputPin->LinkedTo.IsEmpty()) return Expression;
+    if (!PrerequisiteInputPin || PrerequisiteInputPin->bOrphanedPin || PrerequisiteInputPin->LinkedTo.IsEmpty()) return Expression;
 
 	// Fresh per root, never shared between expressions - the guard is about one walk's own path, not about what some
 	// earlier prerequisite happened to touch.
 	TSet<const UEdGraphNode*> OnPath;
-    // Schema enforces exactly one wire into any QuestPrerequisite input pin
+    // Extension schemas can accept several sources. The stock compiler
+    // cannot infer how to combine them and must not silently drop a wire.
+    if (PrerequisiteInputPin->LinkedTo.Num() != 1)
+    {
+        AddError(TEXT("Multiple prerequisite sources require a matching CompilePrerequisiteExpression override."),
+            PrerequisiteInputPin->GetOwningNode());
+        return Expression;
+    }
     const int32 RootIndex = CompilePrerequisiteFromOutputPin(PrerequisiteInputPin->LinkedTo[0], TagPrefix, VisitedAssetPaths, OnPath, Expression);
 
     if (RootIndex == INDEX_NONE)
@@ -2698,12 +3245,13 @@ void FQuestlineGraphCompiler::ResolveDeactivatedPinToTags(
 {
     for (UEdGraphPin* LinkedPin : FromPin->LinkedTo)
     {
+        if (!LinkedPin || LinkedPin->bOrphanedPin) continue;
         UEdGraphNode* Node = LinkedPin->GetOwningNode();
 
         // Knot: pass through; the output side carries the category context to each destination
         if (UQuestlineNode_Knot* Knot = Cast<UQuestlineNode_Knot>(Node))
         {
-            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output))
+            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output); KnotOut && !KnotOut->bOrphanedPin)
             {
                 ResolveDeactivatedPinToTags(KnotOut, TagPrefix, VisitedAssetPaths, OutActivateTags, OutDeactivateTags);
             }
@@ -2732,9 +3280,10 @@ void FQuestlineGraphCompiler::ResolveDeactivatedPinToTags(
         }
 
         // Utility node: can only receive Activate, so always goes to OutActivateTags
-        if (const FName* UtilKey = UtilityNodeKeyMap.Find(Node))
+        if (const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
+            LinkedPin->PinType.PinCategory == TEXT("QuestActivation") && !UtilKey.IsNone())
         {
-            OutActivateTags.AddUnique(*UtilKey);
+            OutActivateTags.AddUnique(UtilKey);
         }
     }
 }
@@ -2963,7 +3512,7 @@ void FQuestlineGraphCompiler::CollectActivationGroupMetadata(UEdGraph* Graph, co
 			TSet<const UEdGraphNode*> VisitedNodes;
 			for (const UEdGraphPin* Linked : ActivatePin->LinkedTo)
 			{
-				TraversalPolicy->CollectEffectiveSources(Linked, SourcePins, VisitedNodes);
+				(*TraversalPolicy).CollectEffectiveSources(Linked, SourcePins, VisitedNodes);
 			}
 
 			for (const UEdGraphPin* SourcePin : SourcePins)
@@ -3007,7 +3556,7 @@ void FQuestlineGraphCompiler::CollectActivationGroupMetadata(UEdGraph* Graph, co
 
 			TSet<const UEdGraphPin*> Terminals;
 			TSet<const UEdGraphNode*> VisitedNodes;
-			TraversalPolicy->CollectActivationTerminals(ForwardPin, Terminals, VisitedNodes);
+			(*TraversalPolicy).CollectActivationTerminals(ForwardPin, Terminals, VisitedNodes);
 
 			for (const UEdGraphPin* Terminal : Terminals)
 			{
@@ -3092,7 +3641,7 @@ void FQuestlineGraphCompiler::AssignAuthoredPositions()
 			{
 				for (const FQuestEntryDestination& Dest : Route.Value.Destinations)
 				{
-					Out.AddUnique(Dest.DestTag);
+					if (!Dest.bDeactivate) Out.AddUnique(Dest.DestTag);
 				}
 			}
 		}
@@ -3231,26 +3780,7 @@ void FQuestlineGraphCompiler::ComputeContainerReachability(UQuestlineGraph* InGr
 
     TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_ComputeContainerReachability);
 
-	// Resolve each compiled node's runtime ContextualTag field from its compiled FName key, plus any asset-scoped
-	// alias FNames the compiler stamped during CompileNodeRegistration. ContextualTag and aliases are runtime
-	// FGameplayTags normally populated by UQuestManagerSubsystem::ActivateQuestlineGraph at PIE start; at compile
-	// time they're default-empty, which would silently break Steps 2 and 3 below (the InnerStepTags back-fill and
-	// the routing walk both compare against ContextualTag). Both resolvers are idempotent - runtime calls them
-	// again at graph load with no side effects beyond re-assignment. Skip Util_ keys - utility nodes use a
-	// GUID-derived FName that isn't a registered gameplay tag.
-	for (const auto& Pair : InGraph->CompiledNodes)
-	{
-		if (Pair.Value && !Pair.Key.ToString().StartsWith(TEXT("Util_")))
-		{
-			Pair.Value->ResolveContextualTag(Pair.Key);
-			if (const TArray<FName>* AliasFNames = CompiledAliasFNamesByContextualTag.Find(Pair.Key))
-			{
-				Pair.Value->ResolveAssetScopedAliasTags(*AliasFNames);
-			}
-		}
-	}
-	
-    // ---- Step 1: Per-Step ancestor chain (innermost-first) via ImmediateContainerByTag walk ----
+	// Contextual tags and aliases have been bound together with the exits before publication.
     for (const auto& Pair : InGraph->CompiledNodes)
     {
         UQuestStep* Step = Cast<UQuestStep>(Pair.Value);
@@ -3259,7 +3789,8 @@ void FQuestlineGraphCompiler::ComputeContainerReachability(UQuestlineGraph* InGr
         FName Cursor = ImmediateContainerByTag.FindRef(Pair.Key);
         while (Cursor != NAME_None)
         {
-            const FGameplayTag CursorTag = FGameplayTag::RequestGameplayTag(Cursor, /*bErrorIfNotFound=*/false);
+            const auto* Ancestor = InGraph->CompiledNodes.FindRef(Cursor).Get();
+            const FGameplayTag CursorTag = Ancestor ? Ancestor->GetContextualTag() : FGameplayTag{};
             if (CursorTag.IsValid())
             {
                 Step->AncestorContainerTags.Add(CursorTag);
@@ -3351,6 +3882,14 @@ void FQuestlineGraphCompiler::ComputeContainerReachability(UQuestlineGraph* InGr
         if (!Container) continue;
 
         Container->ReachableStepsByActivatePin.Reset();
+        auto& ByTarget = Container->ReachableStepsByEntryTarget;
+        ByTarget.Reset();
+        const auto RecordReachability = [&](FName Target)
+        {
+            if (!ByTarget.Contains(Target))
+                ByTarget.Add(Target, {WalkEntryReachable(Container, TArray<FName>{Target})});
+        };
+        for (FName Entry : Container->GetEntryStepTags()) RecordReachability(Entry);
 
         // Any-Outcome entry pin: stored under NAME_None.
         FQuestReachableSteps AnySteps;
@@ -3364,7 +3903,9 @@ void FQuestlineGraphCompiler::ComputeContainerReachability(UQuestlineGraph* InGr
             PathDests.Reserve(EntryPair.Value.Destinations.Num());
             for (const FQuestEntryDestination& Dest : EntryPair.Value.Destinations)
             {
+                if (Dest.bDeactivate) continue;
                 PathDests.Add(Dest.DestTag);
+                RecordReachability(Dest.DestTag);
             }
             FQuestReachableSteps PathSteps;
             PathSteps.StepTags = WalkEntryReachable(Container, PathDests);
@@ -3507,33 +4048,155 @@ void FQuestlineGraphCompiler::BuildRewardManifest(UQuestlineGraph* InGraph)
 	}
 }
 
+// Bind one named plan in both modes. Inspection must never register missing names.
+// UE's serialized-name path retains the spelling, including in the compiled dump.
+FGameplayTag FQuestlineGraphCompiler::BindCompiledName(FName Name, bool bRequired)
+{
+	FGameplayTag Tag = FGameplayTag::RequestGameplayTag(Name, false);
+	if (Tag.IsValid()) return Tag;
+	if (!Name.IsNone() && (PlannedNames.Contains(Name) || (VerificationCopy && bRequired)))
+	{
+		UGameplayTagsManager::Get().ImportSingleGameplayTag(Tag, Name, true);
+		if (Tag.GetTagName() == Name)
+		{
+			if (VerificationCopy) bVerifiedByNameOnly = true;
+			return Tag;
+		}
+	}
+	if (!bRequired) return {};
+	AddError(FString::Printf(TEXT("Cannot bind required graph identity or prerequisite '%s'."), *Name.ToString()));
+	return {};
+}
+
+bool FQuestlineGraphCompiler::MaterializeGraphIdentities(UQuestlineGraph& Pending, bool bMaterialize)
+{
+	// Before committing, only this graph's own names can be new. Missing external dependencies fail.
+	PlannedNames.Reset();
+	ON_SCOPE_EXIT { PlannedNames.Reset(); };
+	if (bMaterialize)
+		for (FName Key : Pending.CompiledQuestTags)
+			FQuestTagComposer::ForEachCompiledName(Key, [this](FName Name) { PlannedNames.Add(Name); });
+	for (const auto& [Name, Node] : Pending.CompiledNodes)
+	{
+		if (!Node || Name.ToString().StartsWith(TEXT("Util_"))) continue;
+		Node->ContextualTag = BindCompiledName(Name, bMaterialize);
+		Node->NodeInfo.QuestTag = Node->ContextualTag;
+		Node->AssetScopedAliasTags.Reset();
+		if (const auto* Aliases = CompiledAliasFNamesByContextualTag.Find(Name))
+		{
+			for (const FName Alias : *Aliases)
+			{
+				const auto Tag = BindCompiledName(Alias, bMaterialize);
+				if (Tag.IsValid()) Node->AssetScopedAliasTags.Add(Tag);
+			}
+		}
+	}
+	if (!bMaterialize) return !bHasErrors;
+	// Compiled keys include node, alias and path names that are never bound by the exit pass.
+	// A published parent can still contain new placements with unpublished keys.
+	if (VerificationCopy)
+	{
+		bVerifiedByNameOnly |= Pending.CompiledQuestTags.ContainsByPredicate([](FName Key)
+		{
+			return !FGameplayTag::RequestGameplayTag(Key, false).IsValid();
+		});
+	}
+	BindCompiledName(Pending.CompiledIdentityTag);
+	ResolvePrerequisiteTags(Pending);
+	for (const auto& [Placement, Identity] : LinkedAssetIdentities)
+	{
+		Placement->LinkedInnerIdentityTag = BindCompiledName(Identity);
+	}
+	auto Materialize = [&](const TArray<FNamedGraphResolution>& Names, TArray<FQuestGraphResolution>& Out)
+	{
+		for (const FNamedGraphResolution& Resolution : Names)
+		{
+			const FGameplayTag Tag = BindCompiledName(Resolution.Identity);
+			if (Tag.IsValid()) Out.Add({Tag, Resolution.Outcome, Resolution.PlacementTagName});
+		}
+	};
+	for (const auto& [NodeTag, Routes] : GraphExitRoutes)
+	{
+		UQuestNodeBase* Node = Pending.CompiledNodes.FindRef(NodeTag);
+		if (!Node) continue;
+
+		Materialize(Routes.AnyOutcome, Node->ResolvedGraphsOnAnyOutcome);
+		Materialize(Routes.Forward, Node->ResolvedGraphsOnForward);
+		for (const auto& [Path, Exits] : Routes.ByPath)
+		{
+			Materialize(Exits, Node->NextNodesByPath.FindChecked(Path).ResolvedGraphs);
+		}
+	}
+	return !bHasErrors;
+}
+
 void FQuestlineGraphCompiler::RefuseOverlappingExitAttribution(UQuestlineGraph* InGraph)
 {
-	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : InGraph->CompiledNodes)
+	for (const auto& [NodeTag, Node] : InGraph->CompiledNodes)
 	{
-		UQuestNodeBase* Node = Pair.Value;
-		if (!Node || Node->ResolvedGraphsOnAnyOutcome.IsEmpty()) continue;
+		if (!Node) continue;
+		const FGraphExitRoutes* Routes = GraphExitRoutes.Find(NodeTag);
 
-		// The two collections are appended in separate branches of the pin walk, each AddUnique WITHIN itself and never
-		// across, so an overlap is representable in the data even though it is nonsense at runtime.
-		for (const TPair<FName, FQuestPathNodeList>& PathPair : Node->NextNodesByPath)
+		TSet<FName> Paths{ NAME_None };
+		for (const auto& [Path, Destinations] : Node->NextNodesByPath) Paths.Add(Path);
+		if (Routes)
 		{
-			for (const FQuestGraphResolution& Resolution : PathPair.Value.ResolvedGraphs)
-			{
-				if (!Node->ResolvedGraphsOnAnyOutcome.Contains(Resolution)) continue;
+			for (const auto& [Path, Resolutions] : Routes->ByPath) Paths.Add(Path);
+		}
 
-				const UEdGraphNode* DiagnosticNode = InGraph->CompiledEditorNodes.FindRef(Pair.Key);
-				AddError(FString::Printf(
-					TEXT("[%s] reaches a questline end node resolving with '%s' from BOTH its '%s' pin and its Any Outcome pin. "
-						 "Any Outcome already fires on every completion, so the questline would resolve TWICE for a single "
-						 "completion - granting its questline-level rewards twice and recording two resolutions, which makes "
-						 "grant-once rewards and any prerequisite counting completions read wrong. Remove one of the two wires."),
-					*Pair.Key.ToString(),
-					*Resolution.OutcomeTag.ToString(),
-					*PathPair.Key.ToString()),
-					DiagnosticNode);
+		for (FName Path : Paths)
+		{
+			TArray<FNamedGraphResolution> Seen;
+			TArray<FNamedGraphResolution> Duplicates;
+			auto CollectResolutions = [&](const TArray<FNamedGraphResolution>& Resolutions)
+			{
+				for (const auto& Resolution : Resolutions)
+				{
+					if (Seen.Contains(Resolution)) Duplicates.AddUnique(Resolution);
+					else Seen.Add(Resolution);
+				}
+			};
+
+			// The manager deduplicates immediate destinations within a completion. Each subsequent Forward is
+			// a separate delivery, so re-visiting a utility through another route can resolve the same quest twice.
+			TSet<FName> DirectDestinations;
+			TMap<FName, int32> ForwardVisits;
+			TFunction<void(FName)> FollowForward = [&](FName Destination)
+			{
+				const UQuestNodeBase* Next = InGraph->CompiledNodes.FindRef(Destination);
+				if (!Next || Next->IsA<UPrereqGateNode>() || Next->IsA<UActivationGroupListenerNode>()) return;
+
+				int32& Visits = ForwardVisits.FindOrAdd(Destination);
+				if (Visits >= 2) return; // Two deliveries suffice to prove a duplicate and bound cyclic traversal.
+				++Visits;
+				if (const auto* Forward = GraphExitRoutes.Find(Destination)) CollectResolutions(Forward->Forward);
+				for (FName NextDestination : Next->NextNodesOnForward) FollowForward(NextDestination);
+			};
+			auto FollowDirect = [&](const TArray<FName>& Destinations)
+			{
+				for (FName Destination : Destinations)
+				{
+					bool bAlreadyActivated = false;
+					DirectDestinations.Add(Destination, &bAlreadyActivated);
+					if (!bAlreadyActivated) FollowForward(Destination);
+				}
+			};
+
+			if (!Path.IsNone())
+			{
+				if (const auto* Named = Routes ? Routes->ByPath.Find(Path) : nullptr) CollectResolutions(*Named);
+				if (const auto* Destinations = Node->NextNodesByPath.Find(Path)) FollowDirect(Destinations->NodeTags);
+			}
+			if (Routes) CollectResolutions(Routes->AnyOutcome);
+			FollowDirect(Node->NextNodesOnAnyOutcome);
+
+			for (const FNamedGraphResolution& Resolution : Duplicates)
+			{
+				const UEdGraphNode* DiagnosticNode = InGraph->CompiledEditorNodes.FindRef(NodeTag);
+				AddError(FString::Printf(TEXT("[%s] reaches a questline end node resolving with '%s' more than once for one completion (%s). "
+					"Remove the duplicate route, including any immediate Forward connections."),
+					*NodeTag.ToString(), *Resolution.Outcome.ToString(), Path.IsNone() ? TEXT("Any Outcome") : *Path.ToString()), DiagnosticNode);
 			}
 		}
 	}
 }
-

@@ -23,6 +23,7 @@ class SIMPLEQUESTEDITOR_API UQuestlineNodeBase : public UEdGraphNode
 	GENERATED_BODY()
 
 public:
+	static bool CanEditInGraph(const UEdGraphNode* Node);
 
 	/**
 	 * Returns the semantic role played by the given pin on this node. Base-class default maps the codebase's inline
@@ -57,6 +58,8 @@ public:
 
 	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
+	virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const override;
+	virtual void ReconstructNode() override;
 	virtual void PostEditUndo() override;
 
 	/**
@@ -69,6 +72,9 @@ public:
 	virtual void PostPlacedNewNode() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
 	virtual void PostPasteNode() override;
+	void AssignPastedIdentity(bool bClearImportKeys = true);
+	FGuid TakePrePasteQuestGuid();
+	FGuid FinalizeAssetDuplicateIdentity();
 	
 	/**
 	 * Auto-wire a newly-placed node to the pin the user dragged from. Walks candidate pins on this node in priority order matching
@@ -110,6 +116,11 @@ public:
 	FString ImportSourceKey;
 	
 protected:
+	virtual bool MatchPinForReconstruction(const UEdGraphPin& Old, const UEdGraphPin& New) const;
+	// The engine invokes PostPasteNode before the editor gets the complete imported selection.
+	FGuid PrePasteQuestGuid;
+	TOptional<FGuid> PreDuplicateQuestGuid;
+	bool bAssetDuplicateIdentityFinalized = false;
 	/**
 	 * Syncs this node's pins of a category to match DesiredPinNames. See FSimpleQuestEditorUtilities::SyncPinsByCategory for
 	 * full contract — pins are added/orphaned/removed to converge on the desired set, and the final pin order within the

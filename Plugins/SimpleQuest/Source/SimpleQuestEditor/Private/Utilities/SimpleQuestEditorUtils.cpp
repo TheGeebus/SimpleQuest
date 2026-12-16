@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/SimpleQuestEditorUtils.h"
+#include "Utilities/QuestPublicationFiles.h"
 #include "DataTableEditorUtils.h"
 #include "SimpleQuestLog.h"
 #include "Editor.h"
@@ -684,7 +685,7 @@ int32 FSimpleQuestEditorUtilities::WriteGameplayTagRedirects(const TMap<FName, F
 {
 	if (Renames.Num() == 0) return 0;
 
-	const FString ConfigFile = FPaths::ProjectConfigDir() / TEXT("DefaultGameplayTags.ini");
+	const FString ConfigFile = QuestPublication::ConfigDir() / TEXT("DefaultGameplayTags.ini");
 	static const FString SectionHeader = TEXT("[/Script/GameplayTags.GameplayTagsSettings]");
 	static const FString RedirectLinePrefix = TEXT("+GameplayTagRedirects=");
 	static const FString OldNameMarker = TEXT("OldTagName=\"");
@@ -960,7 +961,7 @@ int32 FSimpleQuestEditorUtilities::RemoveGameplayTagRedirects(const TSet<FName>&
 {
 	if (OldTagNames.Num() == 0) return 0;
 
-	const FString ConfigFile = FPaths::ProjectConfigDir() / TEXT("DefaultGameplayTags.ini");
+	const FString ConfigFile = QuestPublication::ConfigDir() / TEXT("DefaultGameplayTags.ini");
 	static const FString RedirectLinePrefix = TEXT("+GameplayTagRedirects=");
 	static const FString OldNameMarker = TEXT("OldTagName=\"");
 

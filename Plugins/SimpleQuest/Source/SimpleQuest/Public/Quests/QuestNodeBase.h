@@ -38,6 +38,9 @@ struct FQuestEntryDestination
 
     UPROPERTY(VisibleDefaultsOnly)
     FName SourceFilter;
+
+    UPROPERTY(VisibleDefaultsOnly)
+    bool bDeactivate = false;
 };
 
 /**
@@ -606,6 +609,8 @@ public:
     FORCEINLINE const TArray<FName>& GetNextNodesOnAnyOutcome() const { return NextNodesOnAnyOutcome; }
     FORCEINLINE const TSet<FName>& GetNextNodesOnDeactivation() const { return NextNodesOnDeactivation; }
     FORCEINLINE const TSet<FName>& GetNextNodesToDeactivateOnDeactivation() const { return NextNodesToDeactivateOnDeactivation; }
+    // A compiler proof is possible only for nodes that always synchronously forward.
+    virtual bool ForwardsImmediately() const { return false; }
     FORCEINLINE const TSet<FName>& GetNextNodesOnForward() const { return NextNodesOnForward; }
     FORCEINLINE const TSet<FName>& GetNextNodesToDeactivateOnForward() const { return NextNodesToDeactivateOnForward; }
     FORCEINLINE bool DoesCompleteParentGraph() const { return bCompletesParentGraph; }

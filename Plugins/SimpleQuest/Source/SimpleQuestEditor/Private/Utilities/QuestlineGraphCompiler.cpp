@@ -992,16 +992,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	Pending->EntryNodeTags = MoveTemp(EntryTags);
 	EntryDeactivationsByScope.RemoveAndCopyValue(TagPrefix, Pending->EntryDeactivateNodeTags);
 
-	// Both of these read the WHOLE compiled set, so they belong here rather than inside CompileGraph - that recurses
-	// once per linked asset, and running them there walked an ever-growing accumulation on every pass.
-	AssignAuthoredPositions();
-	SortRoutingByAuthoredOrder();
-	EmitParallelPathWarnings();
-
-	Pending->CompiledNodes = MoveTemp(AllCompiledNodes);
-	Pending->CompiledEditorNodes = MoveTemp(AllCompiledEditorNodes);
-	Pending->CompiledQuestTags = MoveTemp(AllCompiledQuestTags);
-	if (bHasErrors) return false;
+	if (!FinishRouting(InGraph->QuestlineEdGraph, TagPrefix, VisitedAssetPaths)) return false;
 
 	for (const auto& [Tag, Node] : Pending->CompiledNodes)
 	{
@@ -1025,13 +1016,6 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	// This graph's own questline-level rewards, harvested under its root identity (linked children are harvested
 	// separately inside the LinkedQuestline recursion below, each under its own inner identity).
 	HarvestQuestlineRewards(InGraph, Pending.Get(), RootAssetIdentityName);
-
-	// This graph's OWN Entry-node Deactivated routing. The output-wiring loop handles the same pin for inner graphs
-	// wrapped by a Quest container or a LinkedQuestline placement, landing it on those nodes' instances - a top-level
-	// graph has no instance at its identity tag to carry it, so it is filed on the asset and dispatched by identity.
-	// TagPrefix unqualified here, not TagPrefix + label: the root graph's own nodes compile directly under it.
-	MergeEntryDeactivatedRouting(InGraph->QuestlineEdGraph, TagPrefix, VisitedAssetPaths,
-		Pending->EntryDeactivatedActivateTags, Pending->EntryDeactivatedDeactivateTags);
 
 	// Flatten contextual→alias map into the persisted pairs array. One entry per (Contextual, Alias) pair so a node with
 	// N aliases produces N entries; nodes without aliases (top-level, no LinkedQuestline ancestors) produce none.
@@ -2513,14 +2497,22 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         if (!LinkedPin || LinkedPin->bOrphanedPin) continue;
         UEdGraphNode* Node = LinkedPin->GetOwningNode();
 
-        // Knot: pass through to the other side
-        if (UQuestlineNode_Knot* Knot = Cast<UQuestlineNode_Knot>(Node))
-        {
-            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output); KnotOut && !KnotOut->bOrphanedPin)
-            {
-                ResolvePinToTags(KnotOut, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, OutTags, OutBoundaryCompletions, OutVisitedExitsByPath, OutResolvedGraphs, OutDeactivateTags);
-            }
-        }
+		if (!Node) continue;
+		const auto Unresolved = [&]
+		{
+			AddError(FString::Printf(TEXT("Unresolved route [%s] %s.%s -> %s.%s"),
+				*TagPrefix, *GetNameSafe(FromPin->GetOwningNode()), *FromPin->PinName.ToString(),
+				*Node->GetPathName(), *LinkedPin->PinName.ToString()), Node);
+		};
+		if (TraversalPolicy->IsPassThroughNode(Node))
+		{
+			// Preserve the mutable signature of the original extension point.
+			auto* Next = const_cast<UEdGraphPin*>(TraversalPolicy->GetPassThroughOutputPin(Node));
+			if (Next && !Next->bOrphanedPin)
+				ResolvePinToTags(Next, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths,
+					OutTags, OutBoundaryCompletions, OutVisitedExitsByPath, OutResolvedGraphs, OutDeactivateTags);
+			else if (!bCollectingBoundaries) Unresolved();
+		}
 
     	// Exit nodes accumulate boundary completions only. The wrapper's authored downstream
     	// destinations are activated at runtime via FireWrapperBoundaryCompletion, which fires
@@ -2596,44 +2588,31 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         	}
         }
 
-        // Quest or Step: return the tag assigned during Pass 1
-        else if (UQuestlineNode_ContentBase* ContentNode = Cast<UQuestlineNode_ContentBase>(Node))
-        {
-        	// Prerequisite inputs have their own compile pass and are never routed here. Activate AND Deactivate
-        	// inputs both are: an outcome pin dropped on a Deactivate pin means "when this resolves, stop that node,"
-        	// which used to fall through this guard and be silently discarded.
-        	const FName DestCat = LinkedPin->PinType.PinCategory;
-        	if (DestCat != TEXT("QuestActivation") && DestCat != TEXT("QuestDeactivate"))
-        		continue;
-
-        	const FString Label = SanitizeTagSegment(ContentNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
-        	if (!Label.IsEmpty())
-        	{
-        		const FName TagName = MakeNodeTagName(TagPrefix, Label);
-        		if (!TagName.IsNone())
-        		{
-        			if (DestCat == TEXT("QuestDeactivate"))
-        			{
-        				if (OutDeactivateTags) OutDeactivateTags->AddUnique(TagName);
-        			}
-        			else
-        			{
-        				OutTags.AddUnique(TagName);
-        			}
-        		}
-        	}
-        }
-        
-        // Utility node: return its GUID-based key so the caller can route into NextNodesOnForward
-        else if (LinkedPin->PinType.PinCategory == TEXT("QuestActivation"))
-        {
-            const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
-            if (!UtilKey.IsNone()) OutTags.AddUnique(UtilKey);
-        }
-    }
+		else if (!bCollectingBoundaries)
+		{
+			const FName Category = LinkedPin->PinType.PinCategory;
+			if (Category != TEXT("QuestActivation") && Category != TEXT("QuestDeactivate")) continue;
+			const bool bDeactivate = Category == TEXT("QuestDeactivate");
+			if (bDeactivate && !OutDeactivateTags) continue;
+			FName Key;
+			if (TraversalPolicy->IsContentNode(Node))
+			{
+				const FString Label = SanitizeTagSegment(Node->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
+				if (!Label.IsEmpty()) Key = MakeNodeTagName(TagPrefix, Label);
+			}
+			else if (!bDeactivate)
+			{
+				Key = FindCompiledUtilityKey(*Node, TagPrefix);
+			}
+			if (Key.IsNone() || AllCompiledEditorNodes.FindRef(Key) != Node || !AllCompiledNodes.FindRef(Key))
+			{
+				Unresolved();
+				continue;
+			}
+			(bDeactivate ? *OutDeactivateTags : OutTags).AddUnique(Key);
+		}
+	}
 }
-
-
 
 // -------------------------------------------------------------------------------------------------
 // Helpers
@@ -3143,6 +3122,7 @@ void FQuestlineGraphCompiler::ComputeInnerBoundaryMaps(
 	TArray<FString>& VisitedAssetPaths,
 	TMap<FName, TArray<FQuestBoundaryCompletion>>& OutBoundaryCompletionsByPath)
 {
+	const TGuardValue<bool> BoundaryScan(bCollectingBoundaries, true);
 	const FName WrapperTagName = MakeNodeTagName(TagPrefix, Label);
 
 	for (UEdGraphPin* OutputPin : ContentNode->Pins)
@@ -3243,49 +3223,32 @@ void FQuestlineGraphCompiler::ResolveDeactivatedPinToTags(
 	TArray<FName>& OutActivateTags,
 	TArray<FName>& OutDeactivateTags)
 {
-    for (UEdGraphPin* LinkedPin : FromPin->LinkedTo)
-    {
-        if (!LinkedPin || LinkedPin->bOrphanedPin) continue;
-        UEdGraphNode* Node = LinkedPin->GetOwningNode();
+	// A stop never completes a boundary. Otherwise this is the same typed
+	// walk as any other output, including the compiler extension hook.
+	TArray<FQuestBoundaryCompletion> Unused;
+	ResolvePinToTags(FromPin, TagPrefix, {}, VisitedAssetPaths, OutActivateTags, Unused,
+		nullptr, nullptr, &OutDeactivateTags);
+}
 
-        // Knot: pass through; the output side carries the category context to each destination
-        if (UQuestlineNode_Knot* Knot = Cast<UQuestlineNode_Knot>(Node))
-        {
-            if (UEdGraphPin* KnotOut = Knot->FindPin(TEXT("KnotOut"), EGPD_Output); KnotOut && !KnotOut->bOrphanedPin)
-            {
-                ResolveDeactivatedPinToTags(KnotOut, TagPrefix, VisitedAssetPaths, OutActivateTags, OutDeactivateTags);
-            }
-            continue;
-        }
+bool FQuestlineGraphCompiler::FinishRouting(const UEdGraph* Root, const FString& Prefix, TArray<FString>& Paths)
+{
+	if (bHasErrors) return false;
+	// Nested entries are attached to their placements during recursion.
+	// The root has no wrapping instance. Resolve it against the SAME live index.
+	MergeEntryDeactivatedRouting(Root, Prefix, Paths, PendingGraph->EntryDeactivatedActivateTags,
+		PendingGraph->EntryDeactivatedDeactivateTags);
+	if (bHasErrors) return false;
 
-        // Content node: classify by which input pin was connected
-        if (UQuestlineNode_ContentBase* ContentNode = Cast<UQuestlineNode_ContentBase>(Node))
-        {
-            const FString Label = SanitizeTagSegment(ContentNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
-            if (Label.IsEmpty()) continue;
-            const FName TagName = MakeNodeTagName(TagPrefix, Label);
-            if (TagName.IsNone()) continue;
+	AssignAuthoredPositions();
+	SortRoutingByAuthoredOrder();
+	EmitParallelPathWarnings();
+	if (bHasErrors) return false;
 
-            if (LinkedPin->PinType.PinCategory == TEXT("QuestActivation"))
-            {
-                // Deactivated to Activate: activate this node when the source deactivates
-                OutActivateTags.AddUnique(TagName);
-            }
-            else if (LinkedPin->PinType.PinCategory == TEXT("QuestDeactivate"))
-            {
-                // Deactivated to Deactivate: cascade deactivation to this node
-                OutDeactivateTags.AddUnique(TagName);
-            }
-            continue;
-        }
-
-        // Utility node: can only receive Activate, so always goes to OutActivateTags
-        if (const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
-            LinkedPin->PinType.PinCategory == TEXT("QuestActivation") && !UtilKey.IsNone())
-        {
-            OutActivateTags.AddUnique(UtilKey);
-        }
-    }
+	// This is the only hand-off. Publication and its validators read the candidate.
+	PendingGraph->CompiledNodes = MoveTemp(AllCompiledNodes);
+	PendingGraph->CompiledEditorNodes = MoveTemp(AllCompiledEditorNodes);
+	PendingGraph->CompiledQuestTags = MoveTemp(AllCompiledQuestTags);
+	return true;
 }
 
 void FQuestlineGraphCompiler::MergeEntryDeactivatedRouting(

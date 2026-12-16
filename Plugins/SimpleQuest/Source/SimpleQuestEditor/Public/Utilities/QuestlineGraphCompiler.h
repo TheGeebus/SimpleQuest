@@ -493,6 +493,9 @@ private:
 	/** Authoring root, used for asset identity and diagnostics while building into PendingGraph. */
 	UQuestlineGraph* RootGraph = nullptr;
 	UQuestlineGraph* PendingGraph = nullptr;
+	// Boundary discovery runs during registration, before sibling addresses exist.
+	bool bCollectingBoundaries = false;
+	bool FinishRouting(const UEdGraph* Root, const FString& Prefix, TArray<FString>& VisitedAssetPaths);
 
 	bool PublishCompiledGraph(UQuestlineGraph& Asset, UQuestlineGraph& Pending);
 	static FSoftObjectPath FindLegacyPlacementSource(const UQuestlineGraph& Parent,

@@ -79,7 +79,7 @@ public:
     /** The public single-graph compiler uses the same publication boundary as a multi-graph operation. */
     virtual bool BeginStandaloneCompileBatch() { return false; }
 
-    /** Compile native preview tags now and persist them only after Unreal confirms a package save. */
+    /** Open a save-related batch. The default is an ordinary compile batch. Deferral requires module support. */
     virtual void BeginSaveCompileBatch() { BeginCompileBatch(); }
     virtual void EndCompileBatch() = 0;
 
@@ -90,7 +90,7 @@ public:
      */
     virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) = 0;
 
-    /** Collect compiled renames for this batch. Save batches hold them until the asset saves. */
+    /** Report renames to the module. Implementations may publish immediately or defer until package save. */
     virtual void RecordCompiledTagRenames(UQuestlineGraph& Graph, const TMap<FName, FName>& Renames) {}
 
     /** Whether a preview, save, or retry still needs this canonical tag as a redirect source. */
@@ -172,12 +172,12 @@ public:
      * Applies a previously planned import. PASS THE SAME FILES that produced the plan: they are re-read and
      * re-planned, because a plan is only honest about what will run if what runs is planned from the same data.
      *
-     * A reviewed plan is refused if the files, target or resulting changes have since changed. The caller may
-     * deliberately apply without a review by passing a default-constructed plan. bDeleteOrphans permits deletion
-     * of the orphaned nodes listed by planning.
+     * A nonzero source fingerprint must match the supplied files. Implementations can
+     * make additional checks on the target and plan. Pass a default-constructed plan to
+     * skip review. bDeleteOrphans permits deletion of nodes identified as orphans.
      *
-     * A true return means the request was processed. Inspect OutAppliedPlan.Execution for refused, skipped or
-     * deferred work, writes and compilation status. A failed recompile leaves the edits available for correction.
+     * A true result means the request was processed. Consult the returned plan for
+     * the details supported by this implementation and check compilation separately.
      *
      * The caller owns the transaction. This deliberately does not open one, so an apply can join a larger undo step.
      */

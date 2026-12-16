@@ -65,5 +65,10 @@ void UCountingQuestObjective::RestoreObjectiveState_Implementation(const FSimple
 	// Re-apply saved progress DIRECTLY (not via SetCurrentElements) so restore stays silent — no ReportProgress fires on
 	// load. MaxElements was already re-derived by OnObjectiveActivated during the rebuild; clamp against the current
 	// value so a graph edit that lowered the threshold since save can't leave CurrentElements above Max.
-	if (ConsumeRestore()) CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
+	// A manager-only counter would use:
+	// if (ConsumeRestore()) CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
+	// Existing Blueprint adapters also restore an active counter directly.
+	if (!CanWriteProgress()) return;
+	const auto Updating = GuardQuestStateChange();
+	CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
 }

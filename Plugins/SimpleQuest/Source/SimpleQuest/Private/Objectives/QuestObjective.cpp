@@ -280,9 +280,10 @@ void UQuestObjective::CompleteObjectiveWithOutcome(FGameplayTag OutcomeTag, FNam
 	// placements supply NAME_None and depend on this fallback for back-compat; dynamic K2 placements supply an
 	// explicit PathIdentity from the node's authored PathName.
 	const FName ResolvedPath = PathIdentity.IsNone() ? OutcomeTag.GetTagName() : PathIdentity;
-	if (auto* Owner = LiveOwner()) Owner->OnObjectiveComplete(OutcomeTag, ResolvedPath);
-	if (!Activation().CanMutate()) return;
-	OnQuestObjectiveComplete.Broadcast(OutcomeTag, ResolvedPath);
+	// Acceptance above is final. A synchronous stop can revoke subsequent
+	// commands, but it cannot cancel the direct notification already owed.
+	PublishObservation(TEXT("CompleteObjectiveWithOutcome"), &UQuestStep::OnObjectiveComplete,
+		OnQuestObjectiveComplete, OutcomeTag, ResolvedPath);
 
 	// No forced teardown. The Step releases its reference at the end of THIS frame (UQuestStep::ScheduleCompletedObjectiveRelease) -
 	// which is what keeps the rest of this execution chain working - and garbage collection takes the objective once
@@ -296,13 +297,17 @@ void UQuestObjective::PublishObservation(const TCHAR* EntryPoint, TOwnerHandler 
 	const TStrongObjectPtr<UQuestObjective> KeepAlive(this);
 	const FActivation Source = Activation();
 	if (Source.Access == EAccess::ReadOnly) return;
-	if (Source.RootStep) (Source.RootStep->*Handler)(Args...);
+	// Pin the owner as well. An Ended listener can replace the registry and
+	// collect garbage before the owner's original delegate call unwinds.
+	const TStrongObjectPtr<UQuestStep> Owner(Source.RootStep);
+	const auto* State = ObjectiveState(*this);
+	const auto Domain = State ? State->Delivery : nullptr;
+	if (Owner.IsValid()) (Owner.Get()->*Handler)(Args...);
 	else if (Source.Access == EAccess::Retired) WarnIfReleased(EntryPoint);
 
 	// A retired sender still owes its observers the notification. It cannot
 	// lend them permission to issue commands against a replacement activation.
-	const auto* State = Activation().CanMutate() ? nullptr : ObjectiveState(*this);
-	const FObjectiveCleanupScope LocalOnly(State ? State->Delivery : nullptr);
+	const FObjectiveCleanupScope LocalOnly(Activation().CanMutate() ? nullptr : Domain);
 	Direct.Broadcast(Args...);
 }
 

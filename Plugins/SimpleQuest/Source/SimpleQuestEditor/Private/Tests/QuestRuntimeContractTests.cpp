@@ -161,4 +161,49 @@ bool FQuestRouteExtension::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestDirectCompletion, "SimpleQuest.Runtime.Contract.Completion", QuestCompilePublicationTests::Flags)
+bool FQuestDirectCompletion::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	FCountingGraph Graph;
+	if (!Graph.Build(UQuestEditingObjectiveProbe::StaticClass())) return false;
+	TStrongObjectPtr<UQuestlineGraph> KeepAsset(Graph.Source.Graph);
+	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	for (int32 Mode : {0, 1, 2})
+	{
+		const FQuestWorld Game;
+		auto* First = Graph.Start(Game);
+		if (!First) return false;
+		TStrongObjectPtr<UQuestEditingStartObserver> Listener(NewObject<UQuestEditingStartObserver>());
+		Game.Instance->GetSubsystem<USignalSubsystem>()->SubscribeMessage(Graph.Tag, Listener.Get(),
+			&UQuestEditingStartObserver::ObserveEnded, FSignalRoutingDefaults::ExactOnly);
+		First->OnQuestObjectiveComplete.AddDynamic(Listener.Get(), &UQuestEditingStartObserver::Completed);
+		Listener->FirstStart = [&] {
+			if (!Mode) return;
+			API::EndQuestlineRun(Game.World, Graph.Source.Graph);
+			if (Mode == 2)
+			{
+				API::ResetQuestState(Game.World);
+				Graph.Start(Game);
+				if (QuestOperationLifetime::Retained(*this, First) && QuestOperationLifetime::Retained(*this, First->GetOuter()))
+					CollectGarbage(RF_NoFlags);
+			}
+		};
+		Listener->OnDirectEnd = [&] {
+			if (Mode == 2)
+				if (auto* Replacement = Graph.Get(Game)) Replacement->SetCurrentElements(2);
+		};
+		if (!CompleteInstance(First, Solved)) return false;
+		TestEqual(TEXT("The owner ended once"), Listener->EndCount, 1);
+		TestEqual(TEXT("Direct listener received the accepted result"), Listener->DirectEnds, 1);
+		TestTrue(TEXT("Original completion parameters"), Listener->OutcomeReceived == Solved && Listener->RouteReceived == Solved.GetTagName());
+		if (Mode == 2)
+		{
+			const auto* Now = Graph.Get(Game);
+			TestTrue(TEXT("A retired listener cannot edit the replacement"), Now && Now != First && Now->GetCurrentElements() == 0);
+		}
+	}
+	return !HasAnyErrors();
+}
+
 #endif

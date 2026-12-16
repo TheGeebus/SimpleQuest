@@ -3295,10 +3295,16 @@ bool FQuestRevokedAuthorityTest::RunTest(const FString&)
 	Step->OnInterruptedDeactivation = [&] { Cleanup = true; B.Start(Game); };
 	Step->SetCurrentElements(1);
 	if (!TestEqual(TEXT("Control sets live progress before interruption"), Step->GetCurrentElements(), 1)) return false;
-	FSimpleQuestObjectiveSaveState Forged = Step->CaptureObjectiveState();
-	Forged.CurrentElements = 2;
-	Step->RestoreObjectiveState(Forged);
-	TestEqual(TEXT("A foreign restore cannot edit the running objective"), Step->GetCurrentElements(), 1);
+	auto* Watch = NewObject<UQuestEditingProgressObserver>();
+	Watch->Watch(*Step);
+	auto Progress = Step->CaptureObjectiveState();
+	Progress.CurrentElements = 9;
+	Step->RestoreObjectiveState(Progress);
+	TestEqual(TEXT("A live restore clamps the old payload"), Step->GetCurrentElements(), Step->GetMaxElements());
+	Progress.CurrentElements = 2;
+	Step->RestoreObjectiveState(Progress);
+	TestEqual(TEXT("An existing consumer can restore a live counter"), Step->GetCurrentElements(), 2);
+	TestEqual(TEXT("Restoring does not announce progress"), Watch->DirectProgress, 0);
 	Step->DispatchTryCompleteObjective({});
 	TestEqual(TEXT("A direct trigger reaches the live objective"), Step->Triggers, 1);
 	Step->SetCurrentElements(1);
@@ -3309,7 +3315,7 @@ bool FQuestRevokedAuthorityTest::RunTest(const FString&)
 	TestEqual(TEXT("Keeping a UObject alive does not keep its authority"), Step->Triggers, 1);
 	Step->SetCurrentElements(0);
 	TestEqual(TEXT("An old progress callback cannot edit retired state"), Step->GetCurrentElements(), 1);
-	Step->RestoreObjectiveState(Forged);
+	Step->RestoreObjectiveState(Progress);
 	TestEqual(TEXT("Retired state cannot be rewritten by a load callback"), Step->GetCurrentElements(), 1);
 	for (FName Field : {FName(TEXT("CurrentElements")), FName(TEXT("MaxElements"))})
 	{
@@ -3778,6 +3784,10 @@ bool FQuestCompositeExtension::RunTest(const FString&)
 			Part->DispatchOnObjectiveActivated(Config, {}, Graph.Tag);
 			Part->OnQuestObjectiveComplete.AddDynamic(Root, &FProbe::PartFinished);
 			Part->SetCurrentElements(2);
+			auto Saved = Part->CaptureObjectiveState();
+			Part->SetCurrentElements(0);
+			Part->RestoreObjectiveState(Saved);
+			TestEqual(TEXT("A live child can independently restore"), Part->GetCurrentElements(), 2);
 			Part->OnTriggered = [=] { Part->CompleteByAddingProgress(Solved); };
 			TestEqual(TEXT("Live child owns its progress"), Part->GetCurrentElements(), 2);
 			return Part;
@@ -4318,8 +4328,11 @@ bool FQuestWholeMapTest::RunTest(const FString&)
     FSimpleQuestSaveSnapshot Checkpoint;
     if (!TestEqual(TEXT("The live session can still save"), API::TryCaptureWithoutAdvancing(Game.World, Checkpoint),
         EQuestSnapshotCaptureResult::Captured)) return false;
-    API::ResetQuestState(Game.World);
+    Game.Instance->GetSubsystem<UQuestManagerSubsystem>()->ResetQuestsOnly();
     TestTrue(TEXT("Reset releases only the quest"), !World->HasFact(Live) && World->HasFact(Other) && World->GetFactValue(Shared) == 3);
+    if (!RestoreChecked(*this, Game.World, Checkpoint)) return false;
+    API::ResetQuestState(Game.World);
+    TestTrue(TEXT("New game clears shared facts but respects independent owners"), !World->HasFact(Live) && World->HasFact(Other) && !World->HasFact(Shared));
     World->CommitProjection(Writer, {Other}, 1);
     World->RestoreSharedFacts({});
     if (!RestoreChecked(*this, Game.World, Checkpoint)) return false;
@@ -4415,8 +4428,10 @@ bool FQuestPendingFactTest::RunTest(const FString&)
 	FSimpleQuestSaveSnapshot Checkpoint;
 	if (!TestEqual(TEXT("Capture with independent writers"), USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Game.World, Checkpoint),
 		EQuestSnapshotCaptureResult::Captured)) return false;
-	USimpleQuestBlueprintLibrary::ResetQuestState(Game.World);
+	Game.Instance->GetSubsystem<UQuestManagerSubsystem>()->ResetQuestsOnly();
 	TestTrue(TEXT("Quest reset preserves both neighbours"), World->HasFact(Shared) && World->HasFact(Tag));
+	USimpleQuestBlueprintLibrary::ResetQuestState(Game.World);
+	TestTrue(TEXT("New game clears only the shared neighbour"), !World->HasFact(Shared) && World->HasFact(Tag));
 	World->ClearFact(Shared);
 	World->CommitProjection(Writer, {Tag}, 1);
 	if (!RestoreChecked(*this, Game.World, Checkpoint)) return false;
@@ -4435,6 +4450,7 @@ bool FQuestFactOwnershipTest::RunTest(const FString&)
 	if (!Graph.Build()) return false;
 	const auto Owned = FQuestTagComposer::ResolveStateFactTag(Graph.Tag, EQuestStateLeaf::Blocked);
 	if (!Owned.IsValid()) return false;
+	for (const bool NewGame : {false, true})
 	for (bool External : {false,true})
 	for (bool Remove : {false,true})
 	for (bool Reverse : {false,true})
@@ -4453,7 +4469,9 @@ bool FQuestFactOwnershipTest::RunTest(const FString&)
 			Sink->FirstStart = [&,Index]
 			{
 				++Delivered[Index];
-				if (Index == 0) API::ResetQuestState(Game.World);
+				if (Index != 0) return;
+				if (NewGame) API::ResetQuestState(Game.World);
+				else Game.Instance->GetSubsystem<UQuestManagerSubsystem>()->ResetQuestsOnly();
 			};
 			if (Remove) Signals->SubscribeMessage(Tag, Sink, &UQuestEditingStartObserver::ObserveFactRemoved, FSignalRoutingDefaults::ExactOnly);
 			else Signals->SubscribeMessage(Tag, Sink, &UQuestEditingStartObserver::ObserveFact, FSignalRoutingDefaults::ExactOnly);
@@ -4462,8 +4480,8 @@ bool FQuestFactOwnershipTest::RunTest(const FString&)
 		else if (External) World->RemoveFact(Tag);
 		else API::ClearQuestBlocked(Game.World, Graph.Tag);
 		TestEqual(TEXT("First listener resets the session"), Delivered[0], 1);
-		TestEqual(TEXT("Only delivery for the replaced owner stops"), Delivered[1], External ? 1 : 0);
-		TestEqual(TEXT("Reset keeps unrelated data"), World->HasFact(Shared), External && !Remove);
+		TestEqual(TEXT("Only delivery for the replaced owner stops"), Delivered[1], External && !NewGame ? 1 : 0);
+		TestEqual(TEXT("Reset keeps unrelated data"), World->HasFact(Shared), External && !NewGame && !Remove);
 	}
 	const FQuestWorld Game;
 	auto* World = Game.Instance->GetSubsystem<UWorldStateSubsystem>();

@@ -115,8 +115,21 @@ public:
 	int32 TriggerFeedback = 0;
 	void CountFeedback(FGameplayTag, const FInstancedStruct&) { ++TriggerFeedback; }
 
+	int32 EndCount = 0, DirectEnds = 0;
+	FGameplayTag OutcomeReceived;
+	FName RouteReceived;
+	TFunction<void()> OnDirectEnd;
+	UFUNCTION()
+	void Completed(FGameplayTag Outcome, FName Path)
+	{
+		++DirectEnds;
+		OutcomeReceived = Outcome;
+		RouteReceived = Path;
+		if (OnDirectEnd) OnDirectEnd();
+	}
 	void ObserveEnded(FGameplayTag, const FQuestEndedEvent&)
 	{
+		++EndCount;
 		RunOnce();
 	}
 

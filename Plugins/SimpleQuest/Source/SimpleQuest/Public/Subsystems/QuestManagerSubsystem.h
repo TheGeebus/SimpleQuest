@@ -564,7 +564,11 @@ protected:
 
 public:
 	virtual void ResetQuestState();
+
+	/** Keep shared gameplay facts when restarting only the quest system. */
+	void ResetQuestsOnly();
 private:
+	void ResetState(bool bClearSharedFacts);
 	// Visible only while a legacy override is populating the current stack frame.
 	FQuestRestoreOperation* RestoreDraft = nullptr;
 	bool StageRestore(const FSimpleQuestSaveSnapshot& Snapshot);

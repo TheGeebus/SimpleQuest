@@ -1630,6 +1630,18 @@ void UQuestManagerSubsystem::EndAllQuestlineRuns()
 
 void UQuestManagerSubsystem::ResetQuestState()
 {
+    // New Game includes shared gameplay facts. For an isolated restart,
+    // use ResetQuestsOnly() instead of changing this virtual contract.
+    ResetState(true);
+}
+
+void UQuestManagerSubsystem::ResetQuestsOnly()
+{
+    ResetState(false);
+}
+
+void UQuestManagerSubsystem::ResetState(bool bClearSharedFacts)
+{
     if (!AllowsReplacement()) return;
     if (!QuestStateSubsystem)
     {
@@ -1643,7 +1655,9 @@ void UQuestManagerSubsystem::ResetQuestState()
     {
         // Only this replacement owns the reset batch. A stash hook below may load another slot.
         const TGuardValue<decltype(RestartListeners)> Batch(RestartListeners, RegisteredDefinitions.Array());
-        if (!QuestStateSubsystem->ReplaceRegistry(FSimpleQuestSaveSnapshot(), UQuestStateSubsystem::EFactScope::Quests)) return;
+        using EScope = UQuestStateSubsystem::EFactScope;
+        const auto Scope = bClearSharedFacts ? EScope::QuestsAndShared : EScope::Quests;
+        if (!QuestStateSubsystem->ReplaceRegistry(FSimpleQuestSaveSnapshot(), Scope)) return;
     }
 
     // And nothing is left staged to restore over it on the next level load.
@@ -4745,7 +4759,7 @@ void UQuestManagerSubsystem::PublishQuestEndedEvent(const UQuestNodeBase* Node, 
     // Trigger-side completion: per-fire Response(Completed) + per-lifecycle Deactivated(Completed). Steps only - containers
     // don't host trigger components. CompletionCtx echoes the fire context the objective drove completion with so trigger
     // subscribers' own-fire filter (TriggeredActor == GetOwner()) resolves on the round trip.
-    if (Node->IsStepNode() && IsCurrentRun(Ending))
+    if (IsCurrentRun(Ending) && Node->IsStepNode())
     {
         FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestTriggerResponseEvent(Node->GetContextualTag(), EQuestTriggerResolution::Completed, OutcomeTag, FGameplayTag(), CompletionCtx));
         if (!IsCurrentRun(Ending)) return;

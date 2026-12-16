@@ -15,6 +15,10 @@
 #endif
 
 
+#if WITH_EDITOR
+UQuestlineGraph::FOnAuthoredGraphDuplicated UQuestlineGraph::OnAuthoredGraphDuplicated;
+#endif
+
 void UQuestlineGraph::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
 	UObject::GetAssetRegistryTags(Context);
@@ -216,12 +220,17 @@ void UQuestlineGraph::PostDuplicate(bool bDuplicateForPIE)
 	EntryNodeTags.Reset();
 	CompiledNodes.Reset();
 	CompiledQuestlineRewards.Reset();
+	CompiledIdentityTag = NAME_None;
+	CompiledSourceHash = 0;
 	ListenerGroupTags.Reset();
 	OutwardSetterGroupTags.Reset();
 #if WITH_EDITORONLY_DATA
 	// Transient keeps this out of the SAVE, not out of a DUPLICATE - only DuplicateTransient would do that. It comes
 	// across pointing at whichever nodes the copy remapped to, which a fresh compile has to repopulate regardless.
 	CompiledEditorNodes.Reset();
+#endif
+#if WITH_EDITOR
+	OnAuthoredGraphDuplicated.Broadcast(*this);
 #endif
 
 	if (bHadCompiledModel)

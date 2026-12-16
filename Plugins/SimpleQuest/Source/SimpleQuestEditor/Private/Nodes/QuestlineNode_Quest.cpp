@@ -35,6 +35,7 @@ void UQuestlineNode_Quest::PostPlacedNewNode()
 void UQuestlineNode_Quest::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
+	if (bDuplicateForPIE) return;
 
 	// DUPLICATION ALREADY BROUGHT THE INNER GRAPH. InnerGraph is a UPROPERTY outered to this node, so the copy that the
 	// Content Browser makes carries it and everything inside it across intact. Creating a fresh one here would discard

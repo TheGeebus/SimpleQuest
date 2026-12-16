@@ -23,6 +23,13 @@ namespace QuestPublication
 		return FPaths::ProjectConfigDir();
 	}
 
+	FString RedirectDirectory()
+	{
+#if WITH_DEV_AUTOMATION_TESTS
+		if (!TestRoot.IsEmpty()) return TestRoot / TEXT("Redirects");
+#endif
+		return FPaths::ProjectSavedDir() / TEXT("SimpleQuest/Redirects");
+	}
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -46,17 +53,24 @@ void FSimpleQuestEditor::BeginPublicationTest(FAutomationTestBase* Test)
 		}
 	}
 
-	RestorePublication = [this, Registry = CompiledTagRegistry,
+	RestorePublication = [this, Registry = CompiledTagRegistry, Staged = UnpublishedTagsByPackage,
 		Names = CompiledNativeTagNames,
 		Redirects = GetDefault<UGameplayTagsSettings>()->GameplayTagRedirects,
-		Displays = MoveTemp(PendingDisplaySections)]() mutable
+		Transactions = QuestPublication::IsolateRedirectTransactions(),
+		Unsaved = MoveTemp(UnsavedTagRenames), Pending = MoveTemp(PendingRedirectWrites),
+		Compilations = MoveTemp(SavedQuestCompilations), Displays = MoveTemp(PendingDisplaySections)]() mutable
 	{
+		Transactions();
+		PendingRedirectWrites = MoveTemp(Pending);
+		UnsavedTagRenames = MoveTemp(Unsaved);
+		SavedQuestCompilations = MoveTemp(Compilations);
 		PendingDisplaySections = MoveTemp(Displays);
 		auto& Live = GetMutableDefault<UGameplayTagsSettings>()->GameplayTagRedirects;
 		const auto Added = CompiledNativeTagNames.Difference(Names);
 		const auto Removed = Names.Difference(CompiledNativeTagNames);
 		const bool bRefresh = Live != Redirects || !Removed.IsEmpty();
 		CompiledTagRegistry = MoveTemp(Registry);
+		UnpublishedTagsByPackage = MoveTemp(Staged);
 		Live = MoveTemp(Redirects);
 		// Do not unregister and re-register the adopter's entire native tag tree per test.
 		if (!Removed.IsEmpty()) AddNativeTagsForGraph(Removed.Array());

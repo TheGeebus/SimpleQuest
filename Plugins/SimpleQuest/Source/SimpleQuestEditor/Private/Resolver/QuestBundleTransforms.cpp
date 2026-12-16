@@ -2,15 +2,113 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestBundleTransforms.h"
+#include "Resolver/QuestRowRestore.h"
+#include "Resolver/QuestEdgeVerbs.h"
+#include "Resolver/QuestGraphExport.h"
 
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestFlowConventions.h"
 #include "Resolver/QuestImportMapping.h"
 #include "Resolver/QuestMappingSource.h"
 #include "Resolver/QuestReflectionUtils.h"
+#include "Quests/QuestlineGraph.h"
+#include "Nodes/QuestlineNode_Quest.h"
 #include "SimpleQuestLog.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
+FString QuestGraphLevel(const FQuestDataRow& Row)
+{
+	const FString Level = Row.Get(TEXT("graph"));
+	return Level.IsEmpty() ? TEXT("root") : Level;
+}
+
+bool ValidateQuestGraphLevels(const TMap<FString, const FQuestDataRow*>& Rows, FString& Error)
+{
+	// A container introduces a level named by its key. The implicit outer level already
+	// owns "root". A leaf can still use that key without introducing a second level.
+	if (const auto* Root = Rows.FindRef(TEXT("root")))
+	{
+		UClass* Type = ResolveQuestBundleClass(Root->Get(TEXT("class")));
+		if (Type && Type->IsChildOf(UQuestlineNode_Quest::StaticClass()))
+		{
+			Error = TEXT("Container key 'root' is reserved for the outer graph. Give the container a unique key.");
+			return false;
+		}
+	}
+	// A partial import can reference an existing parent outside the bundle.
+	TSet<FString> Verified;
+	for (const auto& Pair : Rows)
+	{
+		TSet<FString> Path;
+		FString Level = QuestGraphLevel(*Pair.Value);
+		while (Level != TEXT("root") && !Verified.Contains(Level))
+		{
+			const auto* Parent = Rows.FindRef(Level);
+			if (!Parent) break;
+			if (Path.Contains(Level))
+			{
+				Error = FString::Printf(TEXT("Cyclic graph ownership at '%s'."), *Level);
+				return false;
+			}
+			Path.Add(Level);
+			Level = QuestGraphLevel(*Parent);
+		}
+		Verified.Append(Path);
+	}
+	return true;
+}
+
+void QuestBundle_NormalizeLegacyRewards(FQuestDataBundle& Bundle)
+{
+	const FQuestDataTable* Self = Bundle.TablesByType.Find(TEXT("questline_graph"));
+	if (!Self || Self->Rows.Num() != 1) return;
+	const FString Root = Self->Rows[0].Key;
+	const FString Prefix = Root + TEXT("/QuestlineRewards[");
+	TMap<FString, FString> UpgradedKeys;
+	TMap<FString, FString> OwnersByLegacyKey;
+	TSet<FString> Keys;
+	TSet<FString> Entries;
+	for (auto& [Stem, Table] : Bundle.TablesByType)
+	{
+		for (FQuestDataRow& Row : Table.Rows)
+		{
+			if (Row.Key.StartsWith(Prefix))
+			{
+				const int32 Close = Row.Key.Find(TEXT("]"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Prefix.Len());
+				if (Close != INDEX_NONE && FStringView(Row.Key).Mid(Close + 1).StartsWith(TEXT(".Rewards[")))
+				{
+					const FString Entry = Row.Key.Left(Close + 1);
+					const FString NewKey = Entry + TEXT("/") + Row.Key.Mid(Close + 2);
+					UpgradedKeys.Add(Row.Key, NewKey);
+					OwnersByLegacyKey.Add(Row.Key, Entry);
+					Entries.Add(Entry);
+					Row.Key = NewKey;
+				}
+			}
+			Keys.Add(Row.Key);
+		}
+	}
+	if (UpgradedKeys.IsEmpty()) return;
+	for (FQuestDataEdge& Edge : Bundle.Edges)
+	{
+		if (const FString* Entry = OwnersByLegacyKey.Find(Edge.To); Entry && Edge.From == Root && Edge.Type.StartsWith(TEXT("contains(")))
+		{
+			Edge.From = *Entry;
+			const FString& NewKey = UpgradedKeys.FindChecked(Edge.To);
+			Edge.Type = FString::Printf(TEXT("contains(%s)"), *NewKey.Mid(Entry->Len() + 1));
+		}
+		if (const FString* From = UpgradedKeys.Find(Edge.From)) Edge.From = *From;
+		if (const FString* To = UpgradedKeys.Find(Edge.To)) Edge.To = *To;
+	}
+	for (const FString& Entry : Entries)
+	{
+		if (Keys.Contains(Entry)) continue;
+		const FQuestRewardSet Default;
+		CollectQuestStructRow(FQuestRewardSet::StaticStruct(), &Default, Entry, {}, Bundle);
+		if (!Bundle.Edges.ContainsByPredicate([&](const FQuestDataEdge& Edge) { return Edge.From == Root && Edge.To == Entry; }))
+			Bundle.Edges.Add({Root, FString::Printf(TEXT("contains(%s)"), *Entry.Mid(Root.Len() + 1)), Entry});
+	}
+}
 
 bool QuestBundle_Validate(const FQuestDataBundle& Bundle,
                     TMap<FString, const FQuestDataRow*>& NodeRowsByKey,   // node/self key -> row (excludes child rows)
@@ -50,6 +148,8 @@ bool QuestBundle_Validate(const FQuestDataBundle& Bundle,
 		}
 	}
 
+	if (!ValidateQuestGraphLevels(NodeRowsByKey, OutError)) return false;
+
 	// Validate every edge endpoint resolves to a known key (node, self, or child).
 	for (const FQuestDataEdge& E : Bundle.Edges)
 	{
@@ -64,7 +164,7 @@ bool QuestBundle_Validate(const FQuestDataBundle& Bundle,
 		const FQuestDataRow* R = Pair.Value;
 		if (R->Get(TEXT("class")) == TEXT("QuestlineNode_Entry"))
 		{
-			EntryCountByGraph.FindOrAdd(R->Get(TEXT("graph")))++;
+			EntryCountByGraph.FindOrAdd(QuestGraphLevel(*R))++;
 		}
 	}
 	for (const TPair<FString, int32>& Pair : EntryCountByGraph)
@@ -157,7 +257,7 @@ bool QuestBundle_ApplyMapping(FQuestDataBundle& Bundle, const UQuestImportMappin
 				continue;
 			}
 			UClass* RowClass = *Found;
-			Row.Cells.Add(TEXT("class"), FQuestDataValue::MakeString(RowClass->GetName()));   // short name (TryFindTypeSlow form)
+			Row.Cells.Add(TEXT("class"), FQuestDataValue::MakeString(GetQuestBundleClassName(*RowClass)));
 			Row.Cells.Remove(DiscCol);   // the discriminator column isn't a node property
 			const TSet<FName>& RowProps = PropsByClass[RowClass];
 
@@ -231,18 +331,19 @@ void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportM
 static const FQuestWireBinding* FindClaimingWireBinding(const FQuestDataEdge& Edge, const UQuestImportMapping& Mapping,
                                                  const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid)
 {
-	FString Verb = Edge.Type, Pin;
-	int32 Open, Close;
-	if (Edge.Type.FindChar(TEXT('('), Open) && Edge.Type.FindLastChar(TEXT(')'), Close) && Close > Open)
+	const auto Selector = QuestEdgeVerbs::Parse(Edge.Type);
+	if (Selector.SourceCategory.IsNone()) return nullptr;
+	const FString& Pin = Selector.PinName;
+	auto MatchesRole = [&Selector](const FQuestWireBinding& Binding)
 	{
-		Verb = Edge.Type.Left(Open);
-		Pin  = Edge.Type.Mid(Open + 1, Close - Open - 1);
-	}
+		const auto Mapped = QuestEdgeVerbs::Parse(Binding.EdgeVerb.ToString());
+		return Mapped.SourceCategory == Selector.SourceCategory && Mapped.TargetCategory() == Selector.TargetCategory();
+	};
 
 	for (const FQuestWireBinding& W : Mapping.WireBindings)
 	{
 		if (W.SourceColumn.IsNone() || W.Qualifier.IsEmpty()) continue;
-		if (W.EdgeVerb.ToString() != Verb) continue;
+		if (!MatchesRole(W)) continue;
 		// The pin's real name is the full tag; the panel offers the outcome LABEL. Accept either, as the import does.
 		if (W.Qualifier == Pin) return &W;
 		if (FSimpleQuestEditorUtilities::GetOutcomeLabel(FName(*Pin)).ToString() == W.Qualifier) return &W;
@@ -250,20 +351,21 @@ static const FQuestWireBinding* FindClaimingWireBinding(const FQuestDataEdge& Ed
 
 	const UQuestlineNodeBase* const* Found = NodeByGuid.Find(Edge.From);
 	if (!Found || !*Found) return nullptr;
-	const FName WantCategory = FSimpleQuestEditorUtilities::PinCategoryForEdgeVerb(Verb);
-	if (WantCategory.IsNone()) return nullptr;
-
 	const UEdGraphPin* DefaultPin = nullptr;
 	for (UEdGraphPin* P : (*Found)->Pins)
 	{
-		if (P && P->Direction == EGPD_Output && P->PinType.PinCategory == WantCategory) { DefaultPin = P; break; }
+		if (P && P->Direction == EGPD_Output && !P->bOrphanedPin && P->PinType.PinCategory == Selector.SourceCategory)
+		{
+			DefaultPin = P;
+			break;
+		}
 	}
 	if (!DefaultPin || DefaultPin->PinName.ToString() != Pin) return nullptr;
 
 	for (const FQuestWireBinding& W : Mapping.WireBindings)
 	{
 		if (W.SourceColumn.IsNone() || !W.Qualifier.IsEmpty()) continue;
-		if (W.EdgeVerb.ToString() == Verb) return &W;
+		if (MatchesRole(W)) return &W;
 	}
 	return nullptr;
 }
@@ -308,7 +410,7 @@ void QuestBundle_ApplyReverseMapping(FQuestDataBundle& Bundle, const UQuestImpor
 	{
 		const UClass* Cls = Entry.NodeClass.LoadSynchronous();
 		if (!Cls || Entry.Values.Num() == 0) continue;
-		ValueByClassName.Add(Cls->GetName(), Entry.PrimaryValue.IsEmpty() ? Entry.Values[0] : Entry.PrimaryValue);
+		ValueByClassName.Add(GetQuestBundleClassName(*Cls), Entry.PrimaryValue.IsEmpty() ? Entry.Values[0] : Entry.PrimaryValue);
 	}
 
 	const FString DiscCol = Mapping.DiscriminatorColumn.ToString();
@@ -390,6 +492,24 @@ void QuestBundle_ApplyReverseMapping(FQuestDataBundle& Bundle, const UQuestImpor
 			// C. Wiring this row declares, written as their column(s). MUST run before D — WireCellsByRow is keyed by the
 			//     exported GUID, and D is about to replace Row.Key with the studio's key. A single target is written bare;
 			//     several use the same paren list the import parses, so the value round-trips through ParseQuestKeyList.
+			// A missing edge clears a column only when this node actually owns the output.
+			// Use the same named/default-pin selection as the populated-edge path above.
+			if (const auto* Node = NodeByGuid.FindRef(Row.Key))
+			{
+				for (const auto& Binding : Mapping.WireBindings)
+				{
+					if (Binding.SourceColumn.IsNone()) continue;
+					const auto Role = QuestEdgeVerbs::Parse(Binding.EdgeVerb.ToString());
+					for (const UEdGraphPin* Pin : Node->Pins)
+					{
+						if (!Pin || Pin->Direction != EGPD_Output || Pin->bOrphanedPin || Pin->PinType.PinCategory != Role.SourceCategory) continue;
+						const FString Selector = FString::Printf(TEXT("%s(%s)"), *Binding.EdgeVerb.ToString(), *Pin->PinName.ToString());
+						if (FindClaimingWireBinding({Row.Key, Selector, {}}, Mapping, NodeByGuid) != &Binding) continue;
+						Row.Cells.Add(Binding.SourceColumn.ToString(), FQuestDataValue::MakeString({}));
+						break;
+					}
+				}
+			}
 			if (const TMap<FString, TArray<FString>>* Cols = WireCellsByRow.Find(Row.Key))
 			{
 				for (const TPair<FString, TArray<FString>>& ColPair : *Cols)

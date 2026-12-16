@@ -3,7 +3,9 @@
 
 #include "Resolver/QuestInstancedChildren.h"
 
+#include "Algo/AnyOf.h"
 #include "Resolver/QuestDataBundle.h"
+#include "Resolver/QuestNodeIdentity.h"
 #include "Resolver/QuestRowRestore.h"
 #include "Rewards/QuestRewardBase.h"
 #include "StructUtils/InstancedStruct.h"
@@ -37,17 +39,30 @@ static bool SplitLeafSegment(const FString& ChildKey, FString& OutBracketToken)
 
 // Rebuild one instanced child object from its row: NewObject<class> under Owner, restore its cells, recurse
 // its own instanced properties. Returns the constructed object (or null if the row/class is missing).
-static UObject* BuildChildObject(UObject* Owner, const FString& ChildKey, const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings)
+static UObject* BuildChildObject(UObject* Owner, const FObjectProperty& Property, const FString& ChildKey, const FQuestDataBundle& Bundle,
+	TSet<FString>& OutConsumed, TArray<FString>& OutWarnings, UObject* Existing = nullptr)
 {
 	FString ClassName;
 	const FQuestDataRow* Row = FindQuestChildRow(Bundle, ChildKey, ClassName);
 	if (!Row) { OutWarnings.Add(FString::Printf(TEXT("child row missing for key '%s'"), *ChildKey)); return nullptr; }
 
 	UClass* Class = ResolveQuestBundleClass(ClassName);
-	if (!Class)
+	if (!Class || Class->HasAnyClassFlags(CLASS_Abstract))
 	{
 		OutWarnings.Add(FString::Printf(TEXT("could not resolve child class '%s' for key '%s'"), *ClassName, *ChildKey));
 		return nullptr;
+	}
+	if (!Class->IsChildOf(Property.PropertyClass))
+	{
+		OutWarnings.Add(FString::Printf(TEXT("child '%s' does not fit property '%s'"), *ChildKey, *Property.GetName()));
+		return nullptr;
+	}
+
+	if (Existing && Existing->GetClass() == Class)
+	{
+		OutConsumed.Add(ChildKey);
+		ReattachQuestInstancedChildren(Existing, ChildKey, Bundle, OutConsumed, OutWarnings, EQuestChildImportMode::Reconcile);
+		return Existing;
 	}
 
 	UObject* Sub = NewObject<UObject>(Owner, Class, NAME_None, RF_Transactional);
@@ -77,37 +92,10 @@ static UObject* BuildChildObject(UObject* Owner, const FString& ChildKey, const 
 // Resolve a script struct named by a bundle cell. Short names, same as classes - see ResolveQuestBundleClass for why
 // the format carries them and what that costs. Kept separate from the class resolver rather than unified: a row naming
 // a type that exists as BOTH would otherwise resolve to whichever lookup ran first.
-static UScriptStruct* ResolveQuestBundleStruct(const FString& StructName)
+UScriptStruct* ResolveQuestBundleStruct(const FString& StructName)
 {
 	if (StructName.IsEmpty()) return nullptr;
 	return FindFirstObject<UScriptStruct>(*StructName, EFindFirstObjectOptions::NativeFirst);
-}
-
-/**
- * Rebuild one FInstancedStruct's contents from its row. The struct sibling of BuildChildObject, and simpler: no
- * NewObject, no Outer, no RF flags, and no identity - a struct's contents are addressed entirely by their owner's
- * property path, so the key needs no GUID segment.
- */
-static bool BuildChildStruct(FInstancedStruct& OutInstance, const FString& ChildKey, const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings)
-{
-	FString TypeName;
-	const FQuestDataRow* Row = FindQuestChildRow(Bundle, ChildKey, TypeName);
-	if (!Row) { OutWarnings.Add(FString::Printf(TEXT("child row missing for key '%s'"), *ChildKey)); return false; }
-
-	// The row was found by key, but FindQuestChildRow reports the "class" cell. A struct row names its type in "struct",
-	// so read it directly - and a row carrying neither is malformed rather than empty.
-	const FString StructName = Row->Get(TEXT("struct"));
-	UScriptStruct* Type = ResolveQuestBundleStruct(StructName);
-	if (!Type)
-	{
-		OutWarnings.Add(FString::Printf(TEXT("could not resolve child struct '%s' for key '%s'"), *StructName, *ChildKey));
-		return false;
-	}
-
-	OutInstance.InitializeAs(Type);
-	RestoreQuestRowProperties(Type, OutInstance.GetMutableMemory(), *Row);
-	OutConsumed.Add(ChildKey);
-	return true;
 }
 
 /**
@@ -153,11 +141,30 @@ static void GatherIndexedChildKeys(const FQuestDataBundle& Bundle, const FString
 			}
 		}
 	}
-	Out.Sort([](const TPair<int32, FString>& A, const TPair<int32, FString>& B){ return A.Key < B.Key; });
+	Out.Sort([](const TPair<int32, FString>& A, const TPair<int32, FString>& B)
+	{
+		return A.Key == B.Key ? A.Value < B.Value : A.Key < B.Key;
+	});
+}
+
+bool GetQuestChildArrayOrder(const FQuestDataBundle& Bundle, const FString& OwnerKey, const FString& PropertyName,
+	TArray<FString>& OutKeys)
+{
+	TArray<TPair<int32, FString>> Indexed;
+	GatherIndexedChildKeys(Bundle, OwnerKey + TEXT("/") + PropertyName, Indexed);
+	bool bLegacyMapKeys = false;
+	if (Indexed.IsEmpty() && OwnerKey.EndsWith(TEXT("]")))
+	{
+		GatherIndexedChildKeys(Bundle, OwnerKey + TEXT(".") + PropertyName, Indexed);
+		bLegacyMapKeys = !Indexed.IsEmpty();
+	}
+	OutKeys.Reset(Indexed.Num());
+	for (auto& Pair : Indexed) OutKeys.Add(MoveTemp(Pair.Value));
+	return bLegacyMapKeys;
 }
 
 void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObject* Outer, const FString& OwnerKey,
-	const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings)
+	const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings, EQuestChildImportMode Mode)
 {
 	if (!Layout || !Container || !Outer) return;
 
@@ -180,9 +187,26 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 			if (AsStruct->Struct == FInstancedStruct::StaticStruct())
 			{
 				FString UnusedClass;
-				if (FindQuestChildRow(Bundle, PropPrefix, UnusedClass))
+				if (const FQuestDataRow* Row = FindQuestChildRow(Bundle, PropPrefix, UnusedClass))
 				{
-					BuildChildStruct(*static_cast<FInstancedStruct*>(ValuePtr), PropPrefix, Bundle, OutConsumed, OutWarnings);
+					const FString TypeName = Row->Get(TEXT("struct"));
+					const UScriptStruct* Type = ResolveQuestBundleStruct(TypeName);
+					if (!Type)
+					{
+						OutWarnings.Add(FString::Printf(TEXT("could not resolve child struct '%s' for key '%s'"), *TypeName, *PropPrefix));
+						continue;
+					}
+					auto& Instance = *static_cast<FInstancedStruct*>(ValuePtr);
+					const bool bMatched = Mode == EQuestChildImportMode::Reconcile && Instance.GetScriptStruct() == Type;
+					if (!bMatched)
+					{
+						if (Mode == EQuestChildImportMode::Reconcile) Outer->Modify();
+						Instance.InitializeAs(Type);
+						RestoreQuestRowProperties(Type, Instance.GetMutableMemory(), *Row);
+					}
+					OutConsumed.Add(PropPrefix);
+					ReattachQuestInstancedChildren(Type, Instance.GetMutableMemory(), Outer, PropPrefix, Bundle, OutConsumed,
+						OutWarnings, bMatched ? Mode : EQuestChildImportMode::Construct);
 				}
 				continue;
 			}
@@ -194,31 +218,54 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 			FObjectProperty* InnerObj = CastField<FObjectProperty>(Arr->Inner);
 			if (!InnerObj || !Arr->Inner->HasAnyPropertyFlags(CPF_InstancedReference)) continue;
 
-			TArray<TPair<int32, FString>> Indexed;
-			GatherIndexedChildKeys(Bundle, PropPrefix, Indexed);
+			TArray<FString> ChildKeys;
 
 			// A corpus written before a reward set had a row of its own keyed the set's rewards straight off the map
 			// segment, with a '.' where the set's own key now ends: "<owner>/QuestlineRewards[<key>].Rewards[i]". Read
 			// that spelling too, so an older export still restores its inline questline rewards.
-			if (Indexed.IsEmpty() && OwnerKey.EndsWith(TEXT("]")))
-			{
-				GatherIndexedChildKeys(Bundle, FString::Printf(TEXT("%s.%s"), *OwnerKey, *Prop->GetName()), Indexed);
-			}
+			const bool bLegacyMapKeys = GetQuestChildArrayOrder(Bundle, OwnerKey, Prop->GetName(), ChildKeys);
 
 			// SILENCE IS NOT AN ASSERTION OF EMPTINESS. A source that declares no children for this property has said
 			// nothing about it - the same contract a missing scalar cell carries, where RestoreQuestCell's Empty arm leaves the
-			// constructed value alone. Clearing here would make silence destructive: restoring onto an owner that already
-			// holds authored children would discard them for no reason the source ever gave. Declaring children still
-			// replaces the contents wholesale, which is the source stating what they are.
-			if (Indexed.IsEmpty()) continue;
+			// constructed value alone. Declared rows set the membership and ordering of the array.
+			if (ChildKeys.IsEmpty()) continue;
 
 			FScriptArrayHelper Helper(Arr, ValuePtr);
-			Helper.EmptyValues();
-			for (const TPair<int32, FString>& Pair : Indexed)
+			TMap<FString, UObject*> Existing;
+			if (Mode == EQuestChildImportMode::Reconcile)
 			{
-				const int32 NewIdx = Helper.AddValue();
-				if (UObject* Child = BuildChildObject(Outer, Pair.Value, Bundle, OutConsumed, OutWarnings))
-					InnerObj->SetObjectPropertyValue(Helper.GetRawPtr(NewIdx), Child);
+				const int32 InitialWarnings = OutWarnings.Num();
+				ForEachQuestInstancedChild(Prop, ValuePtr, OwnerKey, Prop->GetName(),
+					[&](const FString& Key, const FString& Path, const FQuestInstancedChild& Child, int32)
+					{
+						const FString LiveKey = bLegacyMapKeys ? OwnerKey + TEXT(".") + Path : Key;
+						UObject*& Match = Existing.FindOrAdd(LiveKey);
+						if (Match)
+						{
+							OutWarnings.Add(FString::Printf(TEXT("multiple existing children have key '%s'"), *LiveKey));
+						}
+						Match = const_cast<UObject*>(Child.Object);
+					});
+				if (OutWarnings.Num() != InitialWarnings) return;
+			}
+			TArray<UObject*> Children;
+			for (const FString& Key : ChildKeys)
+			{
+				UObject* Child = BuildChildObject(Outer, *InnerObj, Key, Bundle, OutConsumed, OutWarnings, Existing.FindRef(Key));
+				if (!Child) return;
+				Children.Add(Child);
+			}
+			bool bSameOrder = Children.Num() == Helper.Num();
+			for (int32 Index = 0; bSameOrder && Index < Children.Num(); ++Index)
+			{
+				bSameOrder = Children[Index] == InnerObj->GetObjectPropertyValue(Helper.GetRawPtr(Index));
+			}
+			if (bSameOrder) continue;
+			if (Mode == EQuestChildImportMode::Reconcile) Outer->Modify();
+			Helper.EmptyValues(Children.Num());
+			for (UObject* Child : Children)
+			{
+				InnerObj->SetObjectPropertyValue(Helper.GetRawPtr(Helper.AddValue()), Child);
 			}
 			continue;
 		}
@@ -242,21 +289,40 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 					if (R.Key.StartsWith(MapOpen))
 					{
 						// extract the FIRST bracket token (the map key), which the export wrote as ExportTextItem(key).
-						int32 Open, Close;
-						R.Key.FindChar(TEXT('['), Open);
-						R.Key.FindChar(TEXT(']'), Close);
-						if (Close > Open) MapKeyTokens.Add(R.Key.Mid(Open + 1, Close - Open - 1));
+						const int32 Open = MapOpen.Len();
+						const int32 Close = R.Key.Find(TEXT("]"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Open);
+						if (Close > Open) MapKeyTokens.Add(R.Key.Mid(Open, Close - Open));
 					}
 
 			if (MapKeyTokens.IsEmpty()) continue;   // see the array case: an unmentioned property is not an empty one
 
 			FScriptMapHelper Helper(Map, ValuePtr);
-			Helper.EmptyValues();
+			TMap<FString, int32> Existing;
+			if (Mode == EQuestChildImportMode::Reconcile)
+			{
+				for (FScriptMapHelper::FIterator Entry(Helper); Entry; ++Entry)
+				{
+					Existing.Add(ExportQuestChildMapKey(*Map->KeyProp, Helper.GetKeyPtr(Entry)), Entry.GetInternalIndex());
+				}
+				if (Existing.Num() != MapKeyTokens.Num() || Algo::AnyOf(MapKeyTokens, [&Existing](const auto& Key) { return !Existing.Contains(Key); }))
+				{
+					Outer->Modify();
+				}
+			}
+			else
+			{
+				Helper.EmptyValues();
+			}
 			for (const FString& KeyTok : MapKeyTokens)
 			{
-				const int32 Pair = Helper.AddDefaultValue_Invalid_NeedsRehash();
-				// Import the map KEY from its exported text (e.g. a FGameplayTag struct literal).
-				Map->KeyProp->ImportText_Direct(*KeyTok, Helper.GetKeyPtr(Pair), nullptr, PPF_None);
+				const int32* Match = Existing.Find(KeyTok);
+				const int32 Pair = Match ? *Match : Helper.AddDefaultValue_Invalid_NeedsRehash();
+				if (!Match && !Map->KeyProp->ImportText_Direct(*KeyTok, Helper.GetKeyPtr(Pair), nullptr, PPF_None))
+				{
+					Helper.RemoveAt(Pair);
+					OutWarnings.Add(FString::Printf(TEXT("invalid map key '%s' under '%s'"), *KeyTok, *PropPrefix));
+					continue;
+				}
 
 				const FString EntryKey = FString::Printf(TEXT("%s[%s]"), *PropPrefix, *KeyTok);
 				void* EntryValue = Helper.GetValuePtr(Pair);
@@ -271,7 +337,7 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 					const FString RowStruct = EntryRow->Get(TEXT("struct"));
 					if (RowStruct == ValStruct->Struct->GetName())
 					{
-						RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow);
+						if (!Match) RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow);
 						OutConsumed.Add(EntryKey);
 					}
 					else
@@ -280,7 +346,12 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 							*EntryKey, *RowStruct, *ValStruct->Struct->GetName()));
 					}
 				}
-				ReattachQuestInstancedChildren(ValStruct->Struct, EntryValue, Outer, EntryKey, Bundle, OutConsumed, OutWarnings);
+				ReattachQuestInstancedChildren(ValStruct->Struct, EntryValue, Outer, EntryKey, Bundle, OutConsumed, OutWarnings,
+					Match ? Mode : EQuestChildImportMode::Construct);
+			}
+			for (const auto& [Key, Index] : Existing)
+			{
+				if (!MapKeyTokens.Contains(Key)) Helper.RemoveAt(Index);
 			}
 			Helper.Rehash();
 			continue;
@@ -288,9 +359,10 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 	}
 }
 
-void ReattachQuestInstancedChildren(UObject* Owner, const FString& OwnerKey, const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings)
+void ReattachQuestInstancedChildren(UObject* Owner, const FString& OwnerKey, const FQuestDataBundle& Bundle,
+	TSet<FString>& OutConsumed, TArray<FString>& OutWarnings, EQuestChildImportMode Mode)
 {
 	if (!Owner) return;
-	ReattachQuestInstancedChildren(Owner->GetClass(), Owner, Owner, OwnerKey, Bundle, OutConsumed, OutWarnings);
+	ReattachQuestInstancedChildren(Owner->GetClass(), Owner, Owner, OwnerKey, Bundle, OutConsumed, OutWarnings, Mode);
 }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestRowApply.h"
+#include "Resolver/QuestRowPlanner.h"
 
 #include "DataTableEditorUtils.h"
 #include "Engine/DataTable.h"
@@ -11,116 +12,118 @@
 #include "UObject/UnrealType.h"
 
 
-void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan,
-					   const TMap<FString, const FQuestDataRow*>& RowsByKey, FQuestApplyResult& OutResult)
+void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan, FQuestApplyResult& OutResult)
 {
-	// The same wholesale refusal the graph direction makes, for the same reason: refusals or contested keys say the
-	// planner could not describe the write, not that one row is unusual. Writing the rest would act on a description
-	// already known to be incomplete - into an asset we do not own.
-	if (!Plan.Refusals.IsEmpty() || !Plan.AmbiguousKeys.IsEmpty())
-	{
-		OutResult.bRefused = true;
-		return;
-	}
-
 	const UScriptStruct* RowStruct = Destination.GetRowStruct();
-	if (!RowStruct)
+	if (!RowStruct || !Plan.Refusals.IsEmpty() || !Plan.AmbiguousKeys.IsEmpty())
 	{
 		OutResult.bRefused = true;
 		return;
 	}
 
-	TMap<FString, FProperty*> PropByAuthoredName;
-	BuildQuestPropertyIndexByAuthoredName(RowStruct, PropByAuthoredName);
-
-	// MODIFY BEFORE MUTATING. The transaction buffer snapshots the object at the moment Modify is called, so a Modify
-	// AFTER a write records the already-changed state and undo restores nothing - which is exactly the defect in
-	// ApplyTagRenamesToLoadedAssets. Modify(false) because we do not yet know whether anything will change; the caller
-	// dirties once at the end, only if something did.
-	// A COST WORTH KNOWING: Modify on a UDataTable serializes the ENTIRE row map into the transaction buffer, so one
-	// undo step costs a full table copy however few rows change. Called ONCE here rather than per row for that reason.
-	Destination.Modify(false);
-
-	const TMap<FName, uint8*>& Rows = Destination.GetRowMap();
-	bool bChanged = false;
-
+	// Decode the whole batch before opening a transaction on the asset. A failed conversion
+	// or a changed destination cannot leave earlier rows or partially built arrays behind.
+	if (!QuestRowTargetUnchanged(Destination, Plan))
+	{
+		OutResult.bRefused = true;
+		OutResult.Skipped.Add(TEXT("Reviewed row inputs changed. Please review the new plan."));
+		return;
+	}
+	struct FWrite
+	{
+		FName Name;
+		TUniquePtr<FStructOnScope> Row;
+		bool bCreate;
+		TArray<const FProperty*> Fields;
+	};
+	TArray<FWrite> Writes;
+	TSet<FName> Destinations;
+	TMap<FString, FProperty*> Fields;
+	BuildQuestPropertyIndexByAuthoredName(RowStruct, Fields);
+	const auto& Rows = Destination.GetRowMap();
 	for (const FQuestNodePlanEntry& Entry : Plan.Entries)
 	{
-		// The planner decided WHERE this goes, having read the recipe's key column; deriving it from the key again here
-		// would re-make that decision with less information. Falls back to the key for a plan built before the two were
-		// separate facts.
-		const FName RowName = Entry.DestinationRowName.IsNone() ? FName(*Entry.Key) : Entry.DestinationRowName;
-
-		if (Entry.Action == EQuestNodePlanAction::Create)
+		const bool bCreate = Entry.Action == EQuestNodePlanAction::Create;
+		if (!bCreate && (Entry.Action != EQuestNodePlanAction::Update || Entry.Changes.IsEmpty())) continue;
+		const FName Name = Entry.DestinationRowName.IsNone() ? FName(*Entry.Key) : Entry.DestinationRowName;
+		const uint8* Existing = Rows.FindRef(Name);
+		if (bCreate == (Existing != nullptr))
 		{
-			const FQuestDataRow* const* Incoming = RowsByKey.Find(Entry.Key);
-			if (!Incoming || !*Incoming)
-			{
-				OutResult.Skipped.Add(FString::Printf(TEXT("'%s' was planned as a new row, but its source row is gone"), *Entry.Key));
-				continue;
-			}
-
-			// Seeded at the struct's DEFAULTS and then written into, so a field the source never mentions holds that
-			// struct's default rather than whatever the allocation happened to contain.
-			FStructOnScope NewRow(RowStruct);
-			int32 Written = 0;
-			for (const TPair<FString, FQuestDataValue>& Cell : (*Incoming)->Cells)
-			{
-				if (Cell.Key == TEXT("class") || Cell.Key == TEXT("graph")) continue;   // structural, never a field
-				FProperty* Prop = PropByAuthoredName.FindRef(Cell.Key);
-				if (!Prop) continue;   // the planner already refused or warned about this column, once for the table
-				if (RestoreQuestCell(Prop, Prop->ContainerPtrToValuePtr<void>(NewRow.GetStructMemory()), Cell.Value))
-				{
-					++Written;
-				}
-			}
-
-			Destination.AddRow(RowName, NewRow.GetStructMemory(), RowStruct);
-			OutResult.PropertiesWritten += Written;
-			++OutResult.EntitiesCreated;
-			bChanged = true;
-			continue;
+			OutResult.Skipped.Add(FString::Printf(TEXT("Row '%s' changed since preview. Re-plan the write."), *Entry.Key));
+			OutResult.bRefused = true;
+			return;
 		}
-
-		if (Entry.Changes.IsEmpty()) { continue; }   // an update that already agrees is not work
-
-		uint8* const* Existing = Rows.Find(RowName);
-		if (!Existing || !*Existing)
-		{
-			OutResult.Skipped.Add(FString::Printf(TEXT("'%s' was planned as an update, but that row is no longer there"), *Entry.Key));
-			continue;
-		}
-
+		auto Row = MakeUnique<FStructOnScope>(RowStruct);
+		uint8* Memory = Row->GetStructMemory();
+		if (Existing) RowStruct->CopyScriptStruct(Memory, Existing);
+		TArray<const FProperty*> Touched;
 		for (const FQuestPropertyChange& Change : Entry.Changes)
 		{
-			FProperty* Prop = PropByAuthoredName.FindRef(Change.Property);
-			if (!Prop)
+			const FProperty* Field = Fields.FindRef(Change.Property);
+			if (!Field || !RestoreQuestCell(Field, Field->ContainerPtrToValuePtr<void>(Memory), Change.IncomingValue))
 			{
-				OutResult.Skipped.Add(FString::Printf(TEXT("'%s' resolves to no field on '%s'"),
-					*Change.Property, *RowStruct->GetName()));
-				continue;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot apply '%s' on row '%s'."), *Change.Property, *Entry.Key));
+				OutResult.bRefused = true;
+				return;
 			}
+			Touched.Add(Field);
+		}
+		bool Duplicate = false;
+		Destinations.Add(Name, &Duplicate);
+		if (Duplicate)
+		{
+			OutResult.bRefused = true;
+			OutResult.Skipped.Add(FString::Printf(TEXT("Duplicate write to row '%s'."), *Name.ToString()));
+			return;
+		}
+		Writes.Add(FWrite{Name, MoveTemp(Row), bCreate, MoveTemp(Touched)});
+	}
 
-			// The value the PLAN computed, never a re-reading of the row - the same rule the graph direction follows,
-			// because "what the source says" and "what the field would end up holding" are different questions.
-			if (!RestoreQuestCell(Prop, Prop->ContainerPtrToValuePtr<void>(*Existing), Change.IncomingValue))
+	if (Writes.IsEmpty()) return;
+	if (Writes.ContainsByPredicate([](const FWrite& Write) { return Write.bCreate; }))
+	{
+		// CreateTableFromRawData empties its destination. Keep an independent image
+		// and stable iteration order up to the single, table-wide notification.
+		TMap<FName, const uint8*> Image;
+		TArray<TUniquePtr<FStructOnScope>> Kept;
+		for (const auto& Existing : Rows)
+		{
+			if (Destinations.Contains(Existing.Key))
 			{
-				OutResult.Skipped.Add(FString::Printf(TEXT("'%s' could not be written to row '%s' - the value does not fit "
-					"that field"), *Change.Property, *Entry.Key));
+				// Keep the row's position. Its staged replacement already owns the complete value.
+				Image.Add(Existing.Key, nullptr);
 				continue;
 			}
-			++OutResult.PropertiesWritten;
-			bChanged = true;
+			auto Copy = MakeUnique<FStructOnScope>(RowStruct);
+			RowStruct->CopyScriptStruct(Copy->GetStructMemory(), Existing.Value);
+			Image.Add(Existing.Key, Copy->GetStructMemory());
+			Kept.Add(MoveTemp(Copy));
+		}
+		for (const auto& Write : Writes) Image.Add(Write.Name, Write.Row->GetStructMemory());
+		Destination.Modify(false);
+		const auto Errors = Destination.CreateTableFromRawData(Image, Destination.RowStruct.Get());
+		if (!Errors.IsEmpty())
+		{
+			OutResult.Skipped.Append(Errors);
+			OutResult.bRefused = true;
+			return;
 		}
 	}
-
-	// Two-stage notification - the same pair ApplyTagRenamesToObject uses, and for the reason recorded there:
-	// HandleDataTableChanged reaches consumers watching the asset, BroadcastPostChange reaches the Data Table editor's
-	// ROW GRID, and without the second the detail view refreshes while the grid stays stale until close and reopen.
-	if (bChanged)
+	else
 	{
+		Destination.Modify(false);
+		for (const auto& Write : Writes)
+		{
+			uint8* Row = Rows.FindChecked(Write.Name);
+			for (const auto* Field : Write.Fields)
+				Field->CopyCompleteValue_InContainer(Row, Write.Row->GetStructMemory());
+		}
 		Destination.HandleDataTableChanged(NAME_None);
-		FDataTableEditorUtils::BroadcastPostChange(&Destination, FDataTableEditorUtils::EDataTableChangeInfo::RowList);
 	}
+	for (const auto& Write : Writes)
+	{
+		if (Write.bCreate) ++OutResult.EntitiesCreated;
+		OutResult.PropertiesWritten += Write.Fields.Num();
+	}
+	FDataTableEditorUtils::BroadcastPostChange(&Destination, FDataTableEditorUtils::EDataTableChangeInfo::RowList);
 }
-

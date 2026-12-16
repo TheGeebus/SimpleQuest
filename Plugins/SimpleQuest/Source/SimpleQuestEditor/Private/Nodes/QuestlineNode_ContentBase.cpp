@@ -1,6 +1,5 @@
 ﻿#include "Nodes/QuestlineNode_ContentBase.h"
 
-#include "GameplayTagsSettings.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Quests/QuestlineGraph.h"
@@ -269,128 +268,49 @@ void UQuestlineNode_ContentBase::GetNodeContextMenuActions(UToolMenu* Menu, UGra
 
 bool UQuestlineNode_ContentBase::IsLabelAvailable(const FString& ProposedLabel, FText& OutError) const
 {
-	UEdGraph* MyGraph = GetGraph();
-	if (!MyGraph) return true;  // can't validate without a graph context — let it through
+	return IsLabelAvailableForSource(ProposedLabel, OutError, nullptr);
+}
 
-	// Walk Outer chain to the owning UQuestlineGraph asset (skipping any intermediate Quest container graphs).
-	UObject* Outer = MyGraph->GetOuter();
-	while (UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Outer))
+bool UQuestlineNode_ContentBase::IsLabelAvailableForSource(const FString& ProposedLabel, FText& OutError, const UQuestlineGraph* CompiledSource) const
+{
+	const UEdGraph* Graph = GetGraph();
+	if (!Graph) return true;
+
+	const FString CanonicalLabel = FSimpleQuestEditorUtilities::SanitizeQuestlineTagSegment(ProposedLabel);
+	if (CanonicalLabel.IsEmpty())
 	{
-		UEdGraph* QuestGraph = QuestNode->GetGraph();
-		if (!QuestGraph) break;
-		Outer = QuestGraph->GetOuter();
+		OutError = NSLOCTEXT("SimpleQuestEditor", "RenameEmptyCanonicalLabel", "Enter a name that can form a quest tag.");
+		return false;
 	}
-	const UQuestlineGraph* OwningAsset = Cast<UQuestlineGraph>(Outer);
 
-	for (UEdGraphNode* OtherEdNode : MyGraph->Nodes)
+	for (const UEdGraphNode* Node : Graph->Nodes)
 	{
-		const UQuestlineNode_ContentBase* OtherContent = Cast<UQuestlineNode_ContentBase>(OtherEdNode);
-		if (!OtherContent || OtherContent == this) continue;
-
-		// Live label collision — another node on this graph currently displays the proposed label.
-		if (OtherContent->NodeLabel.ToString().Equals(ProposedLabel))
+		const auto* Other = Cast<UQuestlineNode_ContentBase>(Node);
+		if (Other && Other != this
+			&& FName(*FSimpleQuestEditorUtilities::SanitizeQuestlineTagSegment(Other->NodeLabel.ToString())) == FName(*CanonicalLabel))
 		{
-			OutError = FText::Format(NSLOCTEXT("SimpleQuestEditor", "RenameCollision_LiveLabel",
-				"Cannot rename to '{0}' — another node on this graph is currently named '{0}'."),
-				FText::FromString(ProposedLabel));
+			OutError = FText::Format(NSLOCTEXT("SimpleQuestEditor", "RenameCollisionCanonicalLabel",
+				"The name '{0}' would use the same quest tag as '{1}'."), FText::FromString(ProposedLabel), Other->NodeLabel);
 			return false;
 		}
-
-		// Compiled-identity collision — another node on this graph still holds the proposed label as its last-compiled
-		// identity. The other node has been renamed in the editor but not yet recompiled, so its previous canonical
-		// name is still pinned in the compiled tag registry. Allowing this rename would create the in-batch collision
-		// at the next compile.
-		if (OwningAsset)
-		{
-			for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Compiled : OwningAsset->GetCompiledNodes())
-			{
-				const UQuestNodeBase* CompiledInstance = Compiled.Value;
-				if (!CompiledInstance) continue;
-				if (CompiledInstance->GetQuestGuid() != OtherContent->QuestGuid) continue;
-
-				// Found the compiled record for OtherContent. Extract the leaf segment of its compiled tag and compare.
-				const FString TagStr = Compiled.Key.ToString();
-				int32 LastDot = INDEX_NONE;
-				const bool bHasDot = TagStr.FindLastChar(TEXT('.'), LastDot);
-				const FString CompiledLeaf = bHasDot ? TagStr.Mid(LastDot + 1) : TagStr;
-
-				if (CompiledLeaf.Equals(ProposedLabel))
-				{
-					OutError = FText::Format(NSLOCTEXT("SimpleQuestEditor", "RenameCollision_CompiledIdentity",
-						"Cannot rename to '{0}' — another node on this graph still holds '{0}' as its compiled identity. Recompile the questline to lock in pending renames and free the name."),
-						FText::FromString(ProposedLabel));
-					return false;
-				}
-				break;  // found the matching compiled record; no need to keep scanning for this OtherContent
-			}
-		}
 	}
 
-	// Third check — redirect-source guard. Closes the silent-rebinding leak when a freed tag label is reused.
-	//
-	// Leak trace:
-	//   1. Node X owns tag Foo.Apple. Unloaded asset B (BP CDO, data table row, pinned actor in a sublevel)
-	//      holds Foo.Apple on disk.
-	//   2. Designer renames X → Foo.Cherry. Redirect added: Foo.Apple → Foo.Cherry.
-	//   3. Designer renames a different node Y → Foo.Apple. The cross-chain surgery in WriteGameplayTag-
-	//      Redirects removes the Foo.Apple → Foo.Cherry entry to free Foo.Apple as a fresh target.
-	//   4. Asset B loads later. PostSerialize finds no Foo.Apple redirect → asset stays bound to Foo.Apple →
-	//      Foo.Apple now resolves to Node Y. Silent rebind from X to Y; designer was never warned.
-	//
-	// The redirect map IS the persistent record of "this tag was previously used by another node." Refusing
-	// the rename in step 3 closes the leak.
-	if (OwningAsset)
+	const auto* Asset = CompiledSource ? CompiledSource : GetTypedOuter<UQuestlineGraph>();
+	const FName Tag = FSimpleQuestEditorUtilities::MakeAuthoredNodeTagName(*this, ProposedLabel, Asset);
+	if (!Asset || Tag.IsNone()) return true;
+
+	if (const auto* Previous = Asset->GetCompiledNodes().FindRef(Tag).Get(); Previous && Previous->GetQuestGuid().IsValid())
 	{
-		// Derive the proposed full compiled tag by analogy from any existing compiled node on the same MyGraph
-		// (this node itself if it's been compiled, else any sibling on the same graph — all nodes on one graph
-		// share the same compiled-tag prefix; only the leaf differs). Skip the check if no reference exists
-		// (brand-new graph never compiled) — no prior compile means no redirect activity to worry about.
-		FName ReferenceCompiledTag;
-		for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Compiled : OwningAsset->GetCompiledNodes())
-		{
-			if (!Compiled.Value) continue;
-			for (UEdGraphNode* EdNode : MyGraph->Nodes)
-			{
-				const UQuestlineNode_ContentBase* SiblingOrSelf = Cast<UQuestlineNode_ContentBase>(EdNode);
-				if (SiblingOrSelf && SiblingOrSelf->QuestGuid == Compiled.Value->GetQuestGuid())
-				{
-					ReferenceCompiledTag = Compiled.Key;
-					break;
-				}
-			}
-			if (!ReferenceCompiledTag.IsNone()) break;
-		}
-
-		if (!ReferenceCompiledTag.IsNone())
-		{
-			const FString TagStr = ReferenceCompiledTag.ToString();
-			int32 LastDot = INDEX_NONE;
-			if (TagStr.FindLastChar(TEXT('.'), LastDot))
-			{
-				const FString Prefix = TagStr.Left(LastDot);
-				const FName ProposedFullTag(*FString::Printf(TEXT("%s.%s"), *Prefix, *ProposedLabel));
-
-				if (const UGameplayTagsSettings* TagSettings = GetDefault<UGameplayTagsSettings>())
-				{
-					for (const FGameplayTagRedirect& Redirect : TagSettings->GameplayTagRedirects)
-					{
-						if (Redirect.OldTagName == ProposedFullTag)
-						{
-							OutError = FText::Format(NSLOCTEXT("SimpleQuestEditor", "RenameCollision_RedirectSource",
-								"Cannot rename to '{0}' — '{1}' was previously renamed away from another node and may still be "
-								"referenced by unloaded assets (sublevels, data tables, BP CDOs). Reusing the name now risks "
-								"silent rebinding when those assets load. Choose a different name, or remove the redirect entry "
-								"from Project Settings → Project → GameplayTags → Gameplay Tag Redirects once you've confirmed "
-								"no legacy references remain."),
-								FText::FromString(ProposedLabel), FText::FromName(ProposedFullTag));
-							return false;
-						}
-					}
-				}
-			}
-		}
+		if (Previous->GetQuestGuid() == QuestGuid) return true;
+	}
+	else if (!FSimpleQuestEditorUtilities::IsReservedTagRenameSource(Tag))
+	{
+		return true;
 	}
 
-	return true;
+	OutError = FText::Format(NSLOCTEXT("SimpleQuestEditor", "RenameReservedCanonicalTag",
+		"The tag '{0}' belongs to a previously compiled node. Choose a different name to preserve existing references."),
+		FText::FromName(Tag));
+	return false;
 }
 

@@ -2,17 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestInPlaceApply.h"
+#include "Resolver/QuestGraphStaging.h"
+#include "Graph/QuestTopology.h"
 
+#include "Graph/QuestlineGraphSchema.h"
+#include "UObject/UObjectHash.h"
+#include "CoreGlobals.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
+#include "EdGraph/EdGraphSchema.h"
 #include "Quests/QuestlineGraph.h"
 #include "Resolver/QuestDataBundle.h"
+#include "Resolver/QuestEdgeVerbs.h"
 #include "Resolver/QuestGraphBuilder.h"
+#include "Resolver/QuestInPlacePlanner.h"
 #include "Resolver/QuestInstancedChildren.h"
 #include "Resolver/QuestNodeIdentity.h"
 #include "Resolver/QuestRowRestore.h"
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Nodes/QuestlineNode_Entry.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
@@ -94,23 +104,13 @@ static const FQuestApplyTarget* FindApplyTarget(const TMap<FString, FQuestApplyT
 	return Best;
 }
 
-/**
- * Properties that carry IDENTITY rather than configuration. QuestlineID is not a field - it is the questline's compiled
- * tag namespace, so rewriting it moves every tag the questline owns, invalidates save data keyed on them, and can
- * collide with another asset. A rename is a deliberate operation with consequences a property write cannot express, so
- * apply reports it and declines. The plan still SHOWS the difference; it simply is not something this step performs.
- */
-static bool IsIdentityBearingProperty(const FQuestApplyTarget& Target, const FString& PropertyName)
-{
-	return !Target.IsStructContents() && Target.Owner && Target.Owner->IsA<UQuestlineGraph>() && PropertyName == TEXT("QuestlineID");
-}
-
-int32 ApplyQuestChangesToObject(UObject* Owner, const FString& OwnerKey, const TArray<FQuestPropertyChange>& Changes, TArray<FString>& OutSkipped)
+int32 ApplyQuestChangesToObject(UObject* Owner, const FString& OwnerKey, const TArray<FQuestPropertyChange>& Changes,
+	TArray<FString>& OutSkipped, const UQuestlineGraph* CompiledSource)
 {
 	if (!Owner) return 0;
 
 	TMap<FString, FQuestApplyTarget> ByPath;
-	CollectApplyTargets(Owner, Owner->GetClass(), Owner, OwnerKey, FString(), ByPath);;
+	CollectApplyTargets(Owner, Owner->GetClass(), Owner, OwnerKey, FString(), ByPath);
 
 	int32 Written = 0;
 	
@@ -135,23 +135,40 @@ int32 ApplyQuestChangesToObject(UObject* Owner, const FString& OwnerKey, const T
 			continue;
 		}
 
-		if (IsIdentityBearingProperty(*Target, PropertyName))
+		const bool bQuestline = !Target->IsStructContents() && Target->Owner && Target->Owner->IsA<UQuestlineGraph>();
+		if (const auto* Reason = FQuestPropertyChange::WriteRestriction(bQuestline, PropertyName))
 		{
-			OutSkipped.Add(FString::Printf(TEXT("'%s' is identity-bearing - rewriting it would move the questline's compiled "
-				"tag namespace and orphan save data keyed on it. Rename deliberately instead."), *Change.Property));
+			OutSkipped.AddUnique(Reason);
 			continue;
+		}
+
+		if (const auto* ContentNode = Cast<UQuestlineNode_ContentBase>(Target->Owner);
+			ContentNode && !Target->IsStructContents() && Prop->GetFName() == GET_MEMBER_NAME_CHECKED(UQuestlineNode_ContentBase, NodeLabel))
+		{
+			FText Label;
+			FText Error;
+			if (RestoreQuestCell(Prop, &Label, Change.IncomingValue)
+				&& !ContentNode->IsLabelAvailableForSource(Label.ToString(), Error, CompiledSource))
+			{
+				OutSkipped.Add(Error.ToString());
+				continue;
+			}
 		}
 
 		// Modify the OWNING OBJECT even when the write lands in a struct inside it - undo records objects, and a struct
 		// has nothing of its own to record.
-		Target->Owner->Modify();
+		if (!CompiledSource)
+		{
+			Target->Owner->Modify();
+			Target->Owner->PreEditChange(Prop);
+		}
 		if (!RestoreQuestCell(Prop, Prop->ContainerPtrToValuePtr<void>(Target->Memory), Change.IncomingValue))
 		{
 			OutSkipped.Add(FString::Printf(TEXT("'%s' could not be written to '%s' - the value does not fit that property"),
 				*Change.Property, *OwnerKey));
 			continue;
 		}
-		PendingNotifies.Emplace(Target->Owner, Prop);
+		if (!CompiledSource) PendingNotifies.Emplace(Target->Owner, Prop);
 		++Written;
 	}
 
@@ -185,7 +202,86 @@ static UEdGraph* ResolveLevelGraph(UQuestlineGraph& Target, const FString& Level
 	return nullptr;
 }
 
-void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle, const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestApplyResult& OutResult, const FQuestApplyOptions& Options)
+static UEdGraphPin* ResolvePlannedOutput(UEdGraphNode* Node, const FQuestDataEdge& Edge)
+{
+	if (!Edge.EntrySignalGuid.IsValid()) return ResolveQuestSourcePin(Node, Edge.Type);
+
+	const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
+	if (!Entry || !Entry->HasConsistentSignalPinOwners()) return nullptr;
+	auto** Match = Node->Pins.FindByPredicate([&Edge, Entry](const UEdGraphPin* Pin)
+	{
+		return Pin && Pin->PersistentGuid == Edge.EntrySignalGuid && Entry->FindExposedSignal(*Pin);
+	});
+	return Match ? *Match : nullptr;
+}
+
+static const UEdGraph* FindReadOnlyQuestLevel(const UEdGraph* Level)
+{
+	while (Level)
+	{
+		if (!Level->bEditable) return Level;
+		const auto* Container = Cast<UQuestlineNode_Quest>(Level->GetOuter());
+		Level = Container ? Container->GetGraph() : nullptr;
+	}
+	return nullptr;
+}
+
+static const UEdGraph* FindReadOnlyQuestContents(const UEdGraph* Level)
+{
+	if (!Level || !Level->bEditable) return Level;
+	for (const UEdGraphNode* Node : Level->Nodes)
+	{
+		if (const auto* Container = Cast<UQuestlineNode_Quest>(Node))
+		{
+			if (const UEdGraph* ReadOnly = FindReadOnlyQuestContents(Container->GetInnerGraph())) return ReadOnly;
+		}
+	}
+	return nullptr;
+}
+
+static const UEdGraph* FindReadOnlyApplyTarget(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan,
+	const TMap<FString, UEdGraphNode*>& NodeByKey, const FQuestApplyOptions& Options)
+{
+	if (const UEdGraph* Root = FindReadOnlyQuestLevel(Target.QuestlineEdGraph)) return Root;
+
+	for (const FQuestNodePlanEntry& Entry : Plan.Entries)
+	{
+		const bool bDelete = Entry.Action == EQuestNodePlanAction::Orphan && Options.bDeleteOrphanedNodes;
+		if (Entry.Action == EQuestNodePlanAction::Create || Entry.bMoved)
+		{
+			if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(ResolveLevelGraph(Target, Entry.GraphCell, NodeByKey)))
+				return ReadOnly;
+		}
+		if (!bDelete && !Entry.bMoved && Entry.Changes.IsEmpty()) continue;
+		const UEdGraphNode* Node = NodeByKey.FindRef(Entry.Guid);
+		if (!Node) continue;
+		if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(Node->GetGraph())) return ReadOnly;
+		if (bDelete || Entry.bMoved)
+		{
+			if (const auto* Container = Cast<UQuestlineNode_Quest>(Node))
+			{
+				if (const UEdGraph* ReadOnly = FindReadOnlyQuestContents(Container->GetInnerGraph())) return ReadOnly;
+			}
+		}
+	}
+
+	for (const auto* Edges : { &Plan.AddedEdges, &Plan.RemovedEdges })
+	{
+		for (const FQuestDataEdge& Edge : *Edges)
+		{
+			for (const auto* Key : { &Edge.From, &Edge.To })
+			{
+				const UEdGraphNode* Node = NodeByKey.FindRef(*Key);
+				if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(Node ? Node->GetGraph() : nullptr)) return ReadOnly;
+			}
+		}
+	}
+	return nullptr;
+}
+
+static void ApplyQuestPlanToGraph(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle,
+	const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestApplyResult& OutResult, const FQuestApplyOptions& Options,
+	const UQuestlineGraph* CompiledSource = nullptr)
 {
 	// A plan carrying refusals or contested keys is untrustworthy in ANY part - those say the planner could not describe
 	// the source, not merely that one row is odd. Acting on the rest would be acting on a description known to be wrong.
@@ -194,11 +290,6 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		OutResult.bRefused = true;
 		return;
 	}
-
-	// Record the questline for undo WITHOUT dirtying: at this point we do not yet know whether anything will change, and
-	// UObject::Modify marks the package dirty by default. The caller dirties once, at the end, only if something did.
-	// Every other Modify in this function sits inside a branch that is about to write, so those dirty correctly.
-	Target.Modify(false);
 
 	// Existing nodes, addressed the way rows address them AND by GUID, since a source may use either spelling.
 	TMap<FString, FString> SourceKeyByGuid;
@@ -211,18 +302,36 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		NodeByKey.Add(QuestNodeIdentityKey(Pair.Key, SourceKeyByGuid), Node);
 		NodeByKey.Add(Pair.Key, Node);
 	}
+	if (const UEdGraph* ReadOnly = FindReadOnlyApplyTarget(Target, Plan, NodeByKey, Options))
+	{
+		OutResult.bRefused = true;
+		OutResult.Skipped.Add(FString::Printf(TEXT("Graph '%s' is read-only. No changes were applied."), *ReadOnly->GetPathName()));
+		return;
+	}
+
+	// Record the questline for undo. The actual edits below mark it dirty.
+	if (!CompiledSource)
+	{
+		OutResult.bAuthorEditStarted = true;
+		Target.Modify(false);
+	}
 
 	// Shared by the create and move passes, consumed by the single pin-refresh below. Declared out here because a move
 	// can land in a container a create just made, and both have to reach the same refresh.
-	TMap<FString, UEdGraphNode*> PinRefreshTargets;
+	TMap<FString, UEdGraphNode*> ChangedNodes;
+	TSet<UEdGraph*> ChangedLevels;
 	TArray<FString> SpawnWarnings;
 
 	// CREATE before anything else: a container has to exist before nodes inside it, and wiring will reference new nodes.
 	{
 		TArray<const FQuestNodePlanEntry*> Pending;
+		TSet<FString> LevelsWithAuthoredEntry;
 		for (const FQuestNodePlanEntry& Entry : Plan.Entries)
 		{
 			if (Entry.Action == EQuestNodePlanAction::Create) { Pending.Add(&Entry); }
+			if (Entry.Action != EQuestNodePlanAction::Create && !Entry.bMoved) continue;
+			const UClass* Class = ResolveQuestBundleClass(Entry.ClassName);
+			if (Class && Class->IsChildOf<UQuestlineNode_Entry>()) LevelsWithAuthoredEntry.Add(Entry.GraphCell);
 		}
 
 		TSet<FString> Consumed;
@@ -248,13 +357,15 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 				}
 				else
 				{
-					Level->Modify();
+					if (!CompiledSource) Level->Modify();
 					if (UEdGraphNode* Node = SpawnQuestNodeFromRow(Level, **Row, Bundle, NodeByKey, Consumed, SpawnWarnings))
 					{
-						PinRefreshTargets.Add(Entry.Key, Node);
-						// The container this landed in advertises outcome pins derived from its inner Exits, so it needs
-						// refreshing too - otherwise an edge out of the container cannot resolve a pin that should exist.
-						if (UEdGraphNode* Container = NodeByKey.FindRef(Entry.GraphCell)) { PinRefreshTargets.Add(Entry.GraphCell, Container); }
+						if (auto* Container = Cast<UQuestlineNode_Quest>(Node); Container && LevelsWithAuthoredEntry.Contains(Entry.Key))
+						{
+							ClearQuestGraphDefaults(Container->GetInnerGraph());
+						}
+						ChangedNodes.Add(Entry.Key, Node);
+						ChangedLevels.Add(Level);
 						++OutResult.EntitiesCreated;
 					}
 					else
@@ -286,87 +397,81 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 
 			UEdGraphNode* Node = NodeByKey.FindRef(Entry.Guid);
 			UEdGraph* Dest = ResolveLevelGraph(Target, Entry.GraphCell, NodeByKey);
-			if (!Node || !Dest)
+			UEdGraph* Source = Node ? Node->GetGraph() : nullptr;
+			if (!Source || !Dest || Dest->IsIn(Node))
 			{
-				OutResult.Skipped.Add(FString::Printf(TEXT("move '%s' could not resolve its %s"), *Entry.Key,
-					Node ? TEXT("destination container") : TEXT("node")));
-				continue;
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot move '%s' to '%s': the destination must be a reachable container outside the node being moved."),
+					*Entry.Key, *Entry.GraphCell));
+				return;
 			}
 
-			UEdGraph* Source = Node->GetGraph();
 			if (Source == Dest) { continue; }   // the plan and the graph already agree; nothing to relocate
 
 			// Modify all three before touching anything: the two node arrays change, and the node's outer changes.
-			Source->Modify();
-			Dest->Modify();
-			Node->Modify();
+			if (!CompiledSource) Source->Modify();
+			if (!CompiledSource) Dest->Modify();
+			if (!CompiledSource) Node->Modify();
 			Source->Nodes.Remove(Node);
 			Dest->Nodes.Add(Node);
 			Node->Rename(nullptr, Dest);
 			++OutResult.NodesMoved;
-			PinRefreshTargets.Add(Entry.Key, Node);
-			if (UEdGraphNode* Container = NodeByKey.FindRef(Entry.GraphCell)) { PinRefreshTargets.Add(Entry.GraphCell, Container); }
+			ChangedLevels.Add(Source);
+			ChangedLevels.Add(Dest);
 		}
 	}
 
-	// Pin refresh runs ONCE, after both creates and moves and before wiring, because wiring resolves pins that may
-	// not exist until this runs. A container's outcome pins are DERIVED from the Exit nodes in its inner graph, so a
-	// node created or moved INSIDE one changes what the container advertises - which is why the destination
-	// containers are registered alongside the nodes themselves. Deeper-first ordering inside RefreshQuestNodePins means a
-	// container is rebuilt after the inner nodes it reads.
-	if (PinRefreshTargets.Num() > 0)
+	if (!SpawnWarnings.IsEmpty())
 	{
-		RefreshQuestNodePins(Bundle, NodeRowsByKey, PinRefreshTargets, SpawnWarnings);
+		OutResult.bRefused = true;
+		OutResult.Skipped.Append(SpawnWarnings);
+		return;
 	}
-	OutResult.Skipped.Append(SpawnWarnings);
 
-	// WIRING, after creation so both endpoints of a new relationship exist.
+	// Remove old wires while their Entry pins still describe the original graph.
 	{
 		for (const FQuestDataEdge& Edge : Plan.RemovedEdges)
 		{
 			UEdGraphNode* const* FromNode = NodeByKey.Find(Edge.From);
 			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
-			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
+			if (!FromNode || !ToNode)
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot remove wire %s -> %s: endpoint missing."), *Edge.From, *Edge.To));
+				return;
+			}
 
-			UEdGraphPin* SourcePin = ResolveQuestSourcePin(*FromNode, Edge.Type);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
-			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
+			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
+			if (!SourcePin)
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot remove wire %s %s %s: output is unavailable."),
+					*Edge.From, *Edge.Type, *Edge.To));
+				return;
+			}
 
 			// Break it ONLY when a direct link is what is actually there. The plan's edges are knot-collapsed, so this
 			// relationship may run through reroute knots that fan out to other targets as well - breaking the first hop
 			// would remove those relationships too, and deleting the chain would destroy routing placed deliberately.
 			// Neither is derivable from the data, so a knot-routed removal is reported instead of guessed at.
-			if (!SourcePin->LinkedTo.Contains(DestPin))
+		UEdGraphPin* LinkedTarget = ResolveQuestInput(**ToNode, SourcePin->PinType.PinCategory, Edge.Type,
+			EQuestInputUse::Disconnect, SourcePin);
+		if (!LinkedTarget)
 			{
-				OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s %s %s is routed through reroute nodes - "
-					"rewire it by hand, or the knots' other targets would go with it"), *Edge.From, *Edge.Type, *Edge.To));
-				continue;
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot remove wire %s %s %s through a reroute. Edit the reroute in the graph first."),
+					*Edge.From, *Edge.Type, *Edge.To));
+				return;
 			}
-			(*FromNode)->Modify();
-			(*ToNode)->Modify();
-			SourcePin->BreakLinkTo(DestPin);
+			if (!CompiledSource) (*FromNode)->Modify();
+			if (!CompiledSource) (*ToNode)->Modify();
+			SourcePin->BreakLinkTo(LinkedTarget);
 			++OutResult.EdgesChanged;
 		}
 
-		for (const FQuestDataEdge& Edge : Plan.AddedEdges)
-		{
-			UEdGraphNode* const* FromNode = NodeByKey.Find(Edge.From);
-			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
-			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
-
-			UEdGraphPin* SourcePin = ResolveQuestSourcePin(*FromNode, Edge.Type);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory) : nullptr;
-			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("added edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
-			if (SourcePin->LinkedTo.Contains(DestPin)) { continue; }   // already there; the comparison saw it through knots
-
-			(*FromNode)->Modify();
-			(*ToNode)->Modify();
-			SourcePin->MakeLinkTo(DestPin);
-			++OutResult.EdgesChanged;
-		}
 	}
 
-	// DELETION LAST, and only when explicitly permitted. This is the one operation here that destroys authored work, so
+	// Delete orphaned nodes only when explicitly permitted. This is the one operation here that destroys authored work, so
 	// it is opt-in twice: the plan reports an orphan whatever the setting, and removal happens only if asked. The plan has
 	// already scoped orphans to levels the source DECLARES - a source describing one container says nothing about the
 	// rest of the asset - and this honours that scoping rather than re-deriving it, which is where it would drift.
@@ -398,8 +503,8 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			UEdGraph* OwningGraph = Node->GetGraph();
 			if (!OwningGraph) { OutResult.Skipped.Add(FString::Printf(TEXT("orphan '%s' has no owning graph"), *Entry.Key)); continue; }
 
-			OwningGraph->Modify();
-			Node->Modify();
+			if (!CompiledSource) OwningGraph->Modify();
+			if (!CompiledSource) Node->Modify();
 			Node->BreakAllNodeLinks();
 			OwningGraph->RemoveNode(Node);
 			++OutResult.EntitiesDeleted;
@@ -423,28 +528,32 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		if (!Object)
 		{
 			OutResult.Skipped.Add(FString::Printf(TEXT("entry '%s' no longer resolves to an object"), *Entry.Key));
-			continue;
+			OutResult.bRefused = true;
+			return;
 		}
 
 		// CHILD TOPOLOGY BEFORE VALUES. ApplyQuestChangesToObject writes into objects that already exist; a change whose
 		// Kind is ChildAdded names one that does not yet, and ChildRemoved names one that should stop existing.
 		// Neither is a property write, which is why Kind was ignored here and those changes were planned, displayed,
 		// and silently never performed.
-		// ReattachQuestInstancedChildren is the operation, unchanged from the fresh path: it rebuilds a property's instanced
-		// contents from the rows, and it ALREADY carries the contract the planner used to decide there was a change
-		// at all - a property the source says nothing about is left alone, and one it describes is replaced
-		// wholesale. Running it first means the value writes below land on the children that will actually survive.
+		// Reconcile authored membership while retaining matching children and their values. The value changes below
+		// are the only writes to retained objects, so Preserve and Reset still mean what the plan showed.
 		const bool bChildTopologyChanged = Entry.Changes.ContainsByPredicate([](const FQuestPropertyChange& C)
 		{
 			return C.Kind != EQuestPropertyChangeKind::Edit;
 		});
 		if (bChildTopologyChanged)
 		{
-			Object->Modify();
+			if (!CompiledSource) Object->Modify();
 			TSet<FString> Consumed;
 			TArray<FString> ChildWarnings;
-			ReattachQuestInstancedChildren(Object, Entry.Key, Bundle, Consumed, ChildWarnings);
-			OutResult.Skipped.Append(ChildWarnings);
+			ReattachQuestInstancedChildren(Object, Entry.Key, Bundle, Consumed, ChildWarnings, EQuestChildImportMode::Reconcile);
+			if (!ChildWarnings.IsEmpty())
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Append(ChildWarnings);
+				return;
+			}
 			++OutResult.PropertiesWritten;   // the rebuild IS a write; counting zero would report a no-op run
 		}
 
@@ -452,20 +561,277 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		// passing it here asks ApplyQuestChangesToObject to resolve a path naming a child the rebuild just created or
 		// destroyed - which it correctly cannot, and reports as "names no property reachable". The change is not
 		// unreachable; it was never a property write in the first place.
-		TArray<FQuestPropertyChange> ValueChanges = Entry.Changes.FilterByPredicate([](const FQuestPropertyChange& C)
+		// A protected field is a reported difference, never a promised write.
+		TArray<FQuestPropertyChange> ValueChanges = Entry.Changes.FilterByPredicate([&](const FQuestPropertyChange& C)
 		{
-			return C.Kind == EQuestPropertyChangeKind::Edit;
+			if (C.Kind != EQuestPropertyChangeKind::Edit) return false;
+			if (const auto* Reason = FQuestPropertyChange::WriteRestriction(Entry.bIsQuestlineSelf, C.Property))
+			{
+				OutResult.Skipped.AddUnique(Reason);
+				return false;
+			}
+			return true;
 		});
-		ApplyQuestChangesToObject(Object, Entry.Key, ValueChanges, OutResult.Skipped);
+		const int32 Written = ApplyQuestChangesToObject(Object, Entry.Key, ValueChanges, OutResult.Skipped, CompiledSource);
+		OutResult.PropertiesWritten += Written;
+		if (Written != ValueChanges.Num())
+		{
+			OutResult.bRefused = true;
+			return;
+		}
+		if (Written || bChildTopologyChanged)
+			if (auto* Node = Cast<UEdGraphNode>(Object)) ChangedNodes.Add(Entry.Key, Node);
 	}
 
-	// ONE notify for the whole apply, rather than one per pass. Only AddNode / RemoveNode tell the editor anything on
-	// their own - a direct Nodes-array mutation, a property write and MakeLinkTo / BreakLinkTo all leave it drawing
-	// pre-apply state until something unrelated forces a redraw. Here rather than in the passes so every caller gets
-	// it, the panel included, and no future pass has to remember. Skipped when nothing was written, so a no-op apply
-	// stays genuinely inert.
-	if (OutResult.ChangedAnything())
+	// Reconcile the authored shape once, after removing obsolete links and before making new ones.
+	// Creation, preview and update all use the node's own AllocateDefaultPins and matching rules.
+	if (!ChangedNodes.IsEmpty()) RefreshQuestNodePins(Bundle, NodeRowsByKey, ChangedNodes, SpawnWarnings);
+
+	// A partial source can move a node that still has neighbours on an undeclared level.
+	for (const FQuestNodePlanEntry& Entry : Plan.Entries)
 	{
+		if (!Entry.bMoved && Entry.Action != EQuestNodePlanAction::Create) continue;
+		const UEdGraphNode* Node = NodeByKey.FindRef(Entry.bMoved ? Entry.Guid : Entry.Key);
+		if (!Node || !Node->GetGraph()) continue;
+		const UEdGraph* Graph = Node->GetGraph();
+		if (Node->IsA<UQuestlineNode_Entry>())
+		{
+			TArray<UQuestlineNode_Entry*> Entries;
+			Graph->GetNodesOfClass(Entries);
+			if (Entries.Num() > 1)
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Entry '%s' would leave two Entry nodes in level '%s'. Reuse the original key or explicitly replace the original Entry."),
+					*Entry.Key, *Entry.GraphLabel));
+				return;
+			}
+		}
+		if (!Entry.bMoved) continue;
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->LinkedTo.ContainsByPredicate([Graph](const UEdGraphPin* Linked)
+			{
+				return Linked && Linked->GetOwningNode()->GetGraph() != Graph;
+			}))
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Moving '%s' to '%s' would leave a wire across graph levels. Include the connected level and update its wires too."),
+					*Entry.Label, *Entry.GraphLabel));
+				return;
+			}
+		}
+	}
+
+	// Child membership changes the owning container's derived outputs. Let each graph
+	// publish that change after old links are detached and before resolving new links.
+	// Rebuild the projection of every edited level, including property-only
+	// changes. No edit notification is needed to derive a container's outputs.
+	if (CompiledSource)
+		for (const auto& Pair : ChangedNodes)
+			if (Pair.Value) ChangedLevels.Add(Pair.Value->GetGraph());
+	for (UEdGraph* Level : ChangedLevels)
+	{
+		if (!IsValid(Level) || Level == Target.QuestlineEdGraph) continue;
+		if (!CompiledSource) Level->NotifyGraphChanged();
+		else if (auto* Container = Cast<UQuestlineNode_Quest>(Level->GetOuter()))
+			Container->RebuildOutcomePinsFromInnerGraph();
+	}
+
+	// Add after property writes, when Entry exposes the pins from the source.
+	{
+		for (const FQuestDataEdge& Edge : Plan.AddedEdges)
+		{
+			UEdGraphNode* const* FromNode = NodeByKey.Find(Edge.From);
+			UEdGraphNode* const* ToNode   = NodeByKey.Find(Edge.To);
+			UEdGraphPin* SourcePin = FromNode ? ResolvePlannedOutput(*FromNode, Edge) : nullptr;
+			UEdGraphPin* DestPin = SourcePin && ToNode ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory, Edge.Type) : nullptr;
+			if (!SourcePin || !DestPin)
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot connect %s %s %s: an endpoint or pin is unavailable after Apply."),
+					*Edge.From, *Edge.Type, *Edge.To));
+				return;
+			}
+			if (SourcePin->LinkedTo.Contains(DestPin)) continue;
+
+			FString Reason;
+			if (!QuestTopology::Connect(SourcePin, DestPin, Reason))
+			{
+				OutResult.bRefused = true;
+				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot connect %s %s %s: %s"),
+					*Edge.From, *Edge.Type, *Edge.To, *Reason));
+				return;
+			}
+			++OutResult.EdgesChanged;
+		}
+	}
+
+}
+
+// Only run the structural simulation over implementations owned by this module.
+// Unknown editor hooks (including PostDuplicate and ReconstructNode) may mutate
+// other assets even when their object lives in a transient package.
+static bool CanStageStructure(const UQuestlineGraph& Target, const FQuestDataBundle& Bundle)
+{
+	const auto Owned = [](const UClass& Type)
+	{
+		return Type.GetOutermost() == UQuestlineGraph::StaticClass()->GetOutermost()
+			|| Type.GetOutermost() == UQuestlineNodeBase::StaticClass()->GetOutermost()
+			|| Type.GetOutermost() == UEdGraph::StaticClass()->GetOutermost()
+			|| Type.GetOutermost() == UObject::StaticClass()->GetOutermost();
+	};
+	bool Safe = Owned(*Target.GetClass());
+	ForEachObjectWithOuter(&Target, [&](UObject* Object)
+	{
+		if (!Owned(*Object->GetClass())) Safe = false;
+		if (const auto* Level = Cast<UEdGraph>(Object))
+			if (Level->Schema != UQuestlineGraphSchema::StaticClass()) Safe = false;
+	});
+	if (!Safe) return false;
+	for (const auto& Table : Bundle.TablesByType)
+		for (const auto& Row : Table.Value.Rows)
+			if (const auto* Class = ResolveQuestBundleClass(Row.Get(TEXT("class"))); Class && !Owned(*Class)) return false;
+	return true;
+}
+
+static void VerifyQuestEdit(const UQuestlineGraph& Graph, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle,
+	const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, TArray<FString>& Errors)
+{
+	FQuestInPlacePlan Remaining;
+	PlanQuestInPlace(Graph, Bundle, NodeRowsByKey, {}, Remaining, Plan.ImportPolicies);
+	Errors.Append(Remaining.Refusals);
+	auto ReportProtectedWire = [&Errors](const FQuestInPlacePlan& Owner, const FQuestDataEdge& Edge)
+	{
+		const auto Label = [&Owner](const FString& Key)
+		{
+			const FString* Name = Owner.LabelByKey.Find(Key);
+			return Name ? *Name : Key;
+		};
+		Errors.Add(FString::Printf(TEXT("Include the affected graph level before changing '%s' %s '%s'."),
+			*Label(Edge.From), *Edge.Type, *Label(Edge.To)));
+	};
+	for (const auto& [Id, Edge] : Plan.ProtectedEdges)
+	{
+		// Explicit deletion of an enclosing container includes its inner nodes.
+		if (Remaining.ProtectedEdges.Contains(Id) || !Remaining.LabelByKey.Contains(Edge.From)
+			|| !Remaining.LabelByKey.Contains(Edge.To)) continue;
+		ReportProtectedWire(Plan, Edge);
+	}
+	for (const auto& [Id, Edge] : Remaining.ProtectedEdges)
+	{
+		if (!Plan.ProtectedEdges.Contains(Id)) ReportProtectedWire(Remaining, Edge);
+	}
+	for (const auto* Edges : {&Remaining.AddedEdges, &Remaining.RemovedEdges})
+	{
+		for (const auto& Edge : *Edges)
+		{
+			Errors.Add(FString::Printf(TEXT("The final graph would %s '%s' %s '%s'."),
+				Edges == &Remaining.AddedEdges ? TEXT("lose the edge") : TEXT("keep an extra edge"),
+				*Edge.From, *Edge.Type, *Edge.To));
+		}
+	}
+	for (const FQuestNodePlanEntry& Entry : Remaining.Entries)
+	{
+		// Playing the plan twice must be a no-op for every promised edit. A partial
+		// import can legitimately leave unrelated fields of the preview at defaults.
+		const auto* Requested = Plan.Entries.FindByPredicate([&Entry](const auto& Item)
+		{
+			return Item.Key == Entry.Key;
+		});
+		if (Requested)
+		{
+			for (const auto& RemainingChange : Entry.Changes)
+			{
+				if (FQuestPropertyChange::WriteRestriction(Requested->bIsQuestlineSelf, RemainingChange.Property)) continue;
+				if (Requested->Action == EQuestNodePlanAction::Create ||
+					Requested->Changes.ContainsByPredicate([&](const auto& Edit) { return Edit.Property == RemainingChange.Property; }))
+				{
+					Errors.Add(FString::Printf(TEXT("The final graph would not apply '%s' on '%s'."),
+						*RemainingChange.Property, *Entry.Key));
+				}
+			}
+		}
+		if (Entry.Action != EQuestNodePlanAction::Create && !Entry.bMoved) continue;
+		Errors.Add(FString::Printf(TEXT("The final graph would not contain '%s' in '%s'."), *Entry.Key, *Entry.GraphCell));
+	}
+	if (!Remaining.AmbiguousKeys.IsEmpty()) Errors.Add(TEXT("The final graph would contain ambiguous node keys."));
+}
+
+void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle,
+	const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestApplyResult& OutResult, const FQuestApplyOptions& Options)
+{
+	const bool bChangesGraph = !Plan.AddedEdges.IsEmpty() || !Plan.RemovedEdges.IsEmpty()
+		|| Plan.Entries.ContainsByPredicate([&Options](const FQuestNodePlanEntry& Entry)
+		{
+			return Entry.bMoved || !Entry.Changes.IsEmpty() || Entry.Action == EQuestNodePlanAction::Create
+				|| (Entry.Action == EQuestNodePlanAction::Orphan && Options.bDeleteOrphanedNodes);
+		});
+
+	if (!bChangesGraph || !Target.QuestlineEdGraph || !Plan.Refusals.IsEmpty() || !Plan.AmbiguousKeys.IsEmpty())
+	{
+		if (!Plan.Refusals.IsEmpty() || !Plan.AmbiguousKeys.IsEmpty()) OutResult.bRefused = true;
+		else if (!Target.QuestlineEdGraph && bChangesGraph) OutResult.bRefused = true;
+		return;
+	}
+
+	if (CanStageStructure(Target, Bundle))
+	{
+		const auto Preview = QuestGraphStaging::Copy(Target);
+		if (!Preview.IsValid() || !Preview->QuestlineEdGraph)
+		{
+			OutResult.bRefused = true;
+			OutResult.Skipped.Add(TEXT("Cannot stage this graph for validation."));
+			return;
+		}
+		FQuestApplyResult Simulated;
+		{
+			TGuardValue<ITransaction*> SuppressTransactions(GUndo, nullptr);
+			ApplyQuestPlanToGraph(*Preview, Plan, Bundle, NodeRowsByKey, Simulated, Options, &Target);
+		}
+		if (Simulated.bRefused)
+		{
+			OutResult.bRefused = true;
+			OutResult.Skipped = MoveTemp(Simulated.Skipped);
+			return;
+		}
+
+		VerifyQuestEdit(*Preview, Plan, Bundle, NodeRowsByKey, OutResult.Skipped);
+		if (!OutResult.Skipped.IsEmpty())
+		{
+			OutResult.bRefused = true;
+			OutResult.Skipped.Append(MoveTemp(Simulated.Skipped));
+			return;
+		}
+	}
+	else if (Plan.ProtectedEdges.Num())
+	{
+		// A partial update cannot promise anything about wires outside the source
+		// if the final pin layout depends on arbitrary code.
+		const auto& Edge = Plan.ProtectedEdges.CreateConstIterator().Value();
+		OutResult.bRefused = true;
+		OutResult.Skipped.Add(FString::Printf(TEXT("Cannot preview extension wiring. Include the graph level containing '%s' %s '%s' before importing."),
+			*Edge.From, *Edge.Type, *Edge.To));
+		return;
+	}
+
+	ApplyQuestPlanToGraph(Target, Plan, Bundle, NodeRowsByKey, OutResult, Options);
+	// An extension may fail partway through an edit. Refresh all actual edits,
+	// including early returns, while leaving the preview and clean refusals inert.
+	if (OutResult.ChangedAnything() || OutResult.RefusedDuringEdit())
 		FSimpleQuestEditorUtilities::NotifyGraphAndDescendants(Target.QuestlineEdGraph);
+	if (!OutResult.bRefused && OutResult.ChangedAnything())
+	{
+		TArray<FString> Errors;
+		VerifyQuestEdit(Target, Plan, Bundle, NodeRowsByKey, Errors);
+		if (Errors.Num())
+		{
+			OutResult.bRefused = true;
+			OutResult.Skipped.Append(MoveTemp(Errors));
+		}
+	}
+	if (OutResult.RefusedDuringEdit())
+	{
+		OutResult.bCompileSucceeded = false;
+		OutResult.Skipped.Add(TEXT("Verification stopped during the edit. Compilation skipped. Undo the edit before retrying."));
 	}
 }

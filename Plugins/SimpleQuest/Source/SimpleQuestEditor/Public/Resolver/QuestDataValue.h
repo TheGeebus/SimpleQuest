@@ -28,6 +28,8 @@ enum class EQuestDataValueKind : uint8
 	Reference,      // soft object OR soft class — ObjectiveClass, LinkedGraph, LootTable (all soft), TargetActors/Classes elems
 	Array,          // TArray OR TSet of the above — Elements hold the decomposed leaf values (container kind erased)
 	StructLiteral,  // FInstancedStruct or any bare non-instanced FStructProperty — opaque ExportTextItem literal
+	Null,          // Explicit JSON clear, distinct from absence.
+	Invalid,       // Decoder diagnostic retained until the property is known.
 };
 
 // A single leaf cell value. Kind discriminates which structured field is meaningful (Tag / TagContainer / Text / bBool /

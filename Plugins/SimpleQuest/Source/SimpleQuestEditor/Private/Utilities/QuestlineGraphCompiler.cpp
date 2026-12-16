@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 Greg Bussell
+// Copyright (c) 2026 Greg Bussell
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/QuestlineGraphCompiler.h"
@@ -1014,7 +1014,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 		}
 		const UQuestNodeBase* Previous = InGraph->GetCompiledNodes().FindRef(Tag).Get();
 		if (Previous && Previous->GetQuestGuid() == Node->GetQuestGuid()) continue;
-		if ((Previous && Previous->GetQuestGuid().IsValid()))
+		if ((Previous && Previous->GetQuestGuid().IsValid()) || FSimpleQuestEditorUtilities::IsReservedTagRenameSource(Tag))
 		{
 			AddError(FString::Printf(TEXT("Cannot publish '%s': its canonical tag belongs to another node or redirects old references."),
 				*Tag.ToString()), Pending->CompiledEditorNodes.FindRef(Tag));
@@ -1074,6 +1074,13 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	RefuseOverlappingExitAttribution(Pending.Get());
 	if (bHasErrors) return false;
 	DetectAndRecordTagRenames(Pending.Get(), OldTagsByGuid);
+	FString ObserverConflict;
+	if (FSimpleQuestEditorUtilities::FindObserverTagRenameConflict(DetectedTagRenames, ObserverConflict))
+	{
+		DetectedTagRenames.Reset();
+		AddError(ObserverConflict);
+		return false;
+	}
 	if (!PublishCompiledGraph(*InGraph, *Pending))
 	{
 		DetectedTagRenames.Reset();

@@ -36,6 +36,8 @@
 
 
 class UQuestObjective;
+class UQuestlineGraph;
+struct FQuestTagRedirectTransaction;
 class UQuestlineNode_Step;
 class UQuestlineNode_ContentBase;
 class UK2Node_CompleteObjectiveWithOutcome; 
@@ -82,6 +84,9 @@ public:
 	 * alphanumeric or underscore with an underscore.
 	 */
 	static FString SanitizeQuestlineTagSegment(const FString& InLabel);
+	static FName MakeAuthoredNodeTagName(const UQuestlineNode_ContentBase& Node, const FString& ProposedLabel,
+		const UQuestlineGraph* SourceAsset = nullptr);
+	static bool IsReservedTagRenameSource(FName Tag);
 
 	/**
 	 * Returns the leaf segment of a dotted tag name (everything after the last '.'), display-formatted.
@@ -317,6 +322,23 @@ public:
 	 * renames are written to rebuild the redirect map for subsequent FGameplayTag deserialization.
 	 */
 	static int32 WriteGameplayTagRedirects(const TMap<FName, FName>& Renames);
+
+	/** True when the redirects are available on disk, including when they were already present. */
+	static TSharedPtr<FQuestTagRedirectTransaction> RecordTagRedirectTransaction(UObject& Owner);
+	static bool TryWriteGameplayTagRedirects(const TMap<FName, FName>& Renames, int32& OutAdded,
+		const TSharedPtr<FQuestTagRedirectTransaction>& Transaction = nullptr);
+	/** Rejects duplicate destination keys in any authored observer subscription map before publication. */
+	static bool FindObserverTagRenameConflict(const TMap<FName, FName>& Renames, FString& OutError);
+	static bool IsTagRedirectTransactionActive(const TSharedPtr<FQuestTagRedirectTransaction>& Transaction);
+	static void PlanPendingTagRenames(const TMap<FName, FName>& Renames, const TSharedPtr<FQuestTagRedirectTransaction>& Transaction);
+	static void RememberLoadedTagReferenceAsset(UObject* Asset);
+	static int32 ApplyPublishedTagRenames(const TMap<FName, FName>& Renames,
+		const TSharedPtr<FQuestTagRedirectTransaction>& Owner, bool bDeferred);
+	static void PreserveTagReferenceRevision(UObject* Asset, class FObjectPreSaveContext Context);
+	static void ConfirmTagReferenceRevisionSaved(FName PackageName);
+	static void ReconcileTagReferencesAfterUndo();
+	static bool HasPendingTagRedirectUndo();
+	static bool FlushPendingTagRedirectUndo();
 	
 	/**
 	 * Remove redirect entries by OldTagName, preserving every other line in the file verbatim. The inverse of
@@ -342,7 +364,8 @@ public:
 	 * USTRUCTs, FInstancedStruct interiors, or TMap / TArray element types other than FGameplayTag - those fields heal naturally on
 	 * next BP load via UE's deserialization redirect.
 	 *
-	 * Returns the number of UBlueprint assets modified (and marked dirty).
+	 * Authored observer maps on native default components, SCS templates and inherited overrides are rekeyed through
+	 * the component's API. Returns the number of modified Blueprint assets.
 	 */
 	static int32 ApplyTagRenamesToLoadedBlueprintCDOs(const TMap<FName, FName>& Renames);
 	

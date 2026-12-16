@@ -18,13 +18,14 @@ class FProperty;
  * diffs - so this tries the qualified form against our own script packages before falling back to the slow global search.
  */
 UClass* ResolveQuestBundleClass(const FString& ClassName);
+FString GetQuestBundleClassName(const UClass& Class);
 
 /**
  * Write one cell onto one property, returning whether it ACTUALLY WROTE. The return is the contract: a caller that
  * dirties a package or counts a change must gate on it, because several arms deliberately decline - an Empty cell, a
  * type mismatch, an array whose elements did not all land - and leave the destination at its existing value.
  */
-bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value);
+bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error = nullptr);
 
 /**
  * Restore a row's cells onto any reflected layout - a UObject's class or a script struct's contents. The UObject

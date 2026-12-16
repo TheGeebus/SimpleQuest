@@ -2,15 +2,134 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestRowPlanner.h"
+#include "Resolver/QuestDataValueBuilder.h"
+#include "Resolver/QuestRowRestore.h"
 
 #include "SimpleQuestLog.h"
+#include "UObject/StructOnScope.h"
 #include "Engine/DataTable.h"
 #include "Resolver/QuestBundleDiff.h"
+#include "Resolver/QuestMappingSource.h"
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestImportMapping.h"
 #include "Resolver/QuestInPlacePlan.h"
 #include "UObject/UnrealType.h"
 
+
+struct FQuestRowReview
+{
+	FQuestDataBundle Source;
+	TWeakObjectPtr<const UQuestImportMapping> Mapping;
+	TArray<FString> Dependencies;
+
+	void AddCell(const FQuestDataValue& Value)
+	{
+		Dependencies.Add(LexToString(static_cast<uint8>(Value.Kind)));
+		switch (Value.Kind)
+		{
+		case EQuestDataValueKind::Text:
+			Dependencies.Add(FTextInspector::GetNamespace(Value.Text).Get(FString()));
+			Dependencies.Add(FTextInspector::GetKey(Value.Text).Get(FString()));
+			if (const auto* Text = FTextInspector::GetSourceString(Value.Text)) Dependencies.Add(*Text);
+			else Dependencies.Add(Value.Text.ToString());
+			break;
+		case EQuestDataValueKind::Tag: Dependencies.Add(Value.Tag.ToString()); break;
+		case EQuestDataValueKind::TagContainer: Dependencies.Add(Value.TagContainer.ToString()); break;
+		case EQuestDataValueKind::Bool: Dependencies.Add(LexToString(Value.bBool)); break;
+		case EQuestDataValueKind::Array:
+			Dependencies.Add(LexToString(Value.Elements.Num()));
+			for (const auto& Element : Value.Elements) AddCell(Element);
+			break;
+		default: Dependencies.Add(Value.StringForm); break;
+		}
+	}
+
+	void Capture(const UDataTable& Table, const UQuestImportMapping& Bindings, const FQuestDataBundle& Bundle)
+	{
+		Source = Bundle;
+		Mapping = &Bindings;
+		Dependencies = {Table.GetPathName(), Table.GetRowStruct()->GetPathName(), Bindings.GetPathName()};
+		for (TFieldIterator<FProperty> It(Bindings.GetClass()); It; ++It)
+		{
+			if (!It->HasAnyPropertyFlags(CPF_Edit)) continue;
+			FString Value;
+			It->ExportText_InContainer(0,Value,&Bindings,nullptr,nullptr,PPF_None);
+			Dependencies.Add(It->GetName());
+			Dependencies.Add(MoveTemp(Value));
+		}
+		for (TFieldIterator<FProperty> It(Table.GetRowStruct()); It; ++It)
+		{
+			Dependencies.Add(Table.GetRowStruct()->GetAuthoredNameForField(*It));
+			Dependencies.Add(It->GetCPPType());
+		}
+	}
+
+	void AddRow(const FQuestDataRow& Row, FName Name, const TMap<FString,FProperty*>& Fields, const uint8* Existing)
+	{
+		Dependencies.Add(Row.Key);
+		Dependencies.Add(Row.bSemanticKey ? TEXT("external") : TEXT("guid"));
+		Dependencies.Add(Name.ToString());
+		Dependencies.Add(Existing ? TEXT("update") : TEXT("create"));
+		TArray<FString> Columns;
+		Row.Cells.GetKeys(Columns);
+		Columns.Sort();
+		Dependencies.Add(LexToString(Columns.Num()));
+		for (const auto& Column : Columns)
+		{
+			const auto& Value = Row.Cells.FindChecked(Column);
+			Dependencies.Add(Column);
+			AddCell(Value);
+			if (!Existing || Value.Kind == EQuestDataValueKind::Empty) continue;
+			if (const auto* Prop = Fields.FindRef(Column)) AddCell(BuildQuestDataValue(Prop, Prop->ContainerPtrToValuePtr<void>(Existing), nullptr));
+		}
+	}
+};
+
+// Compare the edits too. A caller can retain and edit a public plan independently
+// of the immutable input snapshot used to re-plan its destination.
+static TArray<FString> DescribeRowWrites(const FQuestInPlacePlan& Plan)
+{
+	FQuestRowReview Writes;
+	for (const auto& Entry : Plan.Entries)
+	{
+		Writes.Dependencies.Add(Entry.Key);
+		Writes.Dependencies.Add(Entry.DestinationRowName.ToString());
+		Writes.Dependencies.Add(LexToString(static_cast<uint8>(Entry.Action)));
+		Writes.Dependencies.Add(LexToString(Entry.Changes.Num()));
+		for (const auto& Change : Entry.Changes)
+		{
+			Writes.Dependencies.Add(Change.Property);
+			Writes.Dependencies.Add(LexToString(static_cast<uint8>(Change.Kind)));
+			Writes.AddCell(Change.IncomingValue);
+		}
+	}
+	return MoveTemp(Writes.Dependencies);
+}
+
+bool QuestRowsMatchReview(const FQuestInPlacePlan& Reviewed, const FQuestInPlacePlan& Current)
+{
+	const auto Same = [](const TArray<FString>& A, const TArray<FString>& B)
+	{
+		if (A.Num() != B.Num()) return false;
+		for (int32 Index = 0; Index < A.Num(); ++Index)
+			if (!A[Index].Equals(B[Index], ESearchCase::CaseSensitive)) return false;
+		return true;
+	};
+	return Reviewed.RowReview && Current.RowReview && Reviewed.Direction == Current.Direction
+		&& Reviewed.DestinationAssetPath.Equals(Current.DestinationAssetPath, ESearchCase::CaseSensitive)
+		&& Same(Reviewed.Refusals, Current.Refusals) && Same(Reviewed.AmbiguousKeys, Current.AmbiguousKeys)
+		&& Same(Reviewed.RowReview->Dependencies, Current.RowReview->Dependencies)
+		&& Same(DescribeRowWrites(Reviewed), DescribeRowWrites(Current));
+}
+
+bool QuestRowTargetUnchanged(const UDataTable& Destination, const FQuestInPlacePlan& Reviewed)
+{
+	const auto* Mapping = Reviewed.RowReview ? Reviewed.RowReview->Mapping.Get() : nullptr;
+	if (!Mapping) return false;
+	FQuestInPlacePlan Current;
+	PlanQuestRowsIntoTable(Reviewed.RowReview->Source, Destination, *Mapping, Current);
+	return QuestRowsMatchReview(Reviewed,Current);
+}
 
 void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& Destination,
 							const UQuestImportMapping& Mapping, FQuestInPlacePlan& OutPlan)
@@ -40,6 +159,11 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 	}
 	
 	// Asked ONCE against the destination rather than once per row, because a column either fits the struct or never will.
+	auto Review = MakeShared<FQuestRowReview>();
+	Review->Capture(Destination, Mapping, Bundle);
+	OutPlan.RowReview = Review;
+	TMap<FString,FProperty*> Fields;
+	BuildQuestPropertyIndexByAuthoredName(RowStruct,Fields);
 	TSet<FString> StructColumns;
 	for (TFieldIterator<FProperty> It(RowStruct); It; ++It)
 	{
@@ -49,6 +173,19 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 	for (const FQuestColumnBinding& Binding : Mapping.Bindings)
 	{
 		BoundColumns.Add(Binding.SourceColumn.ToString());
+	}
+	// A column consumed by two bindings cannot safely express deletion.
+	for (const auto& Wire : Mapping.WireBindings)
+	{
+		if (Wire.SourceColumn.IsNone()) continue;
+		const FString Column = Wire.SourceColumn.ToString();
+		if (BoundColumns.Contains(Column) || Wire.SourceColumn == Mapping.KeyColumn ||
+			Wire.SourceColumn == Mapping.DiscriminatorColumn)
+		{
+			OutPlan.Refusals.Add(FString::Printf(TEXT("Wire column '%s' has multiple owners."), *Column));
+			continue;
+		}
+		BoundColumns.Add(Column);
 	}
 
 	// A column with nowhere to land splits by WHOSE claim it is. One the recipe BOUND is a disagreement between the
@@ -81,60 +218,36 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 			"destination does not model it"), *Column, *RowStruct->GetName()));
 	}
 
-	// Two nodes answering to one key would plan two writes to one row, the second silently winning. Refused by key, the
-	// same shape the inbound direction uses, so neither claimant is acted on rather than one being picked by iteration order.
-	TSet<FString> Seen;
-	for (const FQuestDataRow& Row : Content->Rows)
-	{
-		if (Seen.Contains(Row.Key)) { OutPlan.AmbiguousKeys.AddUnique(Row.Key); }
-		Seen.Add(Row.Key);
-	}
-	for (const FString& Key : OutPlan.AmbiguousKeys)
-	{
-		OutPlan.Warnings.Add(FString::Printf(TEXT("'%s' names more than one row - that row is not planned. Clear the "
-			"import provenance on the duplicate to resolve it."), *Key));
-	}
-
 	const TMap<FName, uint8*>& ExistingRows = Destination.GetRowMap();
 
-	// WHERE A ROW LIVES vs WHAT IT IS CALLED. A DataTable's row NAME belongs to the studio; when the recipe names a
-	// KeyColumn their semantic key is a CELL. Matching on the row name then finds nothing, every row plans as a Create,
-	// and the apply writes a duplicate beside every row they already have - silently, because a Create carries no
-	// changes for a reviewer to notice.
-	auto ReadKeyCell = [](const FProperty* Prop, const void* RowMemory) -> FString
+	FQuestTableKeys Keys;
+	FString Error, Ambiguous;
+	if (!Keys.Index(Destination, Mapping.KeyColumn, Error, Ambiguous))
 	{
-		const void* Value = Prop->ContainerPtrToValuePtr<void>(RowMemory);
-		// Read the two realistic key types directly: ExportTextItem would quote an FString, and a quoted key matches nothing.
-		if (const FStrProperty* Str = CastField<FStrProperty>(Prop))     { return Str->GetPropertyValue(Value); }
-		if (const FNameProperty* Name = CastField<FNameProperty>(Prop))  { return Name->GetPropertyValue(Value).ToString(); }
-		FString Out;
-		Prop->ExportTextItem_Direct(Out, Value, nullptr, nullptr, PPF_None);
-		return Out;
-	};
+		if (!Ambiguous.IsEmpty()) OutPlan.AmbiguousKeys.AddUnique(Ambiguous);
+		OutPlan.Refusals.Add(MoveTemp(Error));
+		return;
+	}
 
-	const FProperty* KeyProp = nullptr;
-	TMap<FString, FName> RowNameByKey;
-	if (!Mapping.KeyColumn.IsNone())
+	// Names are case-insensitive in a DataTable. Reserve the resolved write addresses
+	// before diffing so no iterator order can give one claimant ownership of a row.
+	TMap<FName, FString> Claimed;
+	auto Address = [&Keys](const FString& Key)
 	{
-		const FString KeyColumnName = Mapping.KeyColumn.ToString();
-		for (TFieldIterator<FProperty> It(RowStruct); It; ++It)
+		const auto* Existing = Keys.RowFor(Key);
+		return Existing ? *Existing : FName(*Key);
+	};
+	for (const auto& Row : Content->Rows)
+	{
+		const FName Name = Address(Row.Key);
+		if (const FString* Other = Claimed.Find(Name))
 		{
-			if (RowStruct->GetAuthoredNameForField(*It) == KeyColumnName) { KeyProp = *It; break; }
+			OutPlan.AmbiguousKeys.AddUnique(*Other);
+			OutPlan.AmbiguousKeys.AddUnique(Row.Key);
+			OutPlan.Refusals.Add(FString::Printf(TEXT("Keys '%s' and '%s' target the same table row '%s'."),
+				**Other, *Row.Key, *Name.ToString()));
 		}
-		if (!KeyProp)
-		{
-			OutPlan.Refusals.Add(FString::Printf(TEXT("the Mapping's key column '%s' is not a field on '%s' - every row "
-				"would match nothing and be planned as a duplicate"), *KeyColumnName, *RowStruct->GetName()));
-		}
-		else
-		{
-			for (const TPair<FName, uint8*>& Existing : ExistingRows)
-			{
-				if (!Existing.Value) { continue; }
-				const FString Value = ReadKeyCell(KeyProp, Existing.Value);
-				if (!Value.IsEmpty()) { RowNameByKey.Add(Value, Existing.Key); }
-			}
-		}
+		else Claimed.Add(Name, Row.Key);
 	}
 
 	for (const FQuestDataRow& Row : Content->Rows)
@@ -145,58 +258,33 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 		Entry.Key       = Row.Key;
 		Entry.ClassName = Mapping.DiscriminatorColumn.IsNone() ? FString() : Row.Get(Mapping.DiscriminatorColumn.ToString());
 
-		// Matched by KEY COLUMN when the recipe names one, by row name otherwise. Deliberately not both: a row whose
-		// NAME happens to equal our key while its key CELL says otherwise is somebody else's row, and writing into it
-		// on a coincidence is the failure this whole match exists to avoid.
-		uint8* const* Existing = nullptr;
-		FName RowName;
-		if (KeyProp)
-		{
-			if (const FName* Matched = RowNameByKey.Find(Row.Key))
-			{
-				RowName  = *Matched;
-				Existing = ExistingRows.Find(RowName);
-			}
-			else
-			{
-				// A create. Their key becomes the new row's name too - readable, stable, and it stops mattering the
-				// moment the key column exists, since nothing matches on the name any more.
-				RowName = FName(*Row.Key);
-			}
-		}
-		else
-		{
-			RowName  = FName(*Row.Key);
-			Existing = ExistingRows.Find(RowName);
-		}
+		const FName RowName = Address(Row.Key);
+		const bool bMatches = Keys.RowFor(Row.Key) != nullptr;
+		uint8* const* Existing = bMatches ? ExistingRows.Find(RowName) : nullptr;
 		Entry.DestinationRowName = RowName;
+		Review->AddRow(Row, RowName, Fields, Existing ? *Existing : nullptr);
 
 		if (!Existing || !*Existing)
 		{
 			// Naming a new row after their key is only safe if that name is free. Taken by a row we did NOT match means
 			// it is somebody else's, and AddRow would overwrite it without a word - so this one row is refused rather
 			// than the whole plan, the same shape the ambiguity refusal above uses.
-			if (KeyProp && ExistingRows.Contains(RowName))
+			if (ExistingRows.Contains(RowName))
 			{
 				OutPlan.Refusals.Add(FString::Printf(TEXT("'%s' would be a new row, but a row of that name already "
 					"exists carrying a different key - writing it would overwrite theirs"), *Row.Key));
 				continue;
 			}
 
-			// A row this graph claims that the table does not have yet. Nothing to diff against, so like an inbound
-			// Create it carries no changes - the apply writes the whole row.
+			// A create is a typed update of a fresh row, including its key.
 			Entry.Action = EQuestNodePlanAction::Create;
+			FStructOnScope Defaults(RowStruct);
+			DiffQuestContainerAgainstRow(RowStruct, Defaults.GetStructMemory(), Row, FString(), Entry, OutPlan);
 			OutPlan.Entries.Add(MoveTemp(Entry));
 			continue;
 		}
 
-		// The SAME comparison rule the inbound direction runs, pointed the other way: the destination row's memory is
-		// the live container, and the graph's row is what would be written into it.
-		// THE KEY IS NOT PART OF THAT COMPARISON. It is how these two were matched, so it cannot legitimately differ -
-		// and left in, it reports once per row as an unmatched column whenever the destination has no such field, which
-		// is the refusal above repeated once per row. Stripped HERE rather than taught to the diff-er: that function is
-		// the single definition of "a change" for both directions and should not learn a recipe's vocabulary to serve
-		// one caller. A Create is unaffected - it does not diff, and apply writes from the source row, not this copy.
+		// On an existing row the identity is the match criterion, never an edit.
 		Entry.Action = EQuestNodePlanAction::Update;
 		FQuestDataRow ForDiff = Row;
 		if (!Mapping.KeyColumn.IsNone()) { ForDiff.Cells.Remove(Mapping.KeyColumn.ToString()); }
@@ -209,8 +297,8 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 	for (const TPair<FName, uint8*>& Existing : ExistingRows)
 	{
 		// Claimed on the SAME basis the match used, or the count contradicts the plan sitting above it.
-		const FString Claimable = (KeyProp && Existing.Value) ? ReadKeyCell(KeyProp, Existing.Value) : Existing.Key.ToString();
-		if (!Seen.Contains(Claimable)) { ++OutPlan.UnclaimedRowCount; }
+		const FString* Key = Claimed.Find(Existing.Key);
+		if (!Key || !Keys.RowFor(*Key)) ++OutPlan.UnclaimedRowCount;
 	}
 
 	// A flat row struct cannot hold these, and the reverse mapping deliberately leaves them out of the content table.

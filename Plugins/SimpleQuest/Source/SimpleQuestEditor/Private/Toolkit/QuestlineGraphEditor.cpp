@@ -11,6 +11,7 @@
 #include "GraphEditorActions.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Utilities/QuestCompilation.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Commands/GenericCommands.h"
@@ -277,8 +278,15 @@ void FQuestlineGraphEditor::InitQuestlineGraphEditor(const EToolkitMode::Type Mo
         UE_LOG(LogSimpleQuestCompiler, Verbose, TEXT("SourceHash OPEN '%s': stored 0x%08X, live 0x%08X — %s"),
             *QuestlineGraph->GetName(), Stored, Live, (Stored == Live) ? TEXT("MATCH") : TEXT("MISMATCH"));
 
-        CompileStatus = (Stored != 0 && Stored == Live) ? EQuestlineCompileStatus::UpToDate
-                                                        : EQuestlineCompileStatus::Unknown;
+        if (!QuestlineGraph->LastCompileErrors.IsEmpty())
+        {
+            CompileStatus = EQuestlineCompileStatus::Error;
+        }
+        else
+        {
+            CompileStatus = (Stored != 0 && Stored == Live) ? EQuestlineCompileStatus::UpToDate
+                                                            : EQuestlineCompileStatus::Unknown;
+        }
     }
 }
 
@@ -749,13 +757,15 @@ void FQuestlineGraphEditor::OnCreateComment()
 
 void FQuestlineGraphEditor::CompileQuestlineGraph()
 {
+    CompileQuestlineGraphForEdit(false);
+}
+
+void FQuestlineGraphEditor::CompileQuestlineGraphForEdit(bool bDeferTagRenamesUntilSave)
+{
     // Aggregate state across primary + linked neighborhood.
     int32 TotalErrors = 0;
     int32 TotalWarnings = 0;
-    int32 TotalRenamedActors = 0;
     int32 NeighborSuccessCount = 0;
-    int32 NeighborFailCount = 0;
-    TMap<FName, FName> AllRenames;
 
     FMessageLog CompilerLog("QuestCompiler");
     bool bLogPageOpen = false;
@@ -767,33 +777,15 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
         bLogPageOpen = true;
     };
 
-    // Per-asset compile body — runs for primary and each neighbor. Broadcasts OnQuestlineCompiled per asset so every open
-    // editor (this one + any others) refreshes via the existing OnExternalCompile path. Renames accumulate into AllRenames
-    // for a single coalesced redirect write at end-of-batch.
+    // Report each result to its open editor. The batch owns publication and redirect writes.
     auto CompileAsset = [&](UQuestlineGraph* Graph, bool bIsPrimary)
     {
         if (!Graph) return;
 
-        TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
-        const bool bSuccess = Compiler->Compile(Graph);
-
-        // Capture rename intent regardless of compile success. Renames are detected via the GUID bridge — a
-        // structural property of the graph that's valid whether or not unrelated nodes failed validation in
-        // the same compile. Gating behind bSuccess silently drops the rename when ANY error fires elsewhere
-        // in the graph: RegisterCompiledTags still registers the new tag (so the picker updates), but the
-        // OldName → NewName redirect never lands, and loaded actor instances keep their stale tags with
-        // nothing in the redirect map to heal them.
-        AllRenames.Append(Compiler->GetDetectedRenames());
-
-        if (bSuccess)
-        {
-            ISimpleQuestEditorModule::Get().AccumulateCompiledDisplay(Graph);
-            if (!bIsPrimary) ++NeighborSuccessCount;
-        }
-        else if (!bIsPrimary)
-        {
-            ++NeighborFailCount;
-        }
+        FQuestCompilation Compilation(*Graph, bDeferTagRenamesUntilSave ? EQuestCompilationMode::Save : EQuestCompilationMode::Edit);
+        const auto& Compiler = Compilation.Compiler;
+        const bool bSuccess = Compilation.bPublished;
+        if (bSuccess && !bIsPrimary) ++NeighborSuccessCount;
         TotalErrors += Compiler->GetNumErrors();
         TotalWarnings += Compiler->GetNumWarnings();
 
@@ -803,14 +795,13 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
             CompilerLog.AddMessages(Compiler->GetMessages());
         }
 
-        ISimpleQuestEditorModule::Get().OnQuestlineCompiled().Broadcast(Graph->GetOutermost()->GetName(), bSuccess);
+        Compilation.Finish();
     };
 
-    // Single batch covers primary + every linked neighbor + the coalesced WriteGameplayTagRedirects call. RegisterCompiledTags
-    // inside Compile() takes the batched path (no per-graph WriteCompiledTagsIni / RebuildNativeTags), so the final rebuild fires
-    // ONCE in EndCompileBatch — under the new redirect map written below — and registers each new canonical name as itself.
+    // Compile linked graphs in the same batch. A Save publishes only the packages Unreal writes successfully.
     {
-        ISimpleQuestEditorModule::Get().BeginCompileBatch();
+        if (bDeferTagRenamesUntilSave) ISimpleQuestEditorModule::Get().BeginSaveCompileBatch();
+        else ISimpleQuestEditorModule::Get().BeginCompileBatch();
         ON_SCOPE_EXIT { ISimpleQuestEditorModule::Get().EndCompileBatch(); };
 
         // Primary first so its status/outliner update (via OnExternalCompile's bIsOwnAsset branch) reflects its own result.
@@ -830,22 +821,6 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
             CompileAsset(Neighbor, false);
         }
 
-        // Coalesced redirect write inside the batch scope so EndCompileBatch's RebuildNativeTags fires AFTER the CDO + manager
-        // redirect-map are current.
-        if (AllRenames.Num() > 0)
-        {
-            FSimpleQuestEditorUtilities::WriteGameplayTagRedirects(AllRenames);
-        }
-    }
-
-    // Swap helpers run AFTER the batch closes — the tag tree reflects the new redirects and the new canonical names are
-    // registered as themselves, so RequestGameplayTag inside the helpers returns valid tags rather than silently clearing
-    // adopter data on cycle-closing renames.
-    if (AllRenames.Num() > 0)
-    {
-        TotalRenamedActors = FSimpleQuestEditorUtilities::ApplyTagRenamesToLoadedWorlds(AllRenames);
-        FSimpleQuestEditorUtilities::ApplyTagRenamesToLoadedBlueprintCDOs(AllRenames);
-        FSimpleQuestEditorUtilities::ApplyTagRenamesToLoadedAssets(AllRenames);
     }
 
     // Notifications — MessageLog already shows pages if anything wrote to them. Emit a notify summary for
@@ -875,16 +850,6 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
         FSlateNotificationManager::Get().AddNotification(Info)->SetCompletionState(SNotificationItem::CS_Success);
     }
 
-    if (AllRenames.Num() > 0)
-    {
-        FNotificationInfo RenameInfo(FText::Format(
-            NSLOCTEXT("SimpleQuestEditor", "TagRenames",
-                "{0} tag(s) renamed. {1} actor(s) updated in loaded levels."),
-            AllRenames.Num(), TotalRenamedActors));
-        RenameInfo.ExpireDuration = 5.f;
-        RenameInfo.bUseSuccessFailIcons = true;
-        FSlateNotificationManager::Get().AddNotification(RenameInfo)->SetCompletionState(SNotificationItem::CS_Success);
-    }
 }
 
 void FQuestlineGraphEditor::ValidatePrereqTags()
@@ -920,7 +885,7 @@ void FQuestlineGraphEditor::ValidatePrereqTags()
 
 void FQuestlineGraphEditor::SaveAsset_Execute()
 {
-    CompileQuestlineGraph();
+    CompileQuestlineGraphForEdit(true);
     FAssetEditorToolkit::SaveAsset_Execute();
 }
 
@@ -944,7 +909,15 @@ void FQuestlineGraphEditor::FillToolbar(FToolBarBuilder& ToolbarBuilder)
         FQuestlineGraphEditorCommands::Get().CompileQuestlineGraph,
         NAME_None,
         TAttribute<FText>(),
-        TAttribute<FText>(),
+        TAttribute<FText>::CreateLambda([this]()
+        {
+            if (CompileStatus == EQuestlineCompileStatus::Error && QuestlineGraph && !QuestlineGraph->LastCompileErrors.IsEmpty())
+            {
+                return FText::Format(NSLOCTEXT("SimpleQuestEditor", "LastCompileErrors", "Last compile failed\n{0}"),
+                    FText::FromString(FString::Join(QuestlineGraph->LastCompileErrors, TEXT("\n"))));
+            }
+            return FQuestlineGraphEditorCommands::Get().CompileQuestlineGraph->GetDescription();
+        }),
         TAttribute<FSlateIcon>::CreateLambda([this]() -> FSlateIcon
         {
             return GetCompileStatusIcon();
@@ -1307,7 +1280,7 @@ namespace
     }
 }
 
-bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, bool bApply)
+bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, const FQuestInPlacePlan* ReviewedPlan)
 {
     if (!QuestlineGraph || !QuestlineGraph->QuestlineEdGraph) { return false; }
 
@@ -1320,7 +1293,8 @@ bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, bool bAp
     // un-runnable from this editor even when the record it came from named the table perfectly well.
     Request.Endpoint = QuestEndpointFromPlanSource(Source);
     Request.Mapping = Mapping;
-    Request.Policies = QuestImport_ResolvePolicies(Mapping, false);
+    Request.bResetAbsent = ReviewedPlan && ReviewedPlan->bResetAbsentRequested;
+    Request.bDeleteOrphans = ReviewedPlan && ReviewedPlan->bDeleteOrphansRequested;
 
     // Defaulted at the USE site as well as at init, because a format is only ever absent by accident - and the error it
     // produces names the folder, which is the one thing the user did supply.
@@ -1329,26 +1303,16 @@ bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, bool bAp
         Request.Endpoint.FormatName = TEXT("TSV");
     }
 
-    // The caller owns the transaction, so an apply driven from the toolbar is ONE undo step covering everything the
-    // plan performs - the same guarantee the console gives. Held by SCOPE, not by use: constructing it opens the
-    // transaction and this pointer's destruction closes it, which is why nothing below refers to it again. Conditional,
-    // so a read-only plan opens no transaction at all.
-    TUniquePtr<FScopedTransaction> Transaction;
-    if (bApply)
-    {
-        Transaction = MakeUnique<FScopedTransaction>(
-            NSLOCTEXT("SimpleQuestEditor", "ApplyImportPlanTransaction", "Apply Import Plan"));
-    }
-
     FQuestImportOutcome Outcome;
-    if (!QuestImport_RunInPlace(*QuestlineGraph, Request, bApply, Outcome))
+    FQuestPreparedImport Prepared;
+    if (!QuestImport_PrepareInPlace(*QuestlineGraph, Request, Prepared, Outcome))
     {
         UE_LOG(LogSimpleQuestResolver, Error, TEXT("Build Plan: %s. Nothing was modified."), *Outcome.Error);
 
         // Published as well as logged. Picking the wrong format is now one click, and a failure that only reaches the
         // log leaves the panel saying "no plan has been computed" - which reads as "try again" for the thing that just
         // failed. The notification catches the eye; the panel is where the reason stays.
-        FQuestPlanBroker::Get().PublishFailure(QuestlineGraph->GetPathName(), Outcome.Error, LastImportSource);
+        FQuestPlanBroker::Get().PublishFailure(QuestlineGraph->GetPathName(), Outcome.Error, Source);
 
         FNotificationInfo Info(FText::Format(
             NSLOCTEXT("SimpleQuestEditor", "ImportReadFailed", "Could not read the source — {0}"),
@@ -1361,16 +1325,35 @@ bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, bool bAp
 
     Outcome.Plan.TargetAssetPath = QuestlineGraph->GetPathName();
 
+    const bool bApply = ReviewedPlan && QuestImport_MatchesPreview(*ReviewedPlan, Outcome.Plan);
+    if (bApply)
+    {
+        const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ApplyImportPlanTransaction", "Apply Import Plan"));
+        QuestImport_ApplyInPlace(*QuestlineGraph, Prepared.Bundle, Prepared.NodeRowsByKey, Outcome);
+    }
+    else if (ReviewedPlan)
+    {
+        FNotificationInfo Info(NSLOCTEXT("SimpleQuestEditor", "ImportPreviewChanged",
+            "The source or graph changed. Review the updated plan and apply it again."));
+        Info.ExpireDuration = 6.f;
+        FSlateNotificationManager::Get().AddNotification(Info);
+    }
+
     UE_LOG(LogSimpleQuestResolver, Log, TEXT("%s: %s"),
         bApply ? TEXT("Apply Plan") : TEXT("Build Plan"),
         *BuildQuestPlanSummary(Outcome.Plan, EQuestPlanSubject::Questline));
     
     FQuestPlanBroker::Get().Publish(Outcome.Plan.TargetAssetPath, Outcome.Plan, Source);
 
-    // An APPLIED plan describes the past, so it goes once it has run - keeping it leaves Apply lit over work already
-    // done. Published FIRST and cleared after, rather than skipped: an apply that REFUSES has not run, and the plan
-    // together with its refusals is precisely what should still be on screen.
-    if (bApply && !Outcome.ApplyResult.bRefused)
+    // Keep refused plans and their diagnostics visible even after a partial edit.
+    if (bApply && Outcome.ApplyResult.RefusedDuringEdit())
+    {
+        FNotificationInfo Info(QuestImportInterruptedMessage());
+        Info.ExpireDuration = 8.f;
+        Info.bUseSuccessFailIcons = true;
+        FSlateNotificationManager::Get().AddNotification(Info)->SetCompletionState(SNotificationItem::CS_Fail);
+    }
+    else if (bApply && !Outcome.ApplyResult.bRefused)
     {
         FQuestPlanBroker::Get().Clear(Outcome.Plan.TargetAssetPath);
 
@@ -1649,6 +1632,7 @@ bool FQuestlineGraphEditor::IsPlanProvenanceStale() const
 
 void FQuestlineGraphEditor::ApplyImportPlan()
 {
+    if (!CanApplyImportPlan()) return;
     if (!QuestlineGraph) { return; }
     const FQuestPlanRecord* Record = FQuestPlanBroker::Get().Find(QuestlineGraph->GetPathName());
     if (!Record || !Record->Provenance.IsValid()) { return; }
@@ -1661,10 +1645,12 @@ void FQuestlineGraphEditor::ApplyImportPlan()
     // LastImportSource, for the same reason.
     if (Record->Plan.Direction == EQuestPlanDirection::IntoTable)
     {
-        ApplyRowPlan(Record->Provenance);
+        ApplyRowPlan(Record->Provenance, Record->Plan);
         return;
     }
-    RunImport(Record->Provenance, true);
+    const FQuestPlanEndpoint Source = Record->Provenance;
+    const FQuestInPlacePlan ReviewedPlan = Record->Plan;
+    RunImport(Source, &ReviewedPlan);
 }
 
 /**
@@ -1678,7 +1664,7 @@ static bool ConfirmMutation(const FText& Title, const FText& Message)
         == EAppReturnType::Yes;
 }
 
-void FQuestlineGraphEditor::ApplyRowPlan(const FQuestPlanEndpoint& Source)
+void FQuestlineGraphEditor::ApplyRowPlan(FQuestPlanEndpoint Source, FQuestInPlacePlan Reviewed)
 {
     if (!QuestlineGraph) { return; }
 
@@ -1687,28 +1673,27 @@ void FQuestlineGraphEditor::ApplyRowPlan(const FQuestPlanEndpoint& Source)
     Request.Endpoint = QuestEndpointFromPlanSource(Source);
     Request.Mapping = Cast<UQuestImportMapping>(Source.Mapping.TryLoad());
 
-    // Re-planned rather than replayed. The destination is an asset we do not own and nothing watches it, so the plan
-    // reviewed a moment ago may already describe a table that has moved on - recomputing is the only honest way to
-    // write what the CURRENT comparison says rather than what an old one did.
-    FQuestExportOutcome Out;
-    if (!QuestExport_Run(Request, Out) || !Out.bPlanned)
+    auto Revalidate = [&](FQuestExportOutcome& Out)
     {
-        UE_LOG(LogSimpleQuestResolver, Error, TEXT("Apply: %s"),
-            Out.Error.IsEmpty() ? TEXT("the plan could not be recomputed. Nothing was written.") : *Out.Error);
-        return;
-    }
+        if (!QuestExport_Run(Request, Out) || !Out.bPlanned)
+        {
+            UE_LOG(LogSimpleQuestResolver, Error, TEXT("Cannot recompute export: %s"), *Out.Error);
+            return false;
+        }
+        if (QuestExport_ConfirmReview(Reviewed, Out.RowPlan)) return true;
+
+        FQuestPlanBroker::Get().Publish(QuestlineGraph->GetPathName(), Reviewed, Source);
+        UE_LOG(LogSimpleQuestResolver, Warning, TEXT("Export changed. Review the refreshed plan before applying."));
+        return false;
+    };
+    FQuestExportOutcome Out;
+    if (!Revalidate(Out)) return;
 
     UDataTable* Destination = Request.Endpoint.Table.LoadSynchronous();
     if (!Destination)
     {
         UE_LOG(LogSimpleQuestResolver, Error, TEXT("Apply: the destination data table could not be loaded. Nothing written."));
         return;
-    }
-
-    TMap<FString, const FQuestDataRow*> RowsByKey;
-    if (const FQuestDataTable* Content = Out.PlannedBundle.TablesByType.Find(TEXT("content")))
-    {
-        for (const FQuestDataRow& R : Content->Rows) { RowsByKey.Add(R.Key, &R); }
     }
 
     // Asked AFTER the re-plan, so the numbers are the ones about to happen rather than the ones last reviewed. A no-op
@@ -1736,9 +1721,12 @@ void FQuestlineGraphEditor::ApplyRowPlan(const FQuestPlanEndpoint& Source)
     }
 
     // The CALLER owns the transaction, so the write and everything around it undo as one unit.
+    // Confirmation pumps the editor event loop, including other authors' edits.
+    FQuestExportOutcome Confirmed;
+    if (!Revalidate(Confirmed) || Request.Endpoint.Table.Get() != Destination) return;
     FScopedTransaction Transaction(NSLOCTEXT("SimpleQuest", "ApplyRowPlan", "Write questline rows into a data table"));
     FQuestApplyResult Result;
-    ApplyQuestRowPlan(*Destination, Out.RowPlan, RowsByKey, Result);
+    ApplyQuestRowPlan(*Destination, Confirmed.RowPlan, Result);
 
     for (const FString& S : Result.Skipped)
     {
@@ -1861,7 +1849,7 @@ void FQuestlineGraphEditor::BuildImportPlan()
         LastImportSource.Table.IsValid() ? TEXT("") : *FString::Printf(TEXT(" as %s"), *LastImportSource.FormatName),
         *QuestlineGraph->GetPathName());
 
-    RunImport(LastImportSource, false);
+    RunImport(LastImportSource);
 }
 
 bool FQuestlineGraphEditor::CanBuildImportPlan() const
@@ -1881,7 +1869,10 @@ bool FQuestlineGraphEditor::CanApplyImportPlan() const
     if (!QuestlineGraph) { return false; }
     const FQuestPlanRecord* Record = FQuestPlanBroker::Get().Find(QuestlineGraph->GetPathName());
     return Record
+        && Record->Error.IsEmpty()
         && Record->Provenance.IsValid()
+        && (Record->Plan.Direction != EQuestPlanDirection::IntoGraph ||
+            (GetOpenMethod() == EAssetOpenMethod::Edit && QuestlineGraph->QuestlineEdGraph && QuestlineGraph->QuestlineEdGraph->bEditable))
         && Record->Plan.Refusals.IsEmpty()
         && Record->Plan.AmbiguousKeys.IsEmpty()
         && !Record->Plan.IsNoOp();

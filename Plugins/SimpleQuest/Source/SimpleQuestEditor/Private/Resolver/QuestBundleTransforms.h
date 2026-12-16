@@ -18,11 +18,18 @@ struct FQuestDataBundle;
 class UQuestImportMapping;
 class UQuestlineNodeBase;
 
+/** Routing defaults to the root. Only an explicit level declaration authorizes pruning. */
+FString QuestGraphLevel(const FQuestDataRow& Row);
+bool ValidateQuestGraphLevels(const TMap<FString, const FQuestDataRow*>& Rows, FString& Error);
+
 /** Studio-shaped bundle -> canonical: route rows to classes by the discriminator, rename bound columns. False = refused. */
 bool QuestBundle_ApplyMapping(FQuestDataBundle& Bundle, const UQuestImportMapping& Mapping, TArray<FString>& Warnings);
 
 /** Synthesize edges from row-adjacent wire columns, then strip those cells. */
 void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportMapping& Mapping, TArray<FString>& Warnings);
+
+/** Upgrade the older flattened QuestlineRewards map rows before validation and planning. */
+void QuestBundle_NormalizeLegacyRewards(FQuestDataBundle& Bundle);
 
 /** Canonical bundle -> studio-shaped: the same recipe read backwards. Pass empty maps to exercise it without a graph. */
 void QuestBundle_ApplyReverseMapping(FQuestDataBundle& Bundle, const UQuestImportMapping& Mapping, const TMap<FString, FString>& SourceKeyByGuid, const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FString>& Warnings);

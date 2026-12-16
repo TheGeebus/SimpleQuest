@@ -8,6 +8,8 @@
 #include "Quests/Types/QuestStepEnums.h"
 #include "QuestlineNode_ContentBase.generated.h"
 
+class UQuestlineGraph;
+
 class UQuestDisplayData;
 
 UCLASS(Abstract)
@@ -72,6 +74,7 @@ public:
 	 * pinned. OutError carries a human-readable explanation when the function returns false.
 	 */
 	bool IsLabelAvailable(const FString& ProposedLabel, FText& OutError) const;
+	bool IsLabelAvailableForSource(const FString& ProposedLabel, FText& OutError, const UQuestlineGraph* CompiledSource = nullptr) const;
 
 	UPROPERTY(EditAnywhere, Category = "Quest")
 	bool bShowDeactivationPins = false;

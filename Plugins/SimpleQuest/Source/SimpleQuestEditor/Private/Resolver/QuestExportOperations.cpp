@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestExportOperations.h"
+#include "ISimpleQuestEditorModule.h"
 
 #include "Engine/DataTable.h"
 #include "HAL/FileManager.h"
+#include "Resolver/QuestExportTransaction.h"
 #include "Misc/Paths.h"
 #include "Quests/QuestlineGraph.h"
 #include "Resolver/ISimpleQuestDataFormat.h"
@@ -142,7 +144,7 @@ bool QuestExport_BuildBundle(const FQuestExportRequest& Request, FQuestDataBundl
 		return false;
 	}
 
-	const TUniquePtr<FQuestlineGraphTraversalPolicy> Policy = MakeUnique<FQuestlineGraphTraversalPolicy>();
+	const auto* Policy = &ISimpleQuestEditorModule::Get().GetTraversalPolicy();
 
 	// Questline-self row: the asset's own authored fields (QuestlineID / DisplayName / Description / DisplayData /
 	// ResettableReplay as columns; QuestlineRewards explodes through the instanced recursion into one reward-set row per
@@ -257,6 +259,8 @@ bool QuestExport_Run(const FQuestExportRequest& Request, FQuestExportOutcome& Ou
 	// OWNERSHIP - never replace a folder we didn't write. Path-independent by design, which is what lets it serve a
 	// DERIVED and a CHOSEN destination alike: it reads the marker, never the path. It survives a NAME COLLISION (two
 	// questline IDs sanitizing to one folder) and equally a mistyped destination pointed at someone else's data.
+	FQuestExportTransaction Publication(OutDir);
+	if (!Publication.Open(Out.Error)) return false;
 	FQuestExportMarker Previous;
 	const bool bHadMarker = ReadQuestExportMarker(OutDir, Previous);
 	const TArray<FString> Existing = QuestExportFilesIn(OutDir);
@@ -277,6 +281,11 @@ bool QuestExport_Run(const FQuestExportRequest& Request, FQuestExportOutcome& Ou
 	// A marker that DISCLAIMS ownership is a folder describing itself for readers without offering itself for replacement -
 	// a studio's own corpus saying what it is. Same outcome as no marker at all, but a different reason, and different
 	// advice: deleting the marker is exactly the wrong fix here, since the marker is the thing making the folder readable.
+	if (bHadMarker && (Previous.SourceAsset.IsEmpty() || Previous.Format.IsEmpty()))
+	{
+		Out.Error = TEXT("Cannot confirm the owner and format of the existing export.");
+		return false;
+	}
 	if (bHadMarker && !Previous.bOwned)
 	{
 		Out.Error = FString::Printf(TEXT("refusing - '%s' carries a marker declaring it is not export output (Owned=false). "
@@ -321,81 +330,19 @@ bool QuestExport_Run(const FQuestExportRequest& Request, FQuestExportOutcome& Ou
 		return false;
 	}
 
-	// STAGE - write the complete new export beside the destination. NOTHING is deleted until it exists on disk, so a
-	// failed, refused or interrupted write leaves the previous export exactly as it was. The sanitizer can never emit a
-	// '.', so this name cannot collide with a real destination.
-	const FString Staging = OutDir + TEXT(".incoming");
-	IFileManager::Get().DeleteDirectory(*Staging, /*RequireExists*/ false, /*Tree*/ true);
-
-	// Serialize first, write second. The staging directory still exists for the same reason it always did - nothing is
-	// deleted until the replacement is on disk - but a serialization failure now costs nothing, because it happens
-	// before any file is created.
 	TMap<FString, FString> BundleFiles;
 	if (!Format->WriteBundle(Bundle, BundleFiles))
 	{
-		Out.Error = FString::Printf(TEXT("the %s provider failed to serialize. '%s' is unchanged."),
-			*Format->FormatName(), *OutDir);
+		Out.Error = TEXT("The provider failed to serialize the bundle.");
 		return false;
 	}
-
-	FString WriteError;
-	if (!QuestDataFormatIO::WriteFilesToFolder(BundleFiles, Staging, WriteError))
-	{
-		IFileManager::Get().DeleteDirectory(*Staging, false, true);
-		Out.Error = FString::Printf(TEXT("could not write the %s export: %s. '%s' is unchanged."),
-			*Format->FormatName(), *WriteError, *OutDir);
-		return false;
-	}
-
 	FQuestExportMarker Marker;
 	Marker.Format = Format->FormatName();
-	// The asset's own path, which is already canonical - unlike a console argument, which the caller may have typed in
-	// either the short or the object-path form.
 	Marker.SourceAsset = Graph->GetPathName();
-	// The recipe, by the same rule and for the same reason: the asset's own path, and empty when the export was canonical.
 	Marker.Mapping = Request.Mapping ? Request.Mapping->GetPathName() : FString();
-	// Stated rather than left to the default, because this is the one place that can honestly claim it: we are writing
-	// these files, so this folder IS ours. Every other producer of a marker is a human, and theirs should say false.
 	Marker.bOwned = true;
-	Marker.Files = QuestExportFilesIn(Staging);   // enumerated, not reported - works for any provider, including one that ignores us
-
-	// REPLACE - remove only what the PREVIOUS export recorded. Never a directory, never read-only: a read-only file is
-	// protected on purpose, and a subdirectory can't contribute to the stale-shape problem because the reader doesn't
-	// recurse. Any failure aborts with the finished copy left in place and named.
-	IFileManager::Get().MakeDirectory(*OutDir, /*Tree*/ true);
 	int32 Removed = 0;
-	for (const FString& Old : Previous.Files)
-	{
-		const FString OldPath = OutDir / Old;
-		if (!IFileManager::Get().FileExists(*OldPath)) continue;
-		if (!IFileManager::Get().Delete(*OldPath, /*RequireExists*/ false, /*EvenReadOnly*/ false, /*Quiet*/ false))
-		{
-			Out.Error = FString::Printf(TEXT("couldn't remove '%s' from the previous export - it may be read-only or "
-				"open elsewhere. '%s' is unchanged; the finished new export is at '%s'."),
-				*OldPath,
-				*OutDir,
-				*Staging);
-			return false;
-		}
-		++Removed;
-	}
-	if (bHadMarker) { IFileManager::Get().Delete(*(OutDir / GQuestExportMarkerName), false, false, false); }
-
-	WriteQuestExportMarker(Staging, Marker);
-	for (const FString& New : Marker.Files)
-	{
-		if (!IFileManager::Get().Move(*(OutDir / New), *(Staging / New)))
-		{
-			Out.Error = FString::Printf(TEXT("couldn't move '%s' into place - '%s' is now PARTIAL and should not be "
-				"imported. The complete export is at '%s'."),
-				*New,
-				*OutDir,
-				*Staging);
-			return false;
-		}
-	}
-	IFileManager::Get().Move(*(OutDir / GQuestExportMarkerName), *(Staging / GQuestExportMarkerName));
-	IFileManager::Get().DeleteDirectory(*Staging, false, true);   // scratch only; a failure here is not data loss
+	if (!Publication.Publish(BundleFiles, Previous, Marker, Removed, Out.Error)) return false;
 
 	int32 RowTotal = 0;
 	for (const TPair<FString, FQuestDataTable>& TablePair : Bundle.TablesByType)

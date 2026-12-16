@@ -10,6 +10,7 @@
 #include "CoreMinimal.h"
 #include "QuestDataBundle.h"
 #include "QuestDataValue.h"
+#include "QuestImportMapping.h"
 
 /** What happens to one node when the plan is applied. */
 enum class EQuestNodePlanAction : uint8
@@ -28,6 +29,8 @@ enum class EQuestPropertyChangeKind : uint8
 	Edit,          // a value differs between the asset and the source
 	ChildAdded,    // the source declares an instanced child the asset does not have
 	ChildRemoved,  // the asset holds an instanced child the source does not mention
+	ChildReplaced, // an addressed child changes its declared type
+	ChildReordered, // the source changes the order of an instanced array
 };
 
 struct FQuestPropertyChange
@@ -42,6 +45,14 @@ struct FQuestPropertyChange
 	// would end up holding" are different questions. Planning answers the second one; re-answering it at apply time from the
 	// first is how a plan and its application drift. Plain data, so it survives between being shown and being applied.
 	FQuestDataValue IncomingValue;
+
+	// Changing the root namespace is a separate rename operation, even when other edits are allowed.
+	static const TCHAR* WriteRestriction(bool bQuestline, const FString& Name)
+	{
+		return bQuestline && Name == TEXT("QuestlineID")
+			? TEXT("QuestlineID is identity-bearing. Use an explicit rename to preserve references and saved progress.")
+			: nullptr;
+	}
 };
 
 /** One node's disposition, plus the properties that would actually change. */
@@ -68,7 +79,7 @@ struct FQuestNodePlanEntry
 	FString CurrentClassName;    // existing class; empty for Create
 	FString GraphCell;           // incoming graph level
 	FString CurrentGraphCell;    // existing graph level; empty for Create
-	
+
 	/**
 	 * The same two levels as a reader would recognise them. A level is named by its CONTAINER'S KEY, which in a canonical
 	 * export is a GUID - so a panel rendering the raw cell shows a wall of hex for the one question a designer is asking:
@@ -104,6 +115,53 @@ enum class EQuestPlanDirection : uint8
 	IntoTable,   // a questline describes changes to rows in someone else's Data Table
 };
 
+/** What an apply action actually did. Counts rather than prose, so a caller can report it, assert on it, or render it. */
+struct FQuestApplyResult
+{
+	int32 PropertiesWritten = 0;
+
+	/**
+	 * ENTITIES, not nodes: an apply writes a questline's nodes in one direction and a Data Table's rows in the other, so
+	 * a counter named for either one lies half the time. NodesMoved and EdgesChanged keep their names deliberately -
+	 * those are genuinely graph-only, and sitting at zero is an honest statement about a table rather than a lie.
+	 */
+	int32 EntitiesCreated   = 0;
+	int32 EntitiesDeleted   = 0;
+
+	int32 NodesMoved        = 0;
+	int32 EdgesChanged      = 0;
+	int32 EntriesDeferred   = 0;   // structural work this step does not perform
+	TArray<FString> Skipped;
+	bool  bRefused = false;        // see RefusedDuringEdit() before assuming the graph is untouched
+
+	/**
+	 * How many graphs were recompiled after the apply - the target plus its linked neighborhood. Zero when nothing was
+	 * applied, since a no-op apply leaves the compiled model already correct.
+	 */
+	int32 GraphsCompiled = 0;
+
+	/**
+	 * False after a failed compile or an edit that failed verification and was never submitted to the compiler.
+	 * Check bRefused first. A clean no-op requires no compilation.
+	 */
+	bool bCompileSucceeded = true;
+
+	/**
+	 * Did the apply action actually WRITE anything? Deliberately distinct from "was anything skipped or deferred" - a run can
+	 * decline work and change nothing, and the two answers drive different decisions: whether to dirty the package,
+	 * whether to redraw open graphs, and whether "already matches the source" is an honest thing to print.
+	 */
+	bool ChangedAnything() const
+	{
+		return PropertiesWritten > 0 || EntitiesCreated > 0 || NodesMoved > 0 || EdgesChanged > 0 || EntitiesDeleted > 0;
+	}
+
+	// User hooks or a child rebuild may have side effects even before the first
+	// complete property write. Keep the transaction available on this path.
+	bool bAuthorEditStarted = false;
+	bool RefusedDuringEdit() const { return bRefused && bAuthorEditStarted; }
+};
+
 /** The whole comparison. */
 struct FQuestInPlacePlan
 {
@@ -121,7 +179,7 @@ struct FQuestInPlacePlan
 	 * alone" is not something a reviewer can act on when "there" is missing.
 	 */
 	FString DestinationAssetPath;
-	
+
 	/**
 	 * Fingerprint of the in-memory files this plan was built from. Zero for a plan read from a folder or a Data Table,
 	 * where the source is still there to be re-read and compared directly.
@@ -159,7 +217,7 @@ struct FQuestInPlacePlan
 	 */
 	TArray<FQuestDataEdge> AddedEdges;
 	TArray<FQuestDataEdge> RemovedEdges;
-	
+
 	/**
 	 * Every key this plan mentions, as a reader would recognise it. Edges reference nodes by KEY, which in a canonical
 	 * export is a GUID - so a panel rendering an edge shows two walls of hex for the one question being asked: which
@@ -167,6 +225,24 @@ struct FQuestInPlacePlan
 	 * caller falls back to the key itself.
 	 */
 	TMap<FString, FString> LabelByKey;
+
+	/** Set on the plan returned by Apply. Includes partial writes, deferred entries and compile status. */
+	TOptional<FQuestApplyResult> Execution;
+
+	/** Inbound preview inputs and options. A changed source or graph needs a fresh preview before executing. */
+	FQuestAbsentPolicyResolver ImportPolicies;
+	bool bResetAbsentRequested = false;
+	uint32 ImportBundleFingerprint = 0;
+	uint32 ImportTargetFingerprint = 0;
+	uint32 ImportRootFingerprint = 0;
+	bool bDeleteOrphansRequested = false;
+	bool bDeleteOrphans = false;
+
+	// Immutable input and write dependencies of a reviewed export. No references to table row memory.
+	TSharedPtr<const struct FQuestRowReview> RowReview;
+
+	/** Existing effective wires owned by levels and rows outside the source. */
+	TMap<FString, FQuestDataEdge> ProtectedEdges;
 
 	int32 CountOf(EQuestNodePlanAction Action) const
 	{
@@ -191,48 +267,6 @@ struct FQuestInPlacePlan
 	{
 		return CountOf(EQuestNodePlanAction::Create) == 0 && CountOf(EQuestNodePlanAction::Orphan) == 0
 			&& ChangedNodeCount() == 0 && AddedEdges.IsEmpty() && RemovedEdges.IsEmpty() && Refusals.IsEmpty();
-	}
-};
-
-/** What an apply action actually did. Counts rather than prose, so a caller can report it, assert on it, or render it. */
-struct FQuestApplyResult
-{
-	int32 PropertiesWritten = 0;
-
-	/**
-	 * ENTITIES, not nodes: an apply writes a questline's nodes in one direction and a Data Table's rows in the other, so
-	 * a counter named for either one lies half the time. NodesMoved and EdgesChanged keep their names deliberately -
-	 * those are genuinely graph-only, and sitting at zero is an honest statement about a table rather than a lie.
-	 */
-	int32 EntitiesCreated   = 0;
-	int32 EntitiesDeleted   = 0;
-
-	int32 NodesMoved        = 0;
-	int32 EdgesChanged      = 0;
-	int32 EntriesDeferred   = 0;   // structural work this step does not perform
-	TArray<FString> Skipped;
-	bool  bRefused = false;        // the plan was not trustworthy enough to act on any part of
-	
-	/**
-	 * How many graphs were recompiled after the apply - the target plus its linked neighborhood. Zero when nothing was
-	 * applied, since a no-op apply leaves the compiled model already correct.
-	 */
-	int32 GraphsCompiled = 0;
-
-	/**
-	 * False when the apply action succeeded but a recompile did NOT. The writes are correct and are deliberately not rolled
-	 * back; the asset is simply left needing a compilation, and the caller must say so rather than report clean success.
-	 */
-	bool bCompileSucceeded = true;
-
-	/**
-	 * Did the apply action actually WRITE anything? Deliberately distinct from "was anything skipped or deferred" - a run can
-	 * decline work and change nothing, and the two answers drive different decisions: whether to dirty the package,
-	 * whether to redraw open graphs, and whether "already matches the source" is an honest thing to print.
-	 */
-	bool ChangedAnything() const
-	{
-		return PropertiesWritten > 0 || EntitiesCreated > 0 || NodesMoved > 0 || EdgesChanged > 0 || EntitiesDeleted > 0;
 	}
 };
 

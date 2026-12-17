@@ -54,6 +54,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Goto Definition, as on a Blueprint node. Delete, Cut, Copy, and Duplicate
   already worked from the keyboard.
 
+- **A, S, and D place AND, OR, and NOT nodes.** Hold the key and click the
+  graph, as with Q, W, E, R, and X. Press it while dragging a wire from a pin
+  and the node arrives already wired: drag from a Step's Prerequisites pin and
+  press A for an AND feeding it. Like the other placement keys, they count
+  only when pressed on their own. Shift+A, S, and D still align, Ctrl+A
+  selects all, Ctrl+S saves, and Ctrl+D duplicates, and a click with Shift,
+  Ctrl, or Alt held never places a node, even while a placement key is held.
+
 ### Changed
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
@@ -64,6 +72,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Pasted and duplicated nodes have their pins refreshed.** Each pasted
   node gets the same pin refresh as Refresh Nodes. A stale pin whose wires
   didn't come along with the copy is left behind.
+
+- **A node placed with a hotkey lands with its first input pin under the
+  cursor.** It used to land at an estimate that only suited nodes with a
+  title bar. Now the node settles with that pin exactly under the cursor, as
+  it already did when placed while dragging a wire. A knot is still centered
+  on the cursor.
 
 ### Fixes
 
@@ -133,7 +147,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   between them; Escape keeps the default name.
 
 - **Switching apps while holding a placement hotkey no longer leaves it
-  held.** If you held Q, W, E, R, or X, switched to another app, and let go
+  held.** If you held a placement key, switched to another app, and let go
   there, the questline editor still treated the key as held when you came
   back, so a plain click on the graph placed a node. The key now counts as
   released as soon as the editor loses the keyboard to another app.

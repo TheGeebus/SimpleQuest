@@ -34,7 +34,7 @@ void Construct(const FArguments& InArgs, UEdGraph* InGraph, const TSharedPtr<FUI
 
 	/**
 	 * Sets the nodes to draw hover-highlight borders around on this panel's next paint. Replaces the previous set; pass an
-	 * empty array to clear. Triggers a paint invalidation so the visual updates on the owning window's next tick — works
+	 * empty array to clear. Triggers a paint invalidation so the visual updates on the owning window's next tick - works
 	 * across windows and monitors because each editor's panel paints on its own window independently.
 	 */
 	void SetHoverHighlightedNodes(const TArray<UEdGraphNode*>& Nodes);
@@ -42,13 +42,18 @@ void Construct(const FArguments& InArgs, UEdGraph* InGraph, const TSharedPtr<FUI
 	/** Convenience: clears the hover-highlight set. */
 	void ClearHoverHighlight();
 
+	/**
+	 * True for a key that places a node while held: Q, W, E, R, X, A, S, or D, pressed with no modifier. With Shift, Ctrl, or Alt
+	 * these keys belong to editor commands instead (Shift+W/A/S/D align, Ctrl+A selects all, Ctrl+S saves, Ctrl+D duplicates).
+	 */
+	static bool IsPlacementHotkey(const FKeyEvent& KeyEvent);
+
 protected:
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 	
 private:
 	TSet<TWeakObjectPtr<UEdGraphNode>> HoverHighlightedNodes;
-
-	static bool IsHotkey(FKey Key);
+	
 	FVector2D ToGraphCoords(const FGeometry& Geometry, FVector2D ScreenPos) const;
 
 	template<typename TNode>
@@ -86,11 +91,11 @@ private:
 	bool bHasTicked = false;
 
 	/**
-	 * Pending pin-alignment entry — captures a freshly-spawned drag-from-pin node and the graph-space position
-	 * its connecting pin should land at. Processed in Tick once the node's Slate widget is realized (queried via
-	 * SGraphPanel::GetNodeWidgetFromGuid + SGraphNode::FindWidgetForPin). Mirrors JumpToNodeWhenReady's tick-
-	 * deferred pattern. Replaces the per-node-type GetPinAlignmentOffset heuristic for the drag-from-pin path
-	 * (heuristic remains in place for the key+click no-FromPin path where no specific pin is being aligned).
+	 * Pending pin-alignment entry - captures a freshly-spawned hotkey node and the graph-space position one of its pins should
+	 * land at: the connecting pin on the drag-from-pin path, the first input pin on the key+click path. Processed in Tick once
+	 * the node's Slate widget is realized (queried via SGraphPanel::GetNodeWidgetFromGuid + SGraphNode::FindWidgetForPin).
+	 * Mirrors JumpToNodeWhenReady's tick-deferred pattern. Corrects the GetPinAlignmentOffset estimate, which can't know where
+	 * a node without a title bar draws its pins.
 	 */
 	struct FPendingPinAlignment
 	{
@@ -105,7 +110,7 @@ private:
 
 	/**
 	 * First-stage queue for the right-click action-menu drag-from-pin path. UEdGraph::OnGraphChanged fires Add events
-	 * synchronously inside FEdGraphSchemaAction_NewNode::PerformAction — at that moment AutowireNewNode hasn't yet run,
+	 * synchronously inside FEdGraphSchemaAction_NewNode::PerformAction - at that moment AutowireNewNode hasn't yet run,
 	 * so we can't identify the connecting pin directly. Capture the node + cursor position now, and resolve the connecting
 	 * pin at the next Tick (post-PerformAction). The resolved alignment is then handed off to PendingAlignments above.
 	 */

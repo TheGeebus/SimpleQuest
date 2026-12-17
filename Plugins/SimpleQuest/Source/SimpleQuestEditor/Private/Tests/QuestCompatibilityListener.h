@@ -3,6 +3,7 @@
 
 #include "Components/QuestObserverComponent.h"
 #include "Events/QuestDeactivateRequestEvent.h"
+#include "Tests/QuestOperationTestObjects.h"
 #include "GameFramework/SaveGame.h"
 #include "Quests/Types/SimpleQuestSaveSnapshot.h"
 #include "QuestCompatibilityListener.generated.h"
@@ -13,6 +14,28 @@ class UQuestCompatibilitySave : public USaveGame
 	GENERATED_BODY()
 public:
 	UPROPERTY(SaveGame) FSimpleQuestSaveSnapshot Snapshot;
+};
+
+struct FQuestEntryRecordedEvent;
+
+// Old clients explicitly specialize SubscribeLeavesForReevaluation on the
+// concrete listener and reuse native handlers inherited from their base.
+UCLASS(Transient)
+class UQuestInheritedLeafListener : public UQuestEditingStartObserver
+{
+	GENERATED_BODY()
+public:
+	void ObserveEntry(FGameplayTag, const FQuestEntryRecordedEvent&) {}
+	void BoundAdded(FGameplayTag Tag, const FWorldStateFactAddedEvent& Event, uint64 Value)
+	{
+		if (Value == 0) ObserveFact(Tag, Event);
+	}
+	void BoundRemoved(FGameplayTag Tag, const FWorldStateFactRemovedEvent& Event, uint64 Value)
+	{
+		if (Value == 0) ObserveFactRemoved(Tag, Event);
+	}
+	void BoundResolution(FGameplayTag, const FQuestResolutionRecordedEvent&, uint64) {}
+	void BoundEntry(FGameplayTag, const FQuestEntryRecordedEvent&, uint64) {}
 };
 
 /** A Blueprint subscriber records both pins, including a subscription replaced inside the first callback. */

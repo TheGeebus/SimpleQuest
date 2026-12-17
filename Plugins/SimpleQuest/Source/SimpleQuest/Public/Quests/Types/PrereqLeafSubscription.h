@@ -180,6 +180,14 @@ namespace FPrereqLeafSubscription
 			if (NewSlot.Resolution.IsValid())  Existing.Resolution  = NewSlot.Resolution;
 			if (NewSlot.Entry.IsValid())       Existing.Entry       = NewSlot.Entry;
 		}
+
+		inline auto StoreIn(TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
+		{
+			return [&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
+			{
+				MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
+			};
+		}
 	}
 
 	/**
@@ -189,26 +197,19 @@ namespace FPrereqLeafSubscription
 	 *
 	 * Stores handles in a TMap<FGameplayTag, FPrereqLeafHandles> per channel. FactRemoved stays default-invalid.
 	 */
-	template<typename T, typename... PayloadTypes>
+	template<typename T>
 	void SubscribeLeavesForReevaluation(
 		const FPrerequisiteExpression& Expr,
 		T* Subscriber,
-		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&, PayloadTypes...),
-		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&, PayloadTypes...),
-		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&, PayloadTypes...),
-		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles,
-		PayloadTypes... Payload)
+		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&),
+		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&),
+		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&),
+		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
 	{
-		// Cast nullptr to the typed method-pointer so template deduction can resolve T inside SubscribeImpl;
-		// SubscribeImpl's runtime `if (FactRemovedHandler)` branch correctly skips the FactRemoved subscribe
-		// when the typed-null is passed in.
-		using FactRemovedHandlerType = void (T::*)(FGameplayTag, const FWorldStateFactRemovedEvent&, PayloadTypes...);
+		using FactRemovedHandlerType = void (T::*)(FGameplayTag, const FWorldStateFactRemovedEvent&);
 		Detail::SubscribeImpl(Expr, Subscriber,
 			FactAddedHandler, static_cast<FactRemovedHandlerType>(nullptr), ResolutionHandler, EntryHandler,
-			[&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
-			{
-				Detail::MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
-			}, Payload...);
+			Detail::StoreIn(OutHandles));
 	}
 
 	/**
@@ -219,7 +220,43 @@ namespace FPrereqLeafSubscription
 	 * Stores handles in the same TMap<FGameplayTag, FPrereqLeafHandles> shape. FactRemoved is populated on Leaf
 	 * channels; Resolution and Entry have no symmetric "removed" event (both registries are append-only).
 	 */
+	template<typename T>
+	void SubscribeLeavesForReevaluation(
+		const FPrerequisiteExpression& Expr,
+		T* Subscriber,
+		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&),
+		void (T::*FactRemovedHandler)(FGameplayTag, const FWorldStateFactRemovedEvent&),
+		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&),
+		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&),
+		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
+	{
+		Detail::SubscribeImpl(Expr, Subscriber,
+			FactAddedHandler, FactRemovedHandler, ResolutionHandler, EntryHandler,
+			Detail::StoreIn(OutHandles));
+	}
+
+	// Keep the original overloads for explicitly selected listeners with inherited
+	// handlers. Only bound subscriptions need payload deduction from member pointers
+	// (including calls whose final argument is a braced initializer).
 	template<typename T, typename... PayloadTypes>
+		requires (sizeof...(PayloadTypes) > 0)
+	void SubscribeLeavesForReevaluation(
+		const FPrerequisiteExpression& Expr,
+		T* Subscriber,
+		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&, PayloadTypes...),
+		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&, PayloadTypes...),
+		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&, PayloadTypes...),
+		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles,
+		PayloadTypes... Payload)
+	{
+		using FactRemovedHandlerType = void (T::*)(FGameplayTag, const FWorldStateFactRemovedEvent&, PayloadTypes...);
+		Detail::SubscribeImpl(Expr, Subscriber,
+			FactAddedHandler, static_cast<FactRemovedHandlerType>(nullptr), ResolutionHandler, EntryHandler,
+			Detail::StoreIn(OutHandles), Payload...);
+	}
+
+	template<typename T, typename... PayloadTypes>
+		requires (sizeof...(PayloadTypes) > 0)
 	void SubscribeLeavesForReevaluation(
 		const FPrerequisiteExpression& Expr,
 		T* Subscriber,
@@ -232,9 +269,6 @@ namespace FPrereqLeafSubscription
 	{
 		Detail::SubscribeImpl(Expr, Subscriber,
 			FactAddedHandler, FactRemovedHandler, ResolutionHandler, EntryHandler,
-			[&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
-			{
-				Detail::MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
-			}, Payload...);
+			Detail::StoreIn(OutHandles), Payload...);
 	}
 }

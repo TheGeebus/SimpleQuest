@@ -21,6 +21,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Quests/Types/PrereqLeafSubscription.h"
 #include "Subsystems/SignalSubsystem.h"
 
 namespace QuestCompatibility
@@ -133,6 +134,50 @@ bool FQuestLegacyPlacementOwner::RunTest(const FString&)
 	AssignMissingPlacementIds(*Other.Graph);
 	AddExpectedError(TEXT("is already used by"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("A different asset cannot claim the embedded identity"), Compiler.Compile(Other.Graph));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestInheritedSubscription, "SimpleQuest.Runtime.Contract.InheritedSubscription", QuestCompilePublicationTests::Flags)
+bool FQuestInheritedSubscription::RunTest(const FString&)
+{
+	using namespace FPrereqLeafSubscription;
+	using FBase = UQuestEditingStartObserver;
+	using FListener = UQuestInheritedLeafListener;
+	const FQuestWorld Game;
+	const auto Fact = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	FPrerequisiteExpression Expr;
+	Expr.RootIndex = Expr.AddFactLeaf(Fact);
+	for (bool Bound : {false, true})
+	{
+		for (bool Both : {false, true})
+		{
+			TStrongObjectPtr<FListener> Listener(NewObject<FListener>(Game.World));
+			bool Received = false;
+			Listener->FirstStart = [&] { Received = true; };
+			TMap<FGameplayTag, FPrereqLeafHandles> Handles;
+			if (Bound && Both)
+				SubscribeLeavesForReevaluation(Expr, Listener.Get(), &FListener::BoundAdded, &FListener::BoundRemoved,
+					&FListener::BoundResolution, &FListener::BoundEntry, Handles, {});
+			else if (Bound)
+				SubscribeLeavesForReevaluation(Expr, Listener.Get(), &FListener::BoundAdded,
+					&FListener::BoundResolution, &FListener::BoundEntry, Handles, {});
+			else if (Both)
+				SubscribeLeavesForReevaluation<FListener>(Expr, Listener.Get(), &FBase::ObserveFact, &FBase::ObserveFactRemoved,
+					&FBase::ObserveResolution, &FListener::ObserveEntry, Handles);
+			else
+				SubscribeLeavesForReevaluation<FListener>(Expr, Listener.Get(), &FBase::ObserveFact,
+					&FBase::ObserveResolution, &FListener::ObserveEntry, Handles);
+			auto* State = Game.Instance->GetSubsystem<UWorldStateSubsystem>();
+			State->AddFact(Fact);
+			TestTrue(Bound ? TEXT("Default payload reached the handler") : TEXT("Inherited add handler"), Received);
+			Received = false;
+			Listener->FirstStart = [&] { Received = true; };
+			State->RemoveFact(Fact);
+			TestEqual(TEXT("Only the symmetric overload listens to removal"), Received, Both);
+			UnsubscribeAll(Game.Instance->GetSubsystem<USignalSubsystem>(), Handles);
+			Listener->FirstStart = nullptr;
+		}
+	}
 	return !HasAnyErrors();
 }
 

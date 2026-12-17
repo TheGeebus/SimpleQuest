@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/Utility/QuestlineNode_UtilityBase.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphPin.h"
 #include "SimpleQuestLog.h"
 #include "Settings/SimpleQuestEditorVisualSettings.h"
 

@@ -6,11 +6,14 @@
 #include "CoreMinimal.h"
 #include "EditorUndoClient.h"
 #include "GameplayTagContainer.h"
+#include "GraphEditor.h"
 #include "IDetailsView.h"
 #include "Resolver/QuestPlanBroker.h"
 #include "Toolkit/QuestlineBreadcrumbBar.h"
+#include "Toolkits/AssetEditorToolkit.h"
 
 
+struct FEdGraphEditAction;
 struct FQuestlineOutlinerItem;
 class SGraphEditor;
 class SGroupExaminerPanel;

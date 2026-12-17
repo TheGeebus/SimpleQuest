@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include "EdGraph/EdGraphNode.h"
 #include "GameplayTagContainer.h"
+#include "Logging/TokenizedMessage.h"
 // The SQ_ED_* color macros now live in the settings header; it stays included for code that gets them through this header.
 #include "Settings/SimpleQuestEditorVisualSettings.h"
 

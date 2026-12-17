@@ -31,6 +31,7 @@
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
 #include "Settings/SimpleQuestEditorVisualSettings.h"
 #include "ConnectionDrawingPolicy.h"
+#include "EdGraph/EdGraph.h"
 #include "EdGraphUtilities.h"
 #include "ScopedTransaction.h"
 #include "EdGraphNode_Comment.h"

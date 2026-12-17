@@ -8,6 +8,7 @@
 #include "Misc/Guid.h"
 #include "QuestlineNode_Quest.generated.h"
 
+struct FEdGraphEditAction;
 
 UCLASS()
 class SIMPLEQUESTEDITOR_API UQuestlineNode_Quest : public UQuestlineNode_ContentBase

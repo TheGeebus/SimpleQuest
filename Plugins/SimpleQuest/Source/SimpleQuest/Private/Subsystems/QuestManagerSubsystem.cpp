@@ -341,9 +341,11 @@ bool UQuestManagerSubsystem::ConsumeReply(FQuestCommandTicket Ticket, const FQue
         const auto* Permit = IssuedActions.Find(Ticket.Id);
         if (!Permit || !Permit->Target.IsValid() || Permit->Target != Request->GetQuestTag()) return false;
     }
+    // A snapshot can temporarily refuse input without changing the run. Spend the
+    // ticket after this barrier and before calling into any reentrant game code.
+    if (!QuestStateSubsystem || QuestStateSubsystem->bApplyingSnapshot || QuestStateSubsystem->bCapturingSnapshot) return false;
     FIssuedAction Action;
     if (!IssuedActions.RemoveAndCopyValue(Ticket.Id, Action) || !IsCurrentRun(Action.Lifetime)) return false;
-    if (!QuestStateSubsystem || QuestStateSubsystem->bApplyingSnapshot || QuestStateSubsystem->bCapturingSnapshot) return false;
     // A signed, one-shot game request may replace a run from within cancellation.
     // The ambient cleanup callback still cannot issue a new command.
     auto Domain = QuestStateSubsystem->Delivery;
@@ -3599,9 +3601,9 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
             if (!Operation.IsCurrent()) return;
             const bool bDeactivation = CascadeContext.Provenance == EQuestActivationProvenance::DeactivationCascade;
             const FGameplayTag IncomingOutcomeTag = bDeactivation ? FGameplayTag() : CascadeContext.IncomingOutcomeTag;
-            const FGameplayTag Source = CascadeContext.Provenance == EQuestActivationProvenance::ChainCascade
-                ? CascadeContext.IncomingParams.OriginTag : FGameplayTag();
-            const FName IncomingSourceTag = Source.GetTagName();
+            const FName IncomingSourceTag = CascadeContext.GetEntrySource();
+            const FGameplayTag Source = IncomingSourceTag.IsNone() ? FGameplayTag()
+                : FGameplayTag::RequestGameplayTag(IncomingSourceTag, false);
 
             // Record this cascade's per-source entry into the QuestStateSubsystem entry registry. Parallel to
             // the resolution registry pattern from item 2: appends an FQuestEntryArrival to the destination's
@@ -3630,7 +3632,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                     CascadeContext.IncomingParams.OriginatingEventID, CascadeContext.Giver.Get());
                 UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleOnNodeStarted: recorded entry for '%s' source='%s' outcome='%s' provenance=%s path='%s'"),
                     *QuestNode->GetContextualTag().ToString(),
-                    *CascadeContext.IncomingParams.OriginTag.ToString(),
+                    *Source.ToString(),
                     *IncomingOutcomeTag.ToString(),
                     *UEnum::GetValueAsString(CascadeContext.Provenance),
                     *IncomingSourceTag.ToString());
@@ -3737,7 +3739,7 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
         ? EQuestActivationProvenance::DeactivationCascade : EQuestActivationProvenance::ChainCascade;
     Operation.Visit(Node->GetNextNodesOnForward(), [&](FName Tag)
     {
-        ActivateWithContext(Tag, Provenance, ForwardContext, ForwardContext.IncomingParams.OriginTag.GetTagName());
+        ActivateWithContext(Tag, Provenance, ForwardContext, ForwardContext.GetForwardSource());
     });
 }
 
@@ -4117,17 +4119,17 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
     const FQuestRunToken Run = CaptureRun(GetRunRoot(*Instance));
 
     const FQuestActivationRequest* Dispatched = DispatchingActivation;
-    const bool bMatchesDispatch = Dispatched && Dispatched->NodeTagName == NodeTagName
-        && Dispatched->Context.Provenance == Provenance && Dispatched->Context.IncomingOutcomeTag == IncomingOutcomeTag
-        && Dispatched->SourceTagName == IncomingSourceTag; // Policy flags may change in an override.
-    // An override can end the run before calling Super. Honor the explicit call, but only
-    // carry implicit parameters across the virtual boundary for the original destination.
+    // Super may receive new routing arguments from an override. Only the destination
+    // and the lifetime of the original call determine who owns its input payload.
+    const bool bMatchesDispatch = Dispatched && Dispatched->NodeTagName == NodeTagName;
     const bool bInheritContext = bMatchesDispatch && Dispatched->Destination.Node.Get() == Instance
         && IsCurrentRun(Dispatched->Destination);
     FQuestObjectiveRuntimeContext Context = bInheritContext ? Dispatched->Context : FQuestObjectiveRuntimeContext{};
     TGuardValue<const FQuestActivationRequest*> ClearDispatch(DispatchingActivation, bMatchesDispatch ? nullptr : Dispatched);
     Context.Provenance = Provenance;
     Context.IncomingOutcomeTag = IncomingOutcomeTag;
+    Context.bHasEntrySource = Provenance == EQuestActivationProvenance::ChainCascade;
+    Context.EntrySource = Context.bHasEntrySource ? IncomingSourceTag : NAME_None;
 
     if (!IncomingSourceTag.IsNone() && Context.IncomingParams.OriginChain.IsEmpty())
     {

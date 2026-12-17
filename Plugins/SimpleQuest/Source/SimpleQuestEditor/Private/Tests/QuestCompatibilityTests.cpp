@@ -240,6 +240,31 @@ bool FQuestAttributedCancellation::RunTest(const FString&)
 		TestFalse(TEXT("Reset revokes the still unused reply"), Manager->SubmitReply(Retired.Cancellation));
 	}
 
+	// A save is a read of the same run. A refused reply is still usable once it finishes.
+	{
+		const FQuestWorld Game;
+		FCountingGraph Graph;
+		if (!Graph.Build(UQuestEditingObjectiveProbe::StaticClass())) return false;
+		auto* Probe = Cast<UQuestEditingObjectiveProbe>(Graph.Start(Game));
+		if (!Probe) return false;
+		auto* Manager = Game.Instance->GetSubsystem<UQuestManagerSubsystem>();
+		const auto Ticket = Manager->PrepareCancellation(Graph.Tag);
+		bool Attempted = false;
+		Probe->OnCapture = [&]
+		{
+			Attempted = true;
+			TestFalse(TEXT("No cancellation during capture"), Manager->SubmitReply(Ticket));
+		};
+		FSimpleQuestSaveSnapshot Saved;
+		const auto Result = API::TryCaptureWithoutAdvancing(Game.World, Saved);
+		Probe->OnCapture = nullptr;
+		if (!TestTrue(TEXT("The save read the original run"), Attempted && Result == EQuestSnapshotCaptureResult::Captured &&
+		    Ticket.IsValid() && Graph.Get(Game) == Probe)) return false;
+		TestTrue(TEXT("Only an admitted reply spends the ticket"), Manager->SubmitReply(Ticket));
+		TestNull(TEXT("Retry stopped the same objective"), Graph.Get(Game));
+		TestFalse(TEXT("No replay after success"), Manager->SubmitReply(Ticket));
+	}
+
 	// A copied public request may be forwarded to another destination.
 	// The inactive second step has no outgoing cancellation effects.
 	{
@@ -354,6 +379,40 @@ bool FQuestCounterSnapshot::RunTest(const FString&)
 
 		FCountingGraph Graph;
 		if (!Graph.Build(TSubclassOf<UCountingQuestObjective>(BP->GeneratedClass.Get()))) return false;
+		// A direct notification can arrive after a global listener replaced the quest.
+		// Use the same compiled Set node in both the retired and the writable paths.
+		{
+			const FQuestWorld Game;
+			TStrongObjectPtr<UCountingQuestObjective> Old(Graph.Start(Game));
+			if (!Old.IsValid()) return false;
+			TStrongObjectPtr<UQuestEditingProgressObserver> Sink(NewObject<UQuestEditingProgressObserver>());
+			auto* Signals = Game.Instance->GetSubsystem<USignalSubsystem>();
+			Signals->SubscribeMessage(Graph.Tag, Sink.Get(), &UQuestEditingProgressObserver::Observe, FSignalRoutingDefaults::ExactOnly);
+			Sink->Watch(*Old.Get());
+			Sink->OnProgress = [&]
+			{
+				API::ResetQuestState(Game.World);
+				Graph.Start(Game);
+			};
+			bool Attempted = false;
+			Sink->OnDirect = [&]
+			{
+				auto* Current = Graph.Get(Game);
+				if (!Current || Current == Old.Get() || !Old->IsReleased() || !Current->FindFunction(Write)) return;
+				Attempted = true;
+				Current->ProcessEvent(Current->FindFunctionChecked(Write), nullptr);
+				TestEqual(*Field.ToString(), Property->GetPropertyValue_InContainer(Current), Field == TEXT("CurrentElements") ? 0 : 3);
+			};
+			Old->SetCurrentElements(1);
+			Sink->OnProgress = nullptr;
+			Sink->OnDirect = nullptr;
+			if (!TestTrue(TEXT("Retired listener attempted the write once"), Attempted && Sink->DirectProgress == 1)) return false;
+			FSimpleQuestSaveSnapshot Saved;
+			if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured ||
+				Saved.ObjectiveStates.Num() != 1) return false;
+			const auto& Clean = Saved.ObjectiveStates.CreateConstIterator().Value();
+			TestTrue(TEXT("A fresh snapshot only contains the new run's progress"), Clean.CurrentElements == 0 && Clean.MaxElements == 3);
+		}
 		for (bool Blueprint : {true, false})
 		{
 			const FQuestWorld Game;

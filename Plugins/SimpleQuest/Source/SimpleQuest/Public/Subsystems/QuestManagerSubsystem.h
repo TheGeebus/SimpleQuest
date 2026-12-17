@@ -264,6 +264,7 @@ public:
 
     FQuestCommandTicket PrepareRestart(TSoftObjectPtr<UQuestlineGraph> Root);
     FQuestCommandTicket PrepareCancellation(FGameplayTag Address);
+    /** A busy snapshot refuses the reply without consuming it. Retry only while the original run is current. */
     UFUNCTION(BlueprintCallable, Category="Quest|Commands")
     bool SubmitReply(FQuestCommandTicket Ticket);
     void ForgetReply(FQuestCommandTicket Ticket);

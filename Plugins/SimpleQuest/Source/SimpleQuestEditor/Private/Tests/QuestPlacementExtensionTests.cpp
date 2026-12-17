@@ -217,6 +217,34 @@ bool FQuestManagerExtension::RunTest(const FString&)
 	if (!Graph.Build()) return false;
 	auto& Setting = GetMutableDefault<USimpleQuestSettings>()->QuestManagerClass;
 	const TGuardValue<TSoftClassPtr<UQuestManagerSubsystem>> ManagerClass(Setting, UQuestManagerExtensionProbe::StaticClass());
+	// The extension controls provenance. It does not have to reconstruct the caller's payload.
+	for (bool Reactivate : {false, true})
+	{
+		const FQuestWorld Session;
+		auto* Extension = CastChecked<UQuestManagerExtensionProbe>(Session.Instance->GetSubsystem<UQuestManagerSubsystem>());
+		FQuestObjectiveActivationParams Request;
+		Request.Instigator = Session.World->SpawnActor<AActor>();
+		if (!Request.Instigator.IsValid()) return false;
+		if (Reactivate)
+		{
+			if (!Graph.Start(Session)) return false;
+			API::DeactivateQuest(Session.World, Graph.Tag, {});
+			if (Graph.Get(Session)) return false;
+			Extension->OverrideProvenance = EQuestActivationProvenance::InitialEntry;
+			API::ActivateQuest(Session.World, Graph.Tag, Request);
+		}
+		else
+		{
+			Extension->OverrideProvenance = EQuestActivationProvenance::ExternalAPI;
+			API::StartQuestline(Session.World, Graph.Source.Graph, Request);
+		}
+		auto* Target = Graph.Get(Session);
+		if (!TestNotNull(TEXT("Override reached the intended step"), Target)) return false;
+		const auto& Received = CastChecked<UQuestStep>(Target->GetOuter())->GetReceivedRuntimeContext();
+		TestTrue(TEXT("Super uses the adjusted provenance"), Received.Provenance == Extension->OverrideProvenance.GetValue());
+		TestTrue(Reactivate ? TEXT("Reactivation keeps the actor") : TEXT("Entry keeps the actor"),
+			Received.IncomingParams.Instigator == Request.Instigator);
+	}
 	// T03/T05. Super remains a valid native entry point, but cannot inherit a retired request.
 	for (bool Reset : {false, true})
 	{

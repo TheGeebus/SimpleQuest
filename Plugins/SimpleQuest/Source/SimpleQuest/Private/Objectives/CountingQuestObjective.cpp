@@ -40,7 +40,8 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 
 void UCountingQuestObjective::AssignCounterField(int32& Field, int32 Value)
 {
-    if (Field == Value) return;
+    // A silent K2 property write has the same owner as an explicit progress update.
+    if (!CanWriteProgress() || Field == Value) return;
     const auto Updating = GuardQuestStateChange();
     Field = Value;
 }

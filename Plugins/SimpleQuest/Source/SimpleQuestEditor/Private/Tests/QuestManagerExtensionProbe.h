@@ -47,6 +47,8 @@ class UQuestManagerExtensionProbe : public UQuestManagerSubsystem
 public:
 	mutable TArray<FName> Calls;
 	bool bAdjustPolicy = false;
+	TOptional<EQuestActivationProvenance> OverrideProvenance;
+	FName RedirectReceiver, RedirectFrom, RedirectTo;
 	mutable TSet<FSoftObjectPath> Filtered;
 	FSoftObjectPath Extra, Exclude;
 	const TSet<FSoftObjectPath>& GetKnownLoadedGraphPaths() const override
@@ -100,7 +102,13 @@ protected:
 	{
 		Calls.Add(TEXT("ActivateNodeByTag"));
 		if (BeforeActivate) { auto Callback = MoveTemp(BeforeActivate); Callback(); }
-		Super::ActivateNodeByTag(NodeTagName, Provenance, IncomingOutcomeTag, IncomingSourceTag, bBypassGiverGate, bAdjustPolicy ? !bBypassPrerequisites : bBypassPrerequisites);
+		if (!RedirectFrom.IsNone() && (RedirectReceiver.IsNone() || NodeTagName == RedirectReceiver) &&
+		    IncomingSourceTag == RedirectFrom)
+		{
+			IncomingSourceTag = RedirectTo;
+			RedirectFrom = NAME_None; // Only the first hop is overridden. Forward must carry the result itself.
+		}
+		Super::ActivateNodeByTag(NodeTagName, OverrideProvenance.Get(Provenance), IncomingOutcomeTag, IncomingSourceTag, bBypassGiverGate, bAdjustPolicy ? !bBypassPrerequisites : bBypassPrerequisites);
 	}
 	FQuestAdvancementHold HoldQuestAdvancement(FGameplayTag QuestTag, FName Reason, bool bHoldDeactivation) override
 	{

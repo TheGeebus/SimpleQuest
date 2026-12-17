@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Tests/QuestGraphFixture.h"
+#include "Tests/QuestManagerExtensionProbe.h"
+#include "Settings/SimpleQuestSettings.h"
 #include "Tests/QuestOperationTestObjects.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "EdGraphSchema_K2.h"
@@ -100,6 +102,55 @@
 #include "Tests/QuestEntryPlayTestSupport.h"
 #include "Tests/QuestEntryEditorSupport.h"
 #include "Tests/QuestEntryScenarioSupport.h"
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestEntrySourceOverride, "SimpleQuest.Runtime.Contract.SourceOverride",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FQuestEntrySourceOverride::RunTest(const FString&)
+{
+	using namespace QuestEntryTests;
+	using API = USimpleQuestBlueprintLibrary;
+	for (bool Forward : {false, true})
+	{
+		FEntryGraph Graph(*this, {TEXT("Override"), Forward ? ECase::LinkedPlacementsThroughForward : ECase::QualifiedPrerequisite});
+		if (!Graph.Build() || !Graph.Connect()) return false;
+		auto* Other = Graph.AddCountingStep(TEXT("OtherTarget"));
+		auto* Pin = Graph.PinFor(*Graph.Second);
+		FQuestlineGraphCompiler Compiler;
+		if (!Pin || !Graph.Wire(Graph.Entry, Pin->PinName, Other) || !Compiler.Compile(Graph.Fixture.Graph)) return false;
+		auto& Class = GetMutableDefault<USimpleQuestSettings>()->QuestManagerClass;
+		const TGuardValue<TSoftClassPtr<UQuestManagerSubsystem>> Scope(Class, UQuestManagerExtensionProbe::StaticClass());
+		const auto Receiver = Graph.TagOf(TEXT("Receiver"));
+		const auto B = Graph.TagOf(TEXT("SecondSource"));
+		enum class ERoute { Redirect, Held, Clear };
+		for (auto Mode : {ERoute::Redirect, ERoute::Held, ERoute::Clear})
+		{
+			const QuestTestFixtures::FQuestWorld Game;
+			auto* Manager = CastChecked<UQuestManagerExtensionProbe>(Game.Instance->GetSubsystem<UQuestManagerSubsystem>());
+			// The source also activates its own inner work on start. Override only
+			// the completion cascade so the relay, not that initial step, is observed.
+			API::StartQuestline(Game.World, Graph.Fixture.Graph);
+			if (!Forward) Manager->RedirectReceiver = Receiver.GetTagName();
+			Manager->RedirectFrom = Graph.TagOf(TEXT("FirstSource")).GetTagName();
+			const auto Expected = Mode == ERoute::Clear ? FGameplayTag() : B;
+			Manager->RedirectTo = Expected.GetTagName();
+			const auto Hold = Mode == ERoute::Held ? API::HoldQuestAdvancement(Game.World, B, TEXT("Redirect")) : FQuestAdvancementHold{};
+			if (!QuestTestFixtures::CompleteInstance(Graph.ActiveStep(*Game.World, TEXT("FirstSource.Work")), Graph.Solved)) return false;
+			auto* State = Game.Instance->GetSubsystem<UQuestStateSubsystem>();
+			if (Mode == ERoute::Held)
+			{
+				TestTrue(TEXT("The new source owns the hold"), Hold.IsValid() && !State->GetAllEntries().Contains(Receiver));
+				API::ReleaseQuestAdvancement(Game.World, Hold);
+			}
+			TestTrue(TEXT("The completion cascade reached the override"), Manager->RedirectFrom.IsNone());
+			TestTrue(TEXT("Entry history follows the explicit source"), State->GetAllEntries().Contains(Receiver) &&
+				State->GetLatestEntry(Receiver).SourceQuestTag == Expected);
+			TestNull(TEXT("The old route never executes"), Graph.ActiveStep(*Game.World, TEXT("Receiver.Target")));
+			TestEqual(TEXT("Only the selected route executes"),
+				Graph.ActiveStep(*Game.World, TEXT("Receiver.OtherTarget")) != nullptr, Mode != ERoute::Clear);
+		}
+	}
+	return !HasAnyErrors();
+}
+
 namespace QuestEntryTests
 {
 struct FActivationScenario : FEntryGraph

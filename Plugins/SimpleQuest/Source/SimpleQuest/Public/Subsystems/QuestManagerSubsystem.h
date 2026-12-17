@@ -100,6 +100,30 @@ struct FQuestRegisteredRewards
 	TMap<FName, FQuestCompiledQuestlineRewards> ByIdentity;
 };
 
+// Snapshot addresses are stable for one restore. The live object path belongs
+// to the next capture. A linked graph can also run independently under its own tag.
+struct FQuestRestoreBindings
+{
+	TMap<FGameplayTag, int32> SavedFacts;
+	TMap<FGameplayTag, int32> StandaloneLive;
+
+	bool Bind(const FSoftObjectPath& Current, const FSoftObjectPath& Saved)
+	{
+		if (const auto* Previous = SavedByCurrentPath.Find(Current)) return *Previous == Saved;
+		SavedByCurrentPath.Add(Current, Saved);
+		return true;
+	}
+
+	FSoftObjectPath SourceFor(const FSoftObjectPath& Current) const
+	{
+		if (const auto* Saved = SavedByCurrentPath.Find(Current)) return *Saved;
+		return Current;
+	}
+
+private:
+	TMap<FSoftObjectPath, FSoftObjectPath> SavedByCurrentPath;
+};
+
 /** State of one applied snapshot. Both manual loads and the batch discharge obligations here.
  * Session generation fences callbacks. Only a new snapshot discards failures for other roots. */
 USTRUCT()
@@ -107,6 +131,7 @@ struct FQuestRestoreOperation
 {
 	GENERATED_BODY()
 
+	FQuestRestoreBindings Bindings;
 	TArray<FSoftObjectPath> Roots;
 	TArray<FSoftObjectPath> Pending;
 	TSet<FSoftObjectPath> Failed;
@@ -152,8 +177,9 @@ struct FQuestRestoreOperation
 	TMap<FGuid, FSimpleQuestObjectiveSaveState> Objectives;
 
 	bool IsBusy() const { return !Applying.IsEmpty() || bBatchInFlight || ManualInFlight > 0 || !Pending.IsEmpty(); }
-	bool Awaits(const FSoftObjectPath& Path) const
+	bool Awaits(const FSoftObjectPath& Current) const
 	{
+		const FSoftObjectPath Path = Bindings.SourceFor(Current);
 		return Pending.Contains(Path) || (bBatchInFlight && Roots.Contains(Path));
 	}
 };
@@ -572,7 +598,7 @@ private:
 	void ResetState(bool bClearSharedFacts);
 	// Visible only while a legacy override is populating the current stack frame.
 	FQuestRestoreOperation* RestoreDraft = nullptr;
-	bool StageRestore(const FSimpleQuestSaveSnapshot& Snapshot);
+	bool StageRestore(const FSimpleQuestSaveSnapshot& Snapshot, FQuestRestoreBindings Bindings = {});
 	void CaptureDeferredQuestState(FSimpleQuestSaveSnapshot& Snapshot) const;
 	friend class FQuestStateChange;
 	EQuestSnapshotCaptureResult SnapshotReadiness(bool bAllowHeld = true) const;
@@ -1195,7 +1221,6 @@ private:
 	};
 	TMap<FSoftObjectPath, FPendingQuestlineStart> PendingQuestlineStarts;
 	uint64 NextStartGeneration = 0;
-	const FSoftObjectPath* RestoringSaveRoot = nullptr;
 	bool HasLegacyState(FGuid PlacementGuid) const;
 	void IndexLegacySaveOwners(const UQuestlineGraph& Graph, const FSoftObjectPath& Path,
 		TMap<FGuid, FSoftObjectPath>& Owners) const;

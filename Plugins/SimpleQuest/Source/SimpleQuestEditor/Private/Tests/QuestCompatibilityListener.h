@@ -3,7 +3,17 @@
 
 #include "Components/QuestObserverComponent.h"
 #include "Events/QuestDeactivateRequestEvent.h"
+#include "GameFramework/SaveGame.h"
+#include "Quests/Types/SimpleQuestSaveSnapshot.h"
 #include "QuestCompatibilityListener.generated.h"
+
+UCLASS()
+class UQuestCompatibilitySave : public USaveGame
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY(SaveGame) FSimpleQuestSaveSnapshot Snapshot;
+};
 
 /** A Blueprint subscriber records both pins, including a subscription replaced inside the first callback. */
 UCLASS(Transient)

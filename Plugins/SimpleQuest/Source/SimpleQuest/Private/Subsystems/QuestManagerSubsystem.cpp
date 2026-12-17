@@ -473,6 +473,20 @@ namespace
                 && AddFlag(View, Key, EQuestStateLeaf::Deactivated, Deactivated);
         }
 
+        bool AddLifecycle(const FPlacementView& View, const FGuid& Key, const FQuestSavedPlacement& Work)
+        {
+            if (!Work.bLive && !Work.bOffered) return true;
+            const auto Leaf = Work.bLive ? EQuestStateLeaf::Live : EQuestStateLeaf::PendingGiver;
+            if (!View.Address.IsValid() || !FQuestTagComposer::ResolveStateFactTag(View.Address, Leaf).IsValid()) return false;
+            for (const auto Fact : View.Facts(Leaf))
+            {
+                ++Counts.FindOrAdd(Fact);
+                Exact.Add(Fact);
+                Sources.FindOrAdd(Fact, Key);
+            }
+            return true;
+        }
+
         FString Check(const FSimpleQuestSaveSnapshot& Snapshot, const TMap<FGameplayTag, int32>& Facts) const
         {
             for (const auto& [Fact, Count] : Counts)
@@ -486,6 +500,16 @@ namespace
             return {};
         }
     };
+
+    // A moved Blueprint can keep a valid redirector. Resolve only when the
+    // serialized paths differ. An ancestor or a replacement class is not the owner.
+    bool SameSavedClass(const FSoftClassPath& Saved, const FSoftClassPath& Current)
+    {
+        if (Saved == Current) return true;
+        if (Saved.IsNull() || Current.IsNull()) return false;
+        UClass* Definition = Current.TryLoadClass<UObject>();
+        return Definition && Definition == Saved.TryLoadClass<UObject>();
+    }
 
     // One definition check, used before replacing any state and again at attachment
     // (the loaded asset may have changed during travel). No subscriptions or writes.
@@ -530,14 +554,14 @@ namespace
                 const auto* Node = Nodes.FindRef(Key);
                 if (!Node || Node->GetQuestGuid() != Work.Placement)
                     return Error(Key, TEXT("Missing required placement"));
-                if (FSoftClassPath(Node->GetClass()) != Work.NodeClass)
+                if (!SameSavedClass(Work.NodeClass, FSoftClassPath(Node->GetClass())))
                     return Error(Key, TEXT("Incompatible node type"));
                 if (const auto* Step = Cast<UQuestStep>(Node))
                 {
                     const auto Type = Step->GetQuestObjective();
                     if (Work.bLive && !Work.bCompleting && Type.IsNull())
                         return Error(Key, *FString::Printf(TEXT("Cannot restore live objective '%s'"), *Work.Route.ToString()));
-                    if (Type.ToSoftObjectPath() != Work.ObjectiveClass)
+                    if (!SameSavedClass(Work.ObjectiveClass, FSoftClassPath(Type.ToSoftObjectPath().ToString())))
                         return Error(Key, TEXT("Incompatible objective type"));
                 }
             }
@@ -545,11 +569,43 @@ namespace
         }
     };
 
+    // The aggregate Live count contains one contribution per live linked placement,
+    // plus at most one for a standalone run (including a wait before its first step).
+    // Partition it from the saved input, before any root can run a callback.
+    void IndexLiveOwners(const UQuestlineGraph& Graph, const FQuestDefinitionIndex& Index,
+                         const TMap<FGuid, FQuestSavedPlacement>& Required, const TMap<FGameplayTag, int32>& Facts,
+                         FQuestRestoreBindings& Bindings)
+    {
+        auto Remaining = [&](FGameplayTag Identity) -> int32&
+        {
+            const auto Fact = FQuestTagComposer::ResolveStateFactTag(Identity, EQuestStateLeaf::Live);
+            return Bindings.StandaloneLive.FindOrAdd(Identity, Facts.FindRef(Fact));
+        };
+        if (const auto Identity = Graph.GetIdentityTag(); Identity.IsValid()) Remaining(Identity);
+
+        TSet<FGameplayTag> ActiveSteps;
+        for (const auto& [Key, Node] : Index.Nodes)
+        {
+            if (!Node->IsStepNode()) continue;
+            const auto* Work = Required.Find(Key);
+            if (Work && (Work->bLive || Work->bOffered)) ActiveSteps.Add(Index.View(Key).Address);
+        }
+        if (ActiveSteps.IsEmpty()) return;
+        for (const auto& Pair : Graph.GetCompiledNodes())
+        {
+            const auto* Container = Cast<UQuest>(Pair.Value);
+            if (!Container || !Container->GetLinkedInnerIdentityTag().IsValid()) continue;
+            if (Algo::AnyOf(Container->GetInnerStepTags(), [&](FGameplayTag Tag) { return ActiveSteps.Contains(Tag); }))
+                --Remaining(Container->GetLinkedInnerIdentityTag());
+        }
+    }
+
     // The public apply operation is synchronous. Only definitions that own saved work
     // need to be resident before commit. World-dependent bindings stay in the attach phase.
-    FString PrepareDefinitions(const FSimpleQuestSaveSnapshot& Data, const TMap<FGameplayTag, int32>& Facts,
-                               TArray<TStrongObjectPtr<UQuestlineGraph>>& Pins)
+    FString PrepareDefinitions(const FSimpleQuestSaveSnapshot& Data,
+                               TArray<TStrongObjectPtr<UQuestlineGraph>>& Pins, FQuestRestoreBindings& Bindings)
     {
+        const auto& Facts = Bindings.SavedFacts;
         FPlacementContributions Contributions;
         TSet<FSoftObjectPath> Paths;
         for (const auto& Pair : Data.RequiredPlacements) Paths.Add(Pair.Value.Root);
@@ -561,15 +617,34 @@ namespace
             auto* Graph = TSoftObjectPtr<UQuestlineGraph>(Path).LoadSynchronous();
             if (!Graph) return TEXT("Missing required definition ") + Path.ToString();
             Pins.Emplace(Graph);
+            const FSoftObjectPath Current(Graph);
+            if (!Bindings.Bind(Current, Path)) return TEXT("Multiple saved roots resolve to ") + Current.ToString();
             FQuestDefinitionIndex Index;
             auto Error = Index.Check(*Graph, Path, Data.RequiredPlacements, Data.RequiredSteps);
             if (!Error.IsEmpty()) return Error;
+            if (Data.Version >= 2) IndexLiveOwners(*Graph, Index, Data.RequiredPlacements, Facts, Bindings);
             for (const auto& Node : Index.Nodes) Missing.Remove(Node.Key);
-            if (Data.Version >= 3)
-                for (const auto& [Key, Work] : Data.RequiredPlacements)
-                    if (Work.Root == Path && !Contributions.AddFlags(Index.View(Key), Key,
-                        Data.BlockedPlacements.Contains(Key), Data.DeactivatedPlacements.Contains(Key)))
-                        return TEXT("Missing state fact for placement ") + Work.Placement.ToString();
+            for (const auto& [Key, Work] : Data.RequiredPlacements)
+            {
+                if (Work.Root != Path) continue;
+                const auto View = Index.View(Key);
+                if (!Contributions.AddLifecycle(View, Key, Work) ||
+                    (Data.Version >= 3 && !Contributions.AddFlags(View, Key,
+                        Data.BlockedPlacements.Contains(Key), Data.DeactivatedPlacements.Contains(Key))))
+                    return TEXT("Missing state fact for placement ") + Work.Placement.ToString();
+            }
+        }
+        // A selector may also keep a passive listener. Resolve its redirect without
+        // loading the asset just to match a future manual restore by its new path.
+        for (const auto& Path : Data.ActiveGraphs)
+        {
+            if (Paths.Contains(Path) || Path.IsNull()) continue;
+            FSoftObjectPath Current = Path;
+            Current.FixupCoreRedirects();
+            if (const auto* Loaded = Current.ResolveObject()) Current = FSoftObjectPath(Loaded);
+            else Current = FAssetRegistryModule::GetRegistry().GetRedirectedObjectPath(Current);
+            if (!Current.IsNull() && !Bindings.Bind(Current, Path))
+                return TEXT("Multiple saved roots resolve to ") + Current.ToString();
         }
         if (!Missing.IsEmpty()) return TEXT("Missing legacy placement ") + Missing.CreateConstIterator()->ToString();
         return Contributions.Check(Data, Facts);
@@ -641,8 +716,13 @@ bool UQuestManagerSubsystem::ApplySession(const FSimpleQuestSaveSnapshot& Source
         for (auto& Pair : Snapshot.ObjectiveStates)
             Pair.Value.bHasState = true;
     TArray<TStrongObjectPtr<UQuestlineGraph>> Definitions;
+    FQuestRestoreBindings Bindings;
     FString Error = CheckEnvelope(Snapshot);
-    if (Error.IsEmpty()) Error = PrepareDefinitions(Snapshot, UQuestStateSubsystem::ResolveSavedFacts(Snapshot), Definitions);
+    if (Error.IsEmpty())
+    {
+        Bindings.SavedFacts = UQuestStateSubsystem::ResolveSavedFacts(Snapshot);
+        Error = PrepareDefinitions(Snapshot, Definitions, Bindings);
+    }
     if (!QuestStateSubsystem || Preparing != GetSessionGeneration() || !AllowsReplacement()) return false;
     if (!Error.IsEmpty())
     {
@@ -661,7 +741,7 @@ bool UQuestManagerSubsystem::ApplySession(const FSimpleQuestSaveSnapshot& Source
     if (!QuestStateSubsystem->ReplaceRegistry(Snapshot)) return false;
     RejectedSnapshot.Reset();
     const auto Generation = GetSessionGeneration();
-    if (!StageRestore(Snapshot)) return false;
+    if (!StageRestore(Snapshot, MoveTemp(Bindings))) return false;
     if (OnTravel) ArmRestoreOnNextLevelLoad();
     return Generation == GetSessionGeneration();
 }
@@ -1370,10 +1450,11 @@ void UQuestManagerSubsystem::AdoptPlacementBlock(const UQuestNodeBase& Node)
 {
     auto& Owner = RegisteredNodeOwners.FindChecked(&Node);
     const auto Tag = Node.GetContextualTag();
-    if (Restore.Schema >= 3 && Restore.Roots.Contains(Owner.SaveRoot))
+    const auto Source = Restore.Bindings.SourceFor(Owner.SaveRoot);
+    if (Restore.Schema >= 3 && Restore.Roots.Contains(Source))
     {
         // All perspectives of saved owners have already been restored together.
-        Owner.bBlocked = Restore.BlockedPlacements.Contains(GetNodeSaveKey(Node));
+        Owner.bBlocked = Restore.BlockedPlacements.Contains(MakeNodeSaveKey(Source, Node.GetQuestGuid()));
         return;
     }
     if (!HasUnclaimedBlock(Tag)) return;
@@ -1848,6 +1929,13 @@ void UQuestManagerSubsystem::FinishRestoringRoles()
     if (!Restore.bRefreshedNodes)
     {
         Restore.bRefreshedNodes = true;
+        // Release both sides of the accounting together, before public callbacks.
+        if (Restore.Validated.Num() == Restore.Roots.Num())
+        {
+            Restore.Bindings.SavedFacts.Empty();
+            Restore.Contributions.Empty();
+            Restore.ExactContributions.Empty();
+        }
         TSet<TWeakObjectPtr<UQuestNodeBase>> Pending;
         for (const auto& Pair : LoadedNodeInstances)
             if (Pair.Value) Pending.Add(Pair.Value.Get());
@@ -2530,6 +2618,13 @@ bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out, T
 
 bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definition, const FSoftObjectPath& Path)
 {
+    const FSoftObjectPath Current(&Definition);
+    if (!Restore.Bindings.Bind(Current, Path))
+    {
+        Restore.Failed.Add(Path);
+        Restore.Failure = TEXT("Multiple saved roots resolve to ") + Current.ToString();
+        return false;
+    }
     if (Restore.Validated.Contains(Path)) return !Restore.Failed.Contains(Path);
     auto Fail = [&](FGuid Key, const TCHAR* Reason)
     {
@@ -2542,6 +2637,14 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
     FQuestDefinitionIndex Index;
     if (const auto Error = Index.Check(Definition, Path, Restore.Required, Restore.LegacySteps); !Error.IsEmpty())
         return Fail({}, *Error);
+    // Manual requests can include a linked asset that has no standalone saved run.
+    // Validate its definition, but only the snapshot's roots own its fact counts.
+    if (Restore.bExactPlacements && !Restore.Roots.Contains(Path))
+    {
+        for (const auto& Item : Restore.Required)
+            if (Item.Value.Root == Path) return Fail(Item.Key, TEXT("Missing saved root"));
+        return true;
+    }
     const auto& ByPlacement = Index.Nodes;
     FPlacementContributions Contributions;
     // Seed the full domain even when a save lost the final owner of a live fact.
@@ -2576,24 +2679,14 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
         if (Restore.Schema >= 3 && !Contributions.AddFlags(View, Item.Key,
             Restore.BlockedPlacements.Contains(Item.Key), Restore.DeactivatedPlacements.Contains(Item.Key)))
             return Fail(Item.Key, TEXT("Missing placement state fact"));
-        if (Saved.bLive || Saved.bOffered)
-        {
-            const auto Tag = View.Address;
-            if (!Tag.IsValid() || (Saved.bLive && !FQuestLifecycleQuery::IsLive(WorldState, Tag))
-                || (Saved.bOffered && !FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag)))
-                return Fail(Item.Key, TEXT("Required lifecycle not restored"));
-            const auto Leaf = Saved.bLive ? EQuestStateLeaf::Live : EQuestStateLeaf::PendingGiver;
-            for (auto Fact : View.Facts(Leaf))
-            {
-                ++Contributions.Counts.FindOrAdd(Fact);
-                Contributions.Exact.Add(Fact);
-            }
-        }
+        if (!Contributions.AddLifecycle(View, Item.Key, Saved))
+            return Fail(Item.Key, TEXT("Invalid saved lifecycle"));
     }
     for (const auto& [Fact, Count] : Contributions.Counts)
     {
         const int32 Required = Count + Restore.Contributions.FindRef(Fact);
-        const int32 Actual = WorldState->GetFactValue(Fact);
+        // A previous manual attachment may already have finished a placement.
+        const int32 Actual = Restore.Bindings.SavedFacts.FindRef(Fact);
         if (Required > Actual)
             return Fail(Contributions.Sources.FindRef(Fact), *FString::Printf(TEXT("%s needs %d contributions, found %d"),
                 *Fact.ToString(), Required, Actual));
@@ -2610,7 +2703,7 @@ bool UQuestManagerSubsystem::ValidateObligations(const UQuestlineGraph& Definiti
     {
         for (const auto& Pair : Restore.Contributions)
         {
-            if (Restore.ExactContributions.Contains(Pair.Key) && WorldState->GetFactValue(Pair.Key) != Pair.Value)
+            if (Restore.ExactContributions.Contains(Pair.Key) && Restore.Bindings.SavedFacts.FindRef(Pair.Key) != Pair.Value)
                 return Fail({}, *FString::Printf(TEXT("Unowned contribution to %s"), *Pair.Key.ToString()));
         }
     }
@@ -2646,7 +2739,6 @@ void UQuestManagerSubsystem::RestoreQuestlineFromSavePath(UQuestlineGraph* Graph
     const uint64 Operation = GetSessionGeneration();
     Restore.Applying.Add(SavedPath);
     ON_SCOPE_EXIT { if (Operation == GetSessionGeneration()) Restore.Applying.Remove(SavedPath); };
-    TGuardValue<const FSoftObjectPath*> SourcePath(RestoringSaveRoot, &SavedPath);
     if (Restore.Validated.Contains(SavedPath) && Restore.Failed.Contains(SavedPath)) return;
     Restore.Failed.Remove(SavedPath);
     if (!ValidateObligations(*Graph, SavedPath)) return;
@@ -2691,7 +2783,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
     const FQuestStateChange Updating(this);
 
     const uint64 Generation = GetSessionGeneration();
-    const FSoftObjectPath SavedPath = RestoringSaveRoot ? *RestoringSaveRoot : FSoftObjectPath(Graph);
+    const FSoftObjectPath SavedPath = Restore.Bindings.SourceFor(FSoftObjectPath(Graph));
     if (!Restore.bIndexed && Algo::AnyOf(Graph->GetCompiledNodes(), [this](const auto& Pair)
         { return Pair.Value && HasLegacyState(Pair.Value->GetQuestGuid()); }))
     {
@@ -2763,7 +2855,11 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
                 Owner->bLive |= HasPlacementWork(ResolveToCanonicalTag(Inner));
         }
     }
-    RegisteredQuestlines.FindChecked(Graph).bLive = OwnsActiveStep;
+    auto& Root = RegisteredQuestlines.FindChecked(Graph);
+    if (const int32* Count = Restore.Bindings.StandaloneLive.Find(Root.Identity))
+        Root.bLive = *Count > 0;
+    else
+        Root.bLive = OwnsActiveStep || (Restore.Roots.Contains(SavedPath) && FQuestLifecycleQuery::IsLive(WorldState, Root.Identity));
 
     UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
 
@@ -3078,7 +3174,7 @@ void UQuestManagerSubsystem::CaptureDeferredQuestState(FSimpleQuestSaveSnapshot&
     }
 }
 
-bool UQuestManagerSubsystem::StageRestore(const FSimpleQuestSaveSnapshot& Snapshot)
+bool UQuestManagerSubsystem::StageRestore(const FSimpleQuestSaveSnapshot& Snapshot, FQuestRestoreBindings Bindings)
 {
     // Each invocation has its own destination, even if an override resets or
     // loads the world before calling Super. Only the surviving operation commits.
@@ -3091,6 +3187,7 @@ bool UQuestManagerSubsystem::StageRestore(const FSimpleQuestSaveSnapshot& Snapsh
     if (Session != GetSessionGeneration()) return false;
     DisarmRestoreOnNextLevelLoad();
     Restore = MoveTemp(Draft);
+    Restore.Bindings = MoveTemp(Bindings);
     Restore.Schema = Snapshot.Version;
     Restore.Required = Snapshot.RequiredPlacements;
     Restore.BlockedPlacements = Snapshot.BlockedPlacements;
@@ -5275,7 +5372,8 @@ void UQuestManagerSubsystem::HandleQuestlineStartRequest(FGameplayTag Channel, c
         *Event.Graph.ToString(), Event.bRestoreFromSave ? TEXT("restore") : TEXT("activate"));
 
     const uint64 Generation = GetSessionGeneration();
-    const FSoftObjectPath Path = Event.Graph.ToSoftObjectPath();
+    const FSoftObjectPath Requested = Event.Graph.ToSoftObjectPath();
+    const FSoftObjectPath Path = Event.bRestoreFromSave ? Restore.Bindings.SourceFor(Requested) : Requested;
     uint64 StartGeneration = 0;
     if (Event.bRestoreFromSave)
     {

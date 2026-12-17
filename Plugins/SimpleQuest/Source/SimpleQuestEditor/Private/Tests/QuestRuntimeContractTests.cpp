@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Tests/QuestPlacementFixture.h"
+#include "Algo/Reverse.h"
 #include "Tests/QuestManagerExtensionProbe.h"
 #include "Settings/SimpleQuestSettings.h"
 #include "Tests/QuestOperationLifetimeTestSupport.h"
@@ -10,6 +11,9 @@
 #include "Events/QuestEndedEvent.h"
 #include "Misc/ScopeExit.h"
 #include "Nodes/QuestlineNode_Knot.h"
+#include "Nodes/QuestlineNode_Exit.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteFactTag.h"
+#include "Nodes/Utility/QuestlineNode_PrereqGate.h"
 #include "Nodes/Utility/QuestlineNode_AddFact.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
@@ -267,6 +271,200 @@ bool FQuestBlockedConsistency::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestWaitingRoot, "SimpleQuest.Runtime.Contract.WaitingRoot", QuestCompilePublicationTests::Flags)
+bool FQuestWaitingRoot::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	QuestTestFixtures::FCompileFixture Asset{*(TEXT("/Temp/") + UniqueName())};
+	Asset.Graph->SetQuestlineID(UniqueName());
+	auto& Graph = *Asset.Graph->QuestlineEdGraph;
+	TArray<UQuestlineNode_Step*> Steps;
+	Graph.GetNodesOfClass(Steps);
+	if (Steps.Num() != 2) return false;
+	auto* Gate = AddNode<UQuestlineNode_PrereqGate>(Graph);
+	auto* Condition = AddNode<UQuestlineNode_PrerequisiteFactTag>(Graph);
+	auto* Exit = AddNode<UQuestlineNode_Exit>(Graph);
+	Condition->FactTag = Exit->OutcomeTag = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
+	if (!Wire(EntryOf(Graph), TEXT("Entered"), Gate, TEXT("Enter")) ||
+		!Wire(Condition, TEXT("Exit"), Gate, TEXT("Prerequisites")) ||
+		!Wire(Gate, TEXT("Forward"), Steps[0], TEXT("Activate")) ||
+		!Wire(Steps[0], TEXT("Any Outcome"), Exit, TEXT("Outcome"))) return false;
+	AssignMissingPlacementIds(*Asset.Graph);
+	FQuestlineGraphCompiler Compiler;
+	if (!Compiler.Compile(Asset.Graph)) return false;
+	const auto Root = Asset.Graph->GetIdentityTag();
+	const auto Step = StepTag(*Asset.Graph, TEXT("First"));
+	const auto Live = FQuestTagComposer::ResolveStateFactTag(Root, EQuestStateLeaf::Live);
+	for (bool Reload : {false, true})
+	{
+		const FQuestWorld Game;
+		auto* Facts = Game.Instance->GetSubsystem<UWorldStateSubsystem>();
+		API::StartQuestline(Game.World, Asset.Graph);
+		FSimpleQuestSaveSnapshot Saved;
+		if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured ||
+			!TestTrue(TEXT("Waiting before the first step"), Saved.WorldFacts.FindRef(Live) == 1 &&
+				Saved.DeferredActivations.Num() == 1 && !API::GetActiveObjectiveForTag(Game.World, Step))) return false;
+		if (Reload && !RestoreChecked(*this, Game.World, Saved)) return false;
+		Facts->AddFact(Condition->FactTag);
+		TestEqual(TEXT("The first step reuses the root contribution"), Facts->GetFactValue(Live), 1);
+		if (!CompleteInstance(API::GetActiveObjectiveForTag(Game.World, Step), Exit->OutcomeTag)) return false;
+		TestTrue(TEXT("A resolved graph is no longer live"), API::IsQuestCompleted(Game.World, Root) &&
+			!API::IsQuestLive(Game.World, Root) && !API::GetActiveObjectiveForTag(Game.World, Step));
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestMovedRoot, "SimpleQuest.Runtime.Contract.MovedRoot", QuestCompilePublicationTests::Flags)
+bool FQuestMovedRoot::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	FPlacementGraphs Layout;
+	if (!Layout.Build(false)) return false;
+	auto* Root = Layout.Left.Graph;
+	const FSoftObjectPath OldPath(Root);
+	const auto Step = StepTag(*Root, TEXT("Placement.First"));
+	const auto Shared = StepTag(*Layout.Child.Graph, TEXT("First"));
+	const auto Alias = FQuestTagComposer::ResolveStateFactTag(Shared, EQuestStateLeaf::Blocked);
+	FSimpleQuestSaveSnapshot Saved;
+	{
+		const FQuestWorld Game;
+		API::StartQuestline(Game.World, Root);
+		API::SetQuestBlocked(Game.World, Step);
+		if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured ||
+			Saved.WorldFacts.FindRef(Alias) != 1) return false;
+	}
+	FSimpleQuestSaveSnapshot Passive;
+	{
+		auto& Setting = GetMutableDefault<USimpleQuestSettings>()->QuestManagerClass;
+		const TGuardValue<TSoftClassPtr<UQuestManagerSubsystem>> ManagerClass(Setting, UQuestManagerExtensionProbe::StaticClass());
+		const FQuestWorld Game;
+		CastChecked<UQuestManagerExtensionProbe>(Game.Instance->GetSubsystem<UQuestManagerSubsystem>())->Extra = OldPath;
+		if (API::TryCaptureWithoutAdvancing(Game.World, Passive) != EQuestSnapshotCaptureResult::Captured ||
+		    !Passive.ActiveGraphs.Contains(OldPath) || !Passive.RequiredPlacements.IsEmpty()) return false;
+	}
+	if (!Root->Rename(nullptr, CreatePackage(*(TEXT("/Temp/") + UniqueName())), REN_DoNotDirty) ||
+		!TestTrue(TEXT("Old path redirects to the moved root"), OldPath != FSoftObjectPath(Root) &&
+			OldPath.ResolveObject() == Root && Saved.ActiveGraphs.Contains(OldPath))) return false;
+	for (bool ManualFirst : {false, true})
+	{
+		const FQuestWorld Idle;
+		auto Duplicate = Passive;
+		Duplicate.ActiveGraphs.Add(FSoftObjectPath(Root));
+		TestFalse(TEXT("Two saved roots cannot own one asset"), API::TryApplyQuestSnapshot(Idle.World, Duplicate));
+		if (!API::TryApplyQuestSnapshot(Idle.World, Passive)) return false;
+		if (!ManualFirst) API::RestoreQuestGraphs(Idle.World);
+		API::RestoreQuestline(Idle.World, Root);
+		FString Failure;
+		TestTrue(TEXT("Manual restore accounts for a moved passive graph"), API::IsQuestRestoreComplete(Idle.World, Failure));
+		if (ManualFirst) API::RestoreQuestGraphs(Idle.World);
+		TestTrue(TEXT("Both orders settle the same root"), API::IsQuestRestoreComplete(Idle.World, Failure));
+		TestNull(TEXT("Restoring the listener does not start a quest"), API::GetActiveObjectiveForTag(Idle.World, Step));
+	}
+	for (bool Manual : {false, true})
+	{
+		const FQuestWorld Reader;
+		if (Manual)
+		{
+			if (!API::TryApplyQuestSnapshot(Reader.World, Saved)) return false;
+			API::RestoreQuestline(Reader.World, Root);
+			FString Reason;
+			if (!TestTrue(TEXT("Restored manually through the current path"), API::IsQuestRestoreComplete(Reader.World, Reason))) return false;
+		}
+		else if (!RestoreChecked(*this, Reader.World, Saved)) return false;
+		TestEqual(TEXT("Moving a graph does not duplicate its block"), Reader.Instance->GetSubsystem<UWorldStateSubsystem>()->GetFactValue(Alias), 1);
+		API::ClearQuestBlocked(Reader.World, Step);
+		TestTrue(TEXT("All views release the block"), !API::IsQuestBlocked(Reader.World, Step) && !API::IsQuestBlocked(Reader.World, Shared));
+		FSimpleQuestSaveSnapshot Next;
+		if (API::TryCaptureWithoutAdvancing(Reader.World, Next) != EQuestSnapshotCaptureResult::Captured) return false;
+		TestTrue(TEXT("Next save uses the live path"), Next.ActiveGraphs.Contains(FSoftObjectPath(Root)) && !Next.ActiveGraphs.Contains(OldPath));
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestRootLiveOwners, "SimpleQuest.Runtime.Contract.LiveOwners", QuestCompilePublicationTests::Flags)
+bool FQuestRootLiveOwners::RunTest(const FString&)
+{
+	using namespace QuestRuntimeContracts;
+	FPlacementGraphs Layout;
+	if (!Layout.Build(false)) return false;
+	const auto Live = FQuestTagComposer::ResolveStateFactTag(Layout.Child.Graph->GetIdentityTag(), EQuestStateLeaf::Live);
+	// Legacy level code may request every asset, including a child only present as an alias.
+	for (bool Late : {true, false})
+	{
+		const FQuestWorld Game;
+		API::StartQuestline(Game.World, Layout.Left.Graph);
+		FSimpleQuestSaveSnapshot Saved;
+		if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured ||
+		    Saved.ActiveGraphs.Contains(FSoftObjectPath(Layout.Child.Graph)) || !API::TryApplyQuestSnapshot(Game.World, Saved)) return false;
+		if (!Late) API::RestoreQuestline(Game.World, Layout.Child.Graph);
+		API::RestoreQuestGraphs(Game.World);
+		if (Late) API::RestoreQuestline(Game.World, Layout.Child.Graph);
+		FString Failure;
+		if (!API::IsQuestRestoreComplete(Game.World, Failure))
+		{
+			AddError(TEXT("An unrelated manual request must not change snapshot ownership. ") + Failure);
+			continue;
+		}
+		TestTrue(TEXT("The linked owner is intact"), API::TryCaptureWithoutAdvancing(Game.World, Saved) ==
+			EQuestSnapshotCaptureResult::Captured && Saved.WorldFacts.FindRef(Live) == 1);
+	}
+	// Manual restore may resume A (including custom objectives) before B attaches.
+	for (bool Reverse : {false, true})
+	{
+		const FQuestWorld Game;
+		auto* A = Reverse ? Layout.Right.Graph : Layout.Left.Graph;
+		auto* B = Reverse ? Layout.Left.Graph : Layout.Right.Graph;
+		const auto First = StepTag(*A, TEXT("Placement.First"));
+		const auto Second = StepTag(*B, TEXT("Placement.First"));
+		API::StartQuestline(Game.World, A);
+		API::StartQuestline(Game.World, B);
+		FSimpleQuestSaveSnapshot Saved;
+		if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured ||
+		    Saved.WorldFacts.FindRef(Live) != 2 || !API::TryApplyQuestSnapshot(Game.World, Saved)) return false;
+		API::RestoreQuestline(Game.World, A);
+		if (!CompleteInstance(API::GetActiveObjectiveForTag(Game.World, First),
+		    FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved")))) return false;
+		TestEqual(TEXT("A finished while B is pending"), Game.Instance->GetSubsystem<UWorldStateSubsystem>()->GetFactValue(Live), 1);
+		API::RestoreQuestline(Game.World, B);
+		FString Failure;
+		if (!API::IsQuestRestoreComplete(Game.World, Failure))
+		{
+			AddError(TEXT("B must validate against the saved contributions. ") + Failure);
+			continue;
+		}
+		TestNull(TEXT("A stays completed"), API::GetActiveObjectiveForTag(Game.World, First));
+		TestNotNull(TEXT("B resumed"), API::GetActiveObjectiveForTag(Game.World, Second));
+		TestTrue(TEXT("The next snapshot contains only B's contribution"),
+		    API::TryCaptureWithoutAdvancing(Game.World, Saved) == EQuestSnapshotCaptureResult::Captured && Saved.WorldFacts.FindRef(Live) == 1);
+	}
+	for (bool Direct : {false, true})
+	{
+		const FQuestWorld Source;
+		API::StartQuestline(Source.World, Layout.Child.Graph);
+		if (!Direct) API::EndQuestlineRun(Source.World, Layout.Child.Graph);
+		API::StartQuestline(Source.World, Layout.Left.Graph);
+		API::StartQuestline(Source.World, Layout.Right.Graph);
+		FSimpleQuestSaveSnapshot Checkpoint;
+		if (API::TryCaptureWithoutAdvancing(Source.World, Checkpoint) != EQuestSnapshotCaptureResult::Captured ||
+		    !TestTrue(TEXT("Standalone graph is in the snapshot"), Checkpoint.ActiveGraphs.Contains(FSoftObjectPath(Layout.Child.Graph))) ||
+		    !TestEqual(TEXT("Only the running copies count"), Checkpoint.WorldFacts.FindRef(Live), Direct ? 3 : 2)) return false;
+		for (bool Reverse : {false, true})
+		{
+			if (Reverse) Algo::Reverse(Checkpoint.ActiveGraphs);
+			const FQuestWorld Reader;
+			if (!RestoreChecked(*this, Reader.World, Checkpoint)) return false;
+			auto* Facts = Reader.Instance->GetSubsystem<UWorldStateSubsystem>();
+			API::EndQuestlineRun(Reader.World, Layout.Child.Graph);
+			TestEqual(TEXT("A standalone stop leaves both linked copies"), Facts->GetFactValue(Live), 2);
+			API::EndQuestlineRun(Reader.World, Layout.Left.Graph);
+			TestEqual(TEXT("One linked copy remains live"), Facts->GetFactValue(Live), 1);
+			API::EndQuestlineRun(Reader.World, Layout.Right.Graph);
+			TestEqual(TEXT("All copies stopped"), Facts->GetFactValue(Live), 0);
+		}
+	}
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestBlockAliasCounts, "SimpleQuest.Runtime.Contract.BlockAliases", QuestCompilePublicationTests::Flags)
 bool FQuestBlockAliasCounts::RunTest(const FString&)
 {
@@ -287,6 +485,16 @@ bool FQuestBlockAliasCounts::RunTest(const FString&)
 		FSimpleQuestSaveSnapshot Checkpoint;
 		if (API::TryCaptureWithoutAdvancing(Source.World, Checkpoint) != EQuestSnapshotCaptureResult::Captured ||
 			!TestEqual(TEXT("Two placements share the alias"), Checkpoint.WorldFacts.FindRef(Alias), 2)) return false;
+		{
+			const FQuestWorld Manual;
+			if (!API::TryApplyQuestSnapshot(Manual.World, Checkpoint)) return false;
+			API::RestoreQuestline(Manual.World, Reverse ? Layout.Right.Graph : Layout.Left.Graph);
+			API::ClearQuestBlocked(Manual.World, Reverse ? B : A);
+			API::RestoreQuestline(Manual.World, Reverse ? Layout.Left.Graph : Layout.Right.Graph);
+			FString Reason;
+			TestTrue(TEXT("Clearing A before attaching B does not invalidate B"), API::IsQuestRestoreComplete(Manual.World, Reason));
+			TestEqual(TEXT("B still owns its block"), Manual.Instance->GetSubsystem<UWorldStateSubsystem>()->GetFactValue(Alias), 1);
+		}
 		const FQuestWorld Reader;
 		auto Short = Checkpoint;
 		Short.WorldFacts[Alias] = 1;

@@ -13,6 +13,7 @@
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_VariableSet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/ScopeExit.h"
 #include "Nodes/Utility/QuestlineNode_AddFact.h"
@@ -132,6 +133,56 @@ bool FQuestLegacyPlacementOwner::RunTest(const FString&)
 	AssignMissingPlacementIds(*Other.Graph);
 	AddExpectedError(TEXT("is already used by"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("A different asset cannot claim the embedded identity"), Compiler.Compile(Other.Graph));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestMovedObjective, "SimpleQuest.Runtime.Contract.MovedObjective", QuestCompilePublicationTests::Flags)
+bool FQuestMovedObjective::RunTest(const FString&)
+{
+	const FString Name = TEXT("Counter_") + UniqueName();
+	auto* BP = FKismetEditorUtilities::CreateBlueprint(UCountingQuestObjective::StaticClass(),
+		CreatePackage(*(TEXT("/Temp/") + Name)), FName(*Name), BPTYPE_Normal,
+		UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!BP || !BP->GeneratedClass) return false;
+	FCountingGraph Graph;
+	if (!Graph.Build(TSubclassOf<UCountingQuestObjective>(BP->GeneratedClass.Get()))) return false;
+	FSimpleQuestSaveSnapshot Saved;
+	{
+		const FQuestWorld Game;
+		auto* Objective = Graph.Start(Game);
+		if (!Objective) return false;
+		Objective->SetCurrentElements(2);
+		if (API::TryCaptureWithoutAdvancing(Game.World, Saved) != EQuestSnapshotCaptureResult::Captured) return false;
+	}
+	TArray<uint8> Bytes;
+	auto* SaveGame = NewObject<UQuestCompatibilitySave>();
+	SaveGame->Snapshot = Saved;
+	if (!UGameplayStatics::SaveGameToMemory(SaveGame, Bytes)) return false;
+	const FSoftClassPath Old(BP->GeneratedClass.Get());
+	auto* Package = CreatePackage(*(TEXT("/Temp/") + UniqueName()));
+	if (!BP->Rename(nullptr, Package, REN_DoNotDirty)) return false;
+	auto* Moved = BP->GeneratedClass.Get();
+	if (!TestTrue(TEXT("The old generated class redirects to the new location"),
+	    Old != FSoftClassPath(Moved) && Old.ResolveObject() == Moved)) return false;
+	TArray<UQuestlineNode_Step*> Steps;
+	Graph.Source.Graph->QuestlineEdGraph->GetNodesOfClass(Steps);
+	for (auto* Step : Steps)
+		if (Step->QuestGuid == Graph.Identity) Step->ObjectiveClass = TSubclassOf<UCountingQuestObjective>(Moved);
+	FQuestlineGraphCompiler Compiler;
+	if (!Compiler.Compile(Graph.Source.Graph)) return false;
+	const FQuestWorld Reader;
+	auto Incompatible = Saved;
+	for (auto& Pair : Incompatible.RequiredPlacements) Pair.Value.ObjectiveClass = FSoftClassPath(UCountingQuestObjective::StaticClass());
+	TestFalse(TEXT("The base class is still a different type"), API::TryApplyQuestSnapshot(Reader.World, Incompatible));
+	TStrongObjectPtr<UQuestCompatibilitySave> Loaded(Cast<UQuestCompatibilitySave>(UGameplayStatics::LoadGameFromMemory(Bytes)));
+	if (!Loaded.IsValid()) return false;
+	for (const auto* Input : {&Saved, &Loaded->Snapshot})
+	{
+		if (!RestoreChecked(*this, Reader.World, *Input)) return false;
+		auto* Objective = Graph.Get(Reader);
+		TestTrue(TEXT("The same BP class resumed its progress"), Objective && Objective->GetClass() == Moved &&
+			Objective->GetCurrentElements() == 2);
+	}
 	return !HasAnyErrors();
 }
 

@@ -196,7 +196,12 @@ private:
 	TSharedPtr<SQuestPlanPanel> PlanPanel;
 	static const FName PlanTabId;
 
-	void OpenSourceData();
+	/**
+	 * The Source Data toolbar toggle. Showing means the tab is open and in front in its stack: a click then closes it, and
+	 * otherwise opens it or brings it to the front. The panel outlives its tab, so closing keeps its folder, table, and plan.
+	 */
+	void ToggleSourceData();
+	bool IsSourceDataShowing() const;
 
 	/** SELECTION - what the next Build Plan will read. A different fact from the displayed plan's provenance. */
 	FString GetImportFolder() const { return LastImportSource.Folder; }

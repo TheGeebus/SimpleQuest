@@ -79,6 +79,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   it already did when placed while dragging a wire. A knot is still centered
   on the cursor.
 
+- **The Source Data button shows and hides the panel.** It is highlighted
+  while the panel is showing, and a click closes it. If the panel is open
+  but behind another tab, a click brings it to the front instead. Closing it
+  keeps the chosen folder or Data Table and the last plan for when it
+  reopens.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the

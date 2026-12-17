@@ -18,21 +18,21 @@ void FQuestlineGraphEditorCommands::RegisterCommands()
 		EUserInterfaceActionType::ToggleButton, FInputChord());
 	
 	UI_COMMAND(ValidatePrereqTags, "Validate Tags",
-		"Scan every questline graph in the project for broken or unused prerequisite references — leaves pointing at missing fact tags,\n"
+		"Scan every questline graph in the project for broken or unused prerequisite references - leaves pointing at missing fact tags,\n"
 		"Rule Exits pointing at rules no Rule Entry provides (or with no tag set), and Rule Entries that no Rule Exit references.\n"
 		"Reports to the Quest Validator message log.\n\n"
 		"Read-only; never modifies assets.\n\n"
-		"Validation is independent of the compiler — flags cross-graph drift and possible authoring issues the per-graph compile can't see.\n"
+		"Validation is independent of the compiler - flags cross-graph drift and possible authoring issues the per-graph compile can't see.\n"
 		"Warnings are typically harmless leftovers; errors indicate wiring that will fail at runtime.",
 		EUserInterfaceActionType::Button, FInputChord());
 	
-	UI_COMMAND(OpenSourceData, "Source Data",
-		"Open the Source Data panel - this questline's relationship with its text form.\n\n"
+	UI_COMMAND(ToggleSourceData, "Source Data",
+		"Show or hide the Source Data panel - this questline's relationship with its text form.\n\n"
 		"Point it at a folder or a Data Table to see what re-importing WOULD change in this questline: every node, "
 		"every property, every connection, and anything the import would refuse to do. Export writes the questline "
 		"back out in the same shape.\n\n"
 		"Nothing is written until you apply.",
-		EUserInterfaceActionType::Button, FInputChord());
+		EUserInterfaceActionType::ToggleButton, FInputChord());
 
 	UI_COMMAND(ApplyImportPlan, "Apply Plan...",
 		"Perform the changes described by the current plan.\n\n"

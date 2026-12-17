@@ -7,7 +7,7 @@
 #include "Graph/QuestlineGraphSchema.h"
 #include "Misc/EngineVersionComparison.h"
 #include "Nodes/QuestlineNode_Knot.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 template <typename TBase>
 class TQuestlineDrawingPolicyMixin : public TBase

@@ -6,11 +6,14 @@
 #include "CoreMinimal.h"
 #include "EditorUndoClient.h"
 #include "GameplayTagContainer.h"
+#include "GraphEditor.h"
 #include "IDetailsView.h"
 #include "Resolver/QuestPlanBroker.h"
 #include "Toolkit/QuestlineBreadcrumbBar.h"
+#include "Toolkits/AssetEditorToolkit.h"
 
 
+struct FEdGraphEditAction;
 struct FQuestlineOutlinerItem;
 class SGraphEditor;
 class SGroupExaminerPanel;
@@ -58,7 +61,13 @@ public:
 
 	/** Clears the active graph panel's hover-highlight set. */
 	void ClearNodeHighlight();
-	
+
+	/**
+	 * The graph editor widget on screen. Looked up on every use, because NavigateTo replaces the panel, and the graph editor
+	 * inside it, with each graph it opens.
+	 */
+	TSharedPtr<SGraphEditor> GetCurrentGraphEditor() const;
+
 private:
 	TSharedRef<SDockTab> SpawnGraphViewportTab(const FSpawnTabArgs& Args);
 	void OnGraphViewportClosed(TSharedRef<SDockTab> Tab);
@@ -164,7 +173,12 @@ private:
 	TSharedPtr<SQuestPlanPanel> PlanPanel;
 	static const FName PlanTabId;
 
-	void OpenSourceData();
+	/**
+	 * The Source Data toolbar toggle. Showing means the tab is open and in front in its stack: a click then closes it, and
+	 * otherwise opens it or brings it to the front. The panel outlives its tab, so closing keeps its folder, table, and plan.
+	 */
+	void ToggleSourceData();
+	bool IsSourceDataShowing() const;
 
 	/** SELECTION - what the next Build Plan will read. A different fact from the displayed plan's provenance. */
 	FString GetImportFolder() const { return LastImportSource.Folder; }
@@ -258,12 +272,16 @@ private:
 	TArray<FQuestlineBreadcrumb> BuildBreadcrumbs(UEdGraph* Graph) const;
 	void OnNodeDoubleClicked(UEdGraphNode* Node);
 
-	bool CanNavigateBack() const { return GraphBackwardStack.Num() > 1 || CrossAssetBackEditor.IsValid(); }
+	bool CanNavigateBack() const;
 	bool CanNavigateForward() const;
-	bool IsOwnedGraph(const UEdGraph* Graph) const;
+
+	/** True when a history entry can still be shown: see FSimpleQuestEditorUtilities::IsGraphReachableFromRoot. */
+	bool CanShowHistoryEntry(const TWeakObjectPtr<UEdGraph>& Entry) const;
+
+	/** Logs, at Verbose, a history entry that Back or Forward passed over because it can't be shown. */
+	void LogSkippedHistoryEntry(const TCHAR* Direction, const TWeakObjectPtr<UEdGraph>& Entry) const;
 	bool CanEditActiveGraph() const;
 
-	
 	TArray<TWeakObjectPtr<UEdGraph>> GraphBackwardStack;						// backwards-looking stack of opened graphs
 	TArray<TWeakObjectPtr<UEdGraph>> GraphForwardStack;			// populates when using 'back' button, cleared on NavigateTo
 	TMap<TWeakObjectPtr<UEdGraph>, FDelegateHandle> GraphChangedHandles;				// one per graph in stack
@@ -272,6 +290,7 @@ private:
 	TWeakPtr<FQuestlineGraphEditor> CrossAssetBackEditor;		// manages navigation to and from linked questline assets 
 	TWeakObjectPtr<UEdGraphNode> CrossAssetBackNode;
 	int32 CrossAssetArrivalDepth = 0;
+	void RememberLinkedLocation(UQuestlineGraph* Target, UEdGraphNode* TargetNode, UEdGraphNode* CallSite);
 	void NavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode = nullptr, UEdGraphNode* CallSite = nullptr);
 	bool bIsNavigatingHistory = false;
 

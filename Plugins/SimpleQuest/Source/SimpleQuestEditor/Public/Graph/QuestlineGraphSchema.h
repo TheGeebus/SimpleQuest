@@ -37,9 +37,14 @@ public:
 	/** Populates the right-click context menu for the graph background */
 	virtual void GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const override;
 
+	/** Populates the right-click menu for a node or a pin */
 	virtual void GetContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
-	virtual int32 GetNodeSelectionCount(const UEdGraph* Graph) const override;
+
+	/** The comment action shared by Add Comment, Create Comment from Selection, and the C key; it wraps the selected nodes */
 	virtual TSharedPtr<FEdGraphSchemaAction> GetCreateCommentAction() const override;
+
+	/** How many nodes are selected in the editor showing Graph; the engine's node menu needs it for its comment entries */
+	virtual int32 GetNodeSelectionCount(const UEdGraph* Graph) const override;
 
 	/** Handle double-clicking a wire */
 	virtual void OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const override;

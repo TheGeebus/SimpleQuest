@@ -3,6 +3,7 @@
 
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteBase.h"
 
+#include "ToolMenu.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
 FText UQuestlineNode_PrerequisiteBase::GetConditionPinLabel(int32 Index) const
@@ -40,10 +41,12 @@ void UQuestlineNode_PrerequisiteBase::GetNodeContextMenuActions(UToolMenu* Menu,
 {
 	Super::GetNodeContextMenuActions(Menu, Context);
 
-	FToolMenuSection& Section = Menu->AddSection(TEXT("PrereqExaminer"),
-		NSLOCTEXT("SimpleQuestEditor", "PrereqExaminerSection", "Prerequisite"));
+	FToolMenuSection& Section = FindOrAddPrerequisiteMenuSection(Menu);
+	FSimpleQuestEditorUtilities::AddExaminePrereqExpressionEntry(Section, const_cast<UQuestlineNode_PrerequisiteBase*>(this));
+}
 
-	FSimpleQuestEditorUtilities::AddExaminePrereqExpressionEntry(Section,
-		const_cast<UQuestlineNode_PrerequisiteBase*>(this));
+FToolMenuSection& UQuestlineNode_PrerequisiteBase::FindOrAddPrerequisiteMenuSection(UToolMenu* Menu)
+{
+	return Menu->FindOrAddSection(TEXT("PrereqExaminer"), NSLOCTEXT("SimpleQuestEditor", "PrereqExaminerSection", "Prerequisite"));
 }
 

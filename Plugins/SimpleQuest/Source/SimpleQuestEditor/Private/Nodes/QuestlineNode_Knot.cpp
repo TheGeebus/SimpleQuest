@@ -22,12 +22,6 @@ EQuestPinRole UQuestlineNode_Knot::GetPinRole(const UEdGraphPin* Pin) const
 	return EQuestPinRole::None;
 }
 
-bool UQuestlineNode_Knot::MatchPinForReconstruction(const UEdGraphPin& Old, const UEdGraphPin& New) const
-{
-	// A reroute derives its category from its wires after reconstruction.
-	return Old.PinName == New.PinName && Old.Direction == New.Direction;
-}
-
 void UQuestlineNode_Knot::AutowireNewNode(UEdGraphPin* FromPin)
 {
 	if (!FromPin) return;

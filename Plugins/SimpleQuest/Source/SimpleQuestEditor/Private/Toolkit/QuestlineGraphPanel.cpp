@@ -3,6 +3,7 @@
 
 #include "Toolkit/QuestlineGraphPanel.h"
 #include "Toolkit/QuestGraphEditing.h"
+#include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "GraphEditorActions.h"
 #include "Nodes/QuestlineNode_Quest.h"
@@ -10,13 +11,19 @@
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteNot.h"
 #include "SGraphPanel.h"
 #include "SimpleQuestEditor.h"
 #include "Debug/QuestNodeDebugState.h"
 #include "Debug/QuestPIEDebugChannel.h"
 #include "Quests/Types/QuestActivationBlocker.h"
 #include "Styling/SlateStyleRegistry.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
+#include "SGraphNode.h"
+#include "SimpleQuestLog.h"
 
 
 namespace PIEOverlay_Style
@@ -50,6 +57,8 @@ namespace PIEOverlay_Style
 
 void SQuestlineGraphPanel::Construct(const FArguments& InArgs, UEdGraph* InGraph, const TSharedPtr<FUICommandList>& InCommands)
 {
+    FSlateApplication::Get().OnFocusChanging().AddSP(this, &SQuestlineGraphPanel::HandleFocusChanging);
+    FSlateApplication::Get().OnApplicationActivationStateChanged().AddSP(this, &SQuestlineGraphPanel::HandleApplicationActivationChanged);
     ViewCommands = MakeShared<FUICommandList>();
     if (InCommands) ViewCommands->Append(InCommands.ToSharedRef());
     auto Events = InArgs._GraphEvents;
@@ -81,6 +90,8 @@ void SQuestlineGraphPanel::Tick(const FGeometry& AllottedGeometry, const double 
         PendingJumpNode = nullptr;
     }
     bHasTicked = true;
+    if (!PendingAlignments.IsEmpty()) ProcessPendingAlignments();
+    if (PendingRename.bKeyReleased) ProcessPendingRename();
 
     // Poll paint invalidation while the PIE debug channel is active so the overlay stays live as WorldState facts change
     // mid-game. Low cost — Invalidate(Paint) coalesces with Slate's per-frame paint pass; OnPaint's debug-overlay block
@@ -99,6 +110,67 @@ void SQuestlineGraphPanel::Tick(const FGeometry& AllottedGeometry, const double 
  *          Helpers
  *-------------------------------------------*/
 
+namespace
+{
+    // A single mapping for the public key query and native graph placement.
+    UClass* PlacementClass(FKey Key, bool bModified)
+    {
+        if (bModified) return nullptr;
+        if (Key == EKeys::Q) return UQuestlineNode_Quest::StaticClass();
+        if (Key == EKeys::W) return UQuestlineNode_Step::StaticClass();
+        if (Key == EKeys::E) return UQuestlineNode_LinkedQuestline::StaticClass();
+        if (Key == EKeys::R) return UQuestlineNode_Knot::StaticClass();
+        if (Key == EKeys::X) return UQuestlineNode_Exit::StaticClass();
+        if (Key == EKeys::A) return UQuestlineNode_PrerequisiteAnd::StaticClass();
+        if (Key == EKeys::S) return UQuestlineNode_PrerequisiteOr::StaticClass();
+        if (Key == EKeys::D) return UQuestlineNode_PrerequisiteNot::StaticClass();
+        return nullptr;
+    }
+}
+
+bool SQuestlineGraphPanel::IsPlacementHotkey(const FKeyEvent& KeyEvent)
+{
+    return PlacementClass(KeyEvent.GetKey(), KeyEvent.GetModifierKeys().AnyModifiersDown()) != nullptr;
+}
+
+void SQuestlineGraphPanel::ProcessPendingAlignments()
+{
+    SGraphPanel* Panel = GraphEditor.IsValid() ? GraphEditor->GetGraphPanel() : nullptr;
+    if (!Panel || !Panel->IsGraphEditable())
+    {
+        PendingAlignments.Reset();
+        return;
+    }
+
+    // The pin widget becomes measurable after layout. Use its actual icon,
+    // including at non-default zoom, and discard requests invalidated by Undo.
+    for (int32 Index = PendingAlignments.Num() - 1; Index >= 0; --Index)
+    {
+        auto& Entry = PendingAlignments[Index];
+        TSharedPtr<SGraphPin> Widget = Entry.Pin.FindInGraphPanel(*Panel);
+        TSharedPtr<SWidget> Icon = Widget ? Widget->GetPinImageWidget() : nullptr;
+        if (!Icon || Icon->GetTickSpaceGeometry().GetLocalSize().IsNearlyZero())
+        {
+            if (++Entry.Attempts >= 5) PendingAlignments.RemoveAt(Index);
+            continue;
+        }
+
+        UEdGraphPin* Pin = Widget->GetPinObj();
+        UEdGraphNode* Node = Pin ? Pin->GetOwningNode() : nullptr;
+        if (Node && Node->GetGraph() == GraphEditor->GetCurrentGraph() && Node->GetGraph()->Nodes.Contains(Node))
+        {
+            const FGeometry& Geometry = Icon->GetTickSpaceGeometry();
+            const FVector2f Center = Geometry.LocalToAbsolute(Geometry.GetLocalSize() * 0.5f);
+            const FVector2f Delta = Entry.Target - Panel->PanelCoordToGraphCoord(Panel->GetTickSpaceGeometry().AbsoluteToLocal(Center));
+            Node->Modify();
+            Node->NodePosX += FMath::RoundToInt(Delta.X);
+            Node->NodePosY += FMath::RoundToInt(Delta.Y);
+            Node->GetGraph()->NotifyGraphChanged();
+        }
+        PendingAlignments.RemoveAt(Index);
+    }
+}
+
 FReply SQuestlineGraphPanel::SpawnByShortcut(FInputChord Chord, const FVector2f& Position)
 {
     if (AuthorShortcut.IsBound())
@@ -106,20 +178,35 @@ FReply SQuestlineGraphPanel::SpawnByShortcut(FInputChord Chord, const FVector2f&
         const FReply Reply = AuthorShortcut.Execute(Chord, Position);
         if (Reply.IsEventHandled()) return Reply;
     }
-    if (Chord.HasAnyModifierKeys() || !GraphEditor->GetGraphPanel()->IsGraphEditable()) return FReply::Unhandled();
-    UClass* Type = nullptr;
-    if (Chord.Key == EKeys::Q) Type = UQuestlineNode_Quest::StaticClass();
-    else if (Chord.Key == EKeys::W) Type = UQuestlineNode_Step::StaticClass();
-    else if (Chord.Key == EKeys::E) Type = UQuestlineNode_LinkedQuestline::StaticClass();
-    else if (Chord.Key == EKeys::R) Type = UQuestlineNode_Knot::StaticClass();
-    else if (Chord.Key == EKeys::X) Type = UQuestlineNode_Exit::StaticClass();
-    else return FReply::Unhandled();
+    // Modifiers may have changed between key down and the mouse click.
+    const auto& Slate = FSlateApplication::Get();
+    UClass* Type = PlacementClass(Chord.Key, Chord.HasAnyModifierKeys() || Slate.GetModifierKeys().AnyModifiersDown());
+    if (!Type || !GraphEditor->GetGraphPanel()->IsGraphEditable()) return FReply::Unhandled();
 
-    // The UE panel owns the active drag, auto-wiring, selection, positioning and cancellation.
-    // The extension supplies only the node corresponding to the requested chord.
+    // SGraphPanel owns drag cancellation, auto-wiring and positioning on a wire.
+    const bool bOnWire = Slate.IsDragDropping();
     UEdGraph* Graph = GraphEditor->GetCurrentGraph();
     auto* Template = NewObject<UEdGraphNode>(GetTransientPackage(), Type);
-    FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate(Graph, Template, Position, true);
+    const FVector2f PinOffset(8.f, Chord.Key == EKeys::R ? 8.f : 36.f);
+    UEdGraphNode* Node = FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate(Graph, Template, Position - PinOffset, true);
+    PendingRename = {};
+    if (!Node) return FReply::Unhandled();
+    if (!bOnWire && !Node->IsA<UQuestlineNode_Knot>())
+    {
+        for (UEdGraphPin* Pin : Node->Pins)
+        {
+            if (Pin && Pin->Direction == EGPD_Input && !Pin->bHidden)
+            {
+                PendingAlignments.Add(FPendingPinAlignment{FGraphPinHandle(Pin), Position});
+                break;
+            }
+        }
+    }
+    if (Node->GetCanRenameNode())
+    {
+        PendingRename.Node = Node;
+        PendingRename.Key = Chord.Key;
+    }
     return FReply::Handled();
 }
 
@@ -137,6 +224,55 @@ FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const F
         }
     }
     return SCompoundWidget::OnPreviewKeyDown(Geometry, Event);
+}
+
+FReply SQuestlineGraphPanel::OnKeyUp(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
+{
+    if (PendingRename.Node.IsValid() && KeyEvent.GetKey() == PendingRename.Key) PendingRename.bKeyReleased = true;
+    return SCompoundWidget::OnKeyUp(Geometry, KeyEvent);
+}
+
+void SQuestlineGraphPanel::HandleFocusChanging(const FFocusEvent& FocusEvent, const FWeakWidgetPath& OldFocusedWidgetPath,
+    const TSharedPtr<SWidget>& OldFocusedWidget, const FWidgetPath& NewFocusedWidgetPath, const TSharedPtr<SWidget>& NewFocusedWidget)
+{
+    if (!NewFocusedWidgetPath.ContainsWidget(this)) PendingRename = {};
+}
+
+void SQuestlineGraphPanel::HandleApplicationActivationChanged(bool bIsActive)
+{
+    if (!bIsActive) PendingRename = {};
+}
+
+void SQuestlineGraphPanel::ProcessPendingRename()
+{
+    UEdGraphNode* Node = PendingRename.Node.Get();
+    SGraphPanel* Panel = GraphEditor.IsValid() ? GraphEditor->GetGraphPanel() : nullptr;
+    if (!Node || !Panel || !Panel->IsGraphEditable() || Node->GetGraph() != GraphEditor->GetCurrentGraph()
+        || !Node->GetGraph() || !Node->GetGraph()->Nodes.Contains(Node) || !Node->GetCanRenameNode())
+    {
+        // The placement was undone or the node deleted before the key came up, or the editor is closing
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The node's widget appears a frame or two after the node does, so a key released that quickly waits for it here. Past the
+    // cap, the graph on screen is most likely no longer the one the node was placed in.
+    static constexpr int32 MaxAttempts = 5;
+    const TSharedPtr<SGraphNode> NodeWidget = Panel->GetNodeWidgetFromGuid(Node->NodeGuid);
+    if (!NodeWidget.IsValid())
+    {
+        if (++PendingRename.Attempts < MaxAttempts) return;
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: '%s' has no widget on screen; its title was not opened."), *Node->GetName());
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The graph panel opens a pending rename only on a selected node, so select it alone, as the context menu leaves a new node
+    GraphEditor->ClearSelectionSet();
+    GraphEditor->SetNodeSelection(Node, true);
+    NodeWidget->RequestRename();
+    UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: opened the title of '%s' for renaming."), *Node->GetName());
+    PendingRename = FPendingHotkeyRename();
 }
 
 void SQuestlineGraphPanel::JumpToNodeWhenReady(UEdGraphNode* Node)

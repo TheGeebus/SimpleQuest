@@ -59,13 +59,12 @@ public:
 	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 	virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const override;
-	virtual void ReconstructNode() override;
 	virtual void PostEditUndo() override;
 
 	/**
 	 * Lifecycle overrides that regenerate QuestGuid on placement / duplication / paste. Promoted from
-	 * UQuestlineNode_ContentBase so every editor node type — content nodes, utility nodes, portal entry/exit
-	 * nodes — gets a uniform stable identity. Subclasses that override these MUST call Super first so the
+	 * UQuestlineNode_ContentBase so every editor node type - content nodes, utility nodes, portal entry/exit
+	 * nodes - gets a uniform stable identity. Subclasses that override these MUST call Super first so the
 	 * fresh GUID lands before any subclass-specific work runs (e.g., ContentBase's label-uniqueness sweep
 	 * reads QuestGuid for collision checks against siblings' guids during the same paste batch).
 	 */
@@ -78,8 +77,8 @@ public:
 	
 	/**
 	 * Auto-wire a newly-placed node to the pin the user dragged from. Walks candidate pins on this node in priority order matching
-	 * natural semantic pairing — outcome output prefers Activate input, prereq output prefers Prerequisites, deactivated output
-	 * prefers Deactivate — and attaches to the first candidate CanCreateConnection accepts. Silent on failure.
+	 * natural semantic pairing - outcome output prefers Activate input, prereq output prefers Prerequisites, deactivated output
+	 * prefers Deactivate - and attaches to the first candidate CanCreateConnection accepts. Silent on failure.
 	 */
 	virtual void AutowireNewNode(UEdGraphPin* FromPin) override;
 
@@ -89,6 +88,20 @@ public:
 	 * walk runs. Default: no-op.
 	 */
 	virtual void EnsureDeactivationPinsForAutowire() {}
+
+	/**
+	 * Makes this node's pins match its data: outcome pins, AND/OR condition pins, the optional deactivation pins, or whatever
+	 * else a node derives from its properties. A wired pin the data no longer calls for stays on the node as a stale pin, so
+	 * no wire is dropped without the designer seeing it; Remove Stale Pins clears it. Runs on Refresh Nodes and on paste,
+	 * through ReconstructNode, and after the importer restores a node's properties. Default: no-op. Overrides call Super first.
+	 */
+	virtual void RefreshPinsFromData() {}
+
+	/**
+	 * Refresh Nodes, and paste: records the node for undo, runs RefreshPinsFromData, then removes any stale pin with no wires.
+	 * A wired stale pin stays until its wires are gone or Remove Stale Pins clears it.
+	 */
+	virtual void ReconstructNode() override;
 
 	/** Returns true if this node has any orphaned (stale) pins. */
 	bool HasStalePins() const;
@@ -100,7 +113,7 @@ public:
 	 * Stable per-placement identity for this editor node. Generated fresh on PostPlacedNewNode / PostDuplicate /
 	 * PostPasteNode (via the overrides above), regenerated on Ctrl-D / paste so every placement carries a unique
 	 * GUID. Promoted from UQuestlineNode_ContentBase to UQuestlineNodeBase so that all editor node types (content,
-	 * utility, portal) share the same stable identity surface — required by F.3's cascade event ID, which keys
+	 * utility, portal) share the same stable identity surface - required by F.3's cascade event ID, which keys
 	 * wrapper completion dedupe against the originating node's GUID. Never hand-edited.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Quest")
@@ -110,20 +123,19 @@ public:
 	 * The original row key from an imported source, when it was a semantic identifier (a studio's "kill_boss") rather than
 	 * one of our exported GUIDs. Populated at import from the source's key column; empty for hand-authored nodes and for
 	 * round-tripped nodes whose key already was a GUID. Read by reverse-export so the studio's key column comes back verbatim
-	 * instead of the (un-invertible) GUID its identity hashes to. Provenance only — never drives identity or wiring.
+	 * instead of the (un-invertible) GUID its identity hashes to. Provenance only - never drives identity or wiring.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Quest")
 	FString ImportSourceKey;
 	
 protected:
-	virtual bool MatchPinForReconstruction(const UEdGraphPin& Old, const UEdGraphPin& New) const;
 	// The engine invokes PostPasteNode before the editor gets the complete imported selection.
 	FGuid PrePasteQuestGuid;
 	TOptional<FGuid> PreDuplicateQuestGuid;
 	bool bAssetDuplicateIdentityFinalized = false;
 	/**
 	 * Syncs this node's pins of a category to match DesiredPinNames. See FSimpleQuestEditorUtilities::SyncPinsByCategory for
-	 * full contract — pins are added/orphaned/removed to converge on the desired set, and the final pin order within the
+	 * full contract - pins are added/orphaned/removed to converge on the desired set, and the final pin order within the
 	 * category matches DesiredPinNames so toggle-off-then-on returns a pin to its original position. Callers control ordering
 	 * by sorting DesiredPinNames as appropriate (alphabetical for outcome-style pins, ordinal for Condition_N-style pins).
 	 *

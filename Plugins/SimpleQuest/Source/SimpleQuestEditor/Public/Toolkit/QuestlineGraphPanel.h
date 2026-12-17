@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GraphEditor.h"
+#include "SGraphPin.h"
 #include "Widgets/SCompoundWidget.h"
 
 class UEdGraph;
@@ -39,6 +40,13 @@ public:
 	/** Convenience: clears the hover-highlight set. */
 	void ClearHoverHighlight();
 
+	/**
+	 * True for a key that places a node while held: Q, W, E, R, X, A, S, or D, pressed with no modifier. With Shift, Ctrl, or Alt
+	 * these keys belong to editor commands instead (Shift+W/A/S/D align, Ctrl+A selects all, Ctrl+S saves, Ctrl+D duplicates).
+	 */
+	static bool IsPlacementHotkey(const FKeyEvent& KeyEvent);
+
+	virtual FReply OnKeyUp(const FGeometry&, const FKeyEvent&) override;
 	virtual FReply OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
 
 protected:
@@ -52,6 +60,34 @@ private:
 	TSharedPtr<SGraphEditor> GraphEditor;
 	TSharedPtr<FUICommandList> ViewCommands;
 	TSharedPtr<FQuestGraphEditing> Editing;
+	/**
+	 * The renamable node a hotkey just placed. Its title opens for renaming only once that key is released, because while the
+	 * key is held, key repeat would type its letter into the title. Only the last node placed in one hold is kept.
+	 */
+	struct FPendingHotkeyRename
+	{
+		TWeakObjectPtr<UEdGraphNode> Node;
+		FKey Key = EKeys::Invalid;
+		bool bKeyReleased = false;
+		int32 Attempts = 0;
+	};
+	FPendingHotkeyRename PendingRename;
+	void ProcessPendingRename();
+
+	void HandleFocusChanging(const FFocusEvent& FocusEvent, const FWeakWidgetPath& OldFocusedWidgetPath, const TSharedPtr<SWidget>& OldFocusedWidget,
+		const FWidgetPath& NewFocusedWidgetPath, const TSharedPtr<SWidget>& NewFocusedWidget);
+	void HandleApplicationActivationChanged(bool bIsActive);
+
+	// Only a plain key + click needs an anchor. SGraphPanel handles the wire drag.
+	struct FPendingPinAlignment
+	{
+		FGraphPinHandle Pin;
+		FVector2f Target;
+		int32 Attempts = 0;
+	};
+	TArray<FPendingPinAlignment> PendingAlignments;
+	void ProcessPendingAlignments();
+
 	TWeakObjectPtr<UEdGraphNode> PendingJumpNode;
 	bool bHasTicked = false;
 };

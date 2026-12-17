@@ -19,12 +19,11 @@ public:
 	virtual bool CanDuplicateNode() const override { return true; }
 	virtual void AutowireNewNode(UEdGraphPin* FromPin) override;
 	FName GetEffectiveCategory() const;
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncPinCategoryFromLinks(); }
 	virtual void NodeConnectionListChanged() override;
 	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
 
 private:
-	virtual bool MatchPinForReconstruction(const UEdGraphPin& Old, const UEdGraphPin& New) const override;
-
 	/**
 	 * Retype both knot pins from whatever they are wired to, so the reroute draws in its wire's color. Called from
 	 * both connection hooks because the engine uses one and bulk edits use the other, and propagated downstream so

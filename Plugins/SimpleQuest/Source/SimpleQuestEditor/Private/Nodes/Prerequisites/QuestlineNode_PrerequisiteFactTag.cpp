@@ -4,7 +4,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteFactTag.h"
 
 #include "Types/QuestPinRole.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 
 void UQuestlineNode_PrerequisiteFactTag::AllocateDefaultPins()

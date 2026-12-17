@@ -24,6 +24,8 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/SToolTip.h"
+
 
 #define LOCTEXT_NAMESPACE "SGraphNode_UtilityNode"
 

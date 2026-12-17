@@ -10,6 +10,8 @@
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Quests/QuestlineGraph.h"
 #include "SGraphPanel.h"
+#include "SGraphNode.h"
+#include "SimpleQuestLog.h"
 #include "ScopedTransaction.h"
 #include "ToolMenu.h"
 
@@ -43,18 +45,29 @@ namespace
 		void (SGraphEditor::*Execute)();
 	};
 
-	// Native operations and the commands that identify them. The submenu and shortcuts share this table.
-	TArray<FLayoutCommand> LayoutCommands()
+	struct FLayoutGroup
+	{
+		FName Name;
+		FText Label;
+		TArray<FLayoutCommand> Commands;
+	};
+
+	// Use the editor's sections for organization and the same native operations
+	// for the keyboard and the node menu. SGraphEditor already maps Straighten.
+	TArray<FLayoutGroup> LayoutGroups()
 	{
 		const auto& C = FGraphEditorCommands::Get();
 		return {
-			{C.AlignNodesTop, &SGraphEditor::OnAlignTop}, {C.AlignNodesMiddle, &SGraphEditor::OnAlignMiddle},
-			{C.AlignNodesBottom, &SGraphEditor::OnAlignBottom}, {C.AlignNodesLeft, &SGraphEditor::OnAlignLeft},
-			{C.AlignNodesCenter, &SGraphEditor::OnAlignCenter}, {C.AlignNodesRight, &SGraphEditor::OnAlignRight},
-			{C.StraightenConnections, nullptr}, // SGraphEditor binds this command itself.
-			{C.DistributeNodesHorizontally, &SGraphEditor::OnDistributeNodesH},
-			{C.DistributeNodesVertically, &SGraphEditor::OnDistributeNodesV},
-			{C.StackNodesHorizontally, &SGraphEditor::OnStackNodesH}, {C.StackNodesVertically, &SGraphEditor::OnStackNodesV}
+			{TEXT("EdGraphSchemaAlignment"), NSLOCTEXT("SimpleQuestEditor", "AlignHeader", "Align"), {
+				{C.AlignNodesTop, &SGraphEditor::OnAlignTop}, {C.AlignNodesMiddle, &SGraphEditor::OnAlignMiddle},
+				{C.AlignNodesBottom, &SGraphEditor::OnAlignBottom}, {C.AlignNodesLeft, &SGraphEditor::OnAlignLeft},
+				{C.AlignNodesCenter, &SGraphEditor::OnAlignCenter}, {C.AlignNodesRight, &SGraphEditor::OnAlignRight},
+				{C.StraightenConnections, nullptr}}},
+			{TEXT("EdGraphSchemaDistribution"), NSLOCTEXT("SimpleQuestEditor", "DistributionHeader", "Distribution"), {
+				{C.DistributeNodesHorizontally, &SGraphEditor::OnDistributeNodesH},
+				{C.DistributeNodesVertically, &SGraphEditor::OnDistributeNodesV}}},
+			{TEXT("EdGraphSchemaStack"), NSLOCTEXT("SimpleQuestEditor", "StackHeader", "Stack"), {
+				{C.StackNodesHorizontally, &SGraphEditor::OnStackNodesH}, {C.StackNodesVertically, &SGraphEditor::OnStackNodesV}}}
 		};
 	}
 }
@@ -82,8 +95,11 @@ void FQuestGraphEditing::PopulateMenu(UToolMenu* Menu, const UGraphNodeContextMe
 		Organization.AddSubMenu("Alignment", LOCTEXT("Alignment", "Alignment"), FText(),
 			FNewToolMenuDelegate::CreateLambda([](UToolMenu* SubMenu)
 			{
-				auto& Section = SubMenu->AddSection("EdGraphSchemaAlignment");
-				for (const auto& Action : LayoutCommands()) Section.AddMenuEntry(Action.Command);
+				for (const auto& Group : LayoutGroups())
+				{
+					auto& Section = SubMenu->AddSection(Group.Name, Group.Label);
+					for (const auto& Action : Group.Commands) Section.AddMenuEntry(Action.Command);
+				}
 			}));
 	}
 	else Actions.AddMenuEntry(G.Copy);
@@ -120,8 +136,9 @@ void FQuestGraphEditing::Bind(const TSharedRef<FUICommandList>& Commands)
 		const auto* Node = Selected.Num() == 1 ? Cast<UEdGraphNode>(*Selected.CreateConstIterator()) : nullptr;
 		return Node && Node->CanJumpToDefinition();
 	}));
-	for (const auto& Action : LayoutCommands())
-		if (Action.Execute) Commands->MapAction(Action.Command, FExecuteAction::CreateSP(View, Action.Execute), Editable);
+	for (const auto& Group : LayoutGroups())
+		for (const auto& Action : Group.Commands)
+			if (Action.Execute) Commands->MapAction(Action.Command, FExecuteAction::CreateSP(View, Action.Execute), Editable);
 }
 
 bool FQuestGraphEditing::CanEdit() const
@@ -247,7 +264,39 @@ bool FQuestGraphEditing::CanRename() const
 
 void FQuestGraphEditing::Rename()
 {
-	if (CanRename()) View->JumpToNode(CastChecked<UEdGraphNode>(*View->GetSelectedNodes().CreateConstIterator()), true);
+	if (!CanRename()) return;
+	auto* Node = CastChecked<UEdGraphNode>(*View->GetSelectedNodes().CreateConstIterator());
+	const SGraphPanel* Panel = View->GetGraphPanel();
+	const TSharedPtr<SGraphNode> NodeWidget = Panel ? Panel->GetNodeWidgetFromGuid(Node->NodeGuid) : nullptr;
+	FSlateRect NodeRect;
+	if (!NodeWidget.IsValid() || !View->GetBoundsForNode(Node, NodeRect, /*Padding*/ 0.f))
+	{
+		UE_LOG(LogSimpleQuest, Verbose, TEXT("Rename: '%s' has no widget in the graph on screen; its title was not opened."), *Node->GetName());
+		return;
+	}
+
+	// A node wholly on screen opens its title where it is. Any other gets a jump: the view centers on the node, at 1:1 zoom, and
+	// the title opens once the node is in view. The engine's own call for this (IsNodeTitleVisible with a rename, which the
+	// Blueprint editor's F2 also uses) can't serve: its on-screen test passes a node with little more than its top-left corner
+	// in view, and its scroll cancels itself.
+	const FVector2f ViewMin = Panel->PanelCoordToGraphCoord(FVector2f::ZeroVector);
+	const FVector2f PanelSize = Panel->GetTickSpaceGeometry().GetLocalSize();
+	const FVector2f ViewMax = Panel->PanelCoordToGraphCoord(PanelSize);
+	const FSlateRect ViewRect(ViewMin.X, ViewMin.Y, ViewMax.X, ViewMax.Y);
+	const bool bWhollyOnScreen = FSlateRect::IsRectangleContained(ViewRect, NodeRect);
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("Rename: '%s' spans (%.0f, %.0f)-(%.0f, %.0f), the view (%.0f, %.0f)-(%.0f, %.0f): %s."),
+		*Node->GetName(), NodeRect.Left, NodeRect.Top, NodeRect.Right, NodeRect.Bottom, ViewRect.Left, ViewRect.Top, ViewRect.Right,
+		ViewRect.Bottom, bWhollyOnScreen ? TEXT("opening its title where it is") : TEXT("centering the view on it to open its title"));
+
+	if (bWhollyOnScreen)
+	{
+		// The graph panel opens a pending rename on a selected node in view, and this node is both
+		NodeWidget->RequestRename();
+	}
+	else
+	{
+		View->JumpToNode(Node, /*bRequestRename*/ true, /*bSelectNode*/ true);
+	}
 }
 
 void FQuestGraphEditing::CreateComment()

@@ -397,6 +397,13 @@ void UQuestlineNode_Entry::RemapLocalIncomingSources(const TMap<FGuid, FGuid>& S
 	}
 }
 
+void UQuestlineNode_Entry::SyncDeactivationPin()
+{
+	// SyncPinsByCategory records the node for undo and redraws the graph, both only when the pin actually changes
+	const TArray<FName> DeactivatedOut = bShowDeactivationPins ? TArray<FName>{ TEXT("Deactivated") } : TArray<FName>();
+	SyncPinsByCategory(EGPD_Output, TEXT("QuestDeactivated"), DeactivatedOut);
+}
+
 void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -412,43 +419,7 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 	
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, bShowDeactivationPins))
 	{
-		Modify();
-		UEdGraphPin** Deactivation = Pins.FindByPredicate([](const UEdGraphPin* Pin)
-		{
-			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestDeactivated");
-		});
-		UEdGraphPin* DeactivationPin = Deactivation ? *Deactivation : nullptr;
-
-		if (bShowDeactivationPins)
-		{
-			if (UEdGraphPin* Pin = DeactivationPin)
-			{
-				Pin->bOrphanedPin = false;
-			}
-			else
-			{
-				CreatePin(EGPD_Output, TEXT("QuestDeactivated"), TEXT("Deactivated"));
-			}
-		}
-		else
-		{
-			if (UEdGraphPin* Pin = DeactivationPin)
-			{
-				if (Pin->LinkedTo.Num() > 0)
-				{
-					Pin->bOrphanedPin = true;
-				}
-				else
-				{
-					Pin->BreakAllPinLinks(); RemovePin(Pin);
-				}
-			}
-		}
-
-		if (UEdGraph* Graph = GetGraph())
-		{
-			Graph->NotifyGraphChanged();
-		}
+		SyncDeactivationPin();
 	}
 }
 

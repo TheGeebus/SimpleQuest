@@ -4,6 +4,8 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
 #include "ToolMenu.h"
 #include "GraphEditorActions.h"
+#include "ScopedTransaction.h"
+#include "SimpleQuestLog.h"
 
 TArray<FName> UQuestlineNode_PrerequisiteVariadicBase::MakeConditionPinNames(int32 Count)
 {
@@ -33,7 +35,7 @@ void UQuestlineNode_PrerequisiteVariadicBase::GetNodeContextMenuActions(UToolMen
 	const FString NodeTitle = GetNodeTitle(ENodeTitleType::MenuTitle).ToString();
 	UQuestlineNode_PrerequisiteVariadicBase* MutableThis = const_cast<UQuestlineNode_PrerequisiteVariadicBase*>(this);
 
-	FToolMenuSection& Section = Menu->AddSection(TEXT("PrereqVariadicNode"), FText::FromString(TEXT("Prerequisite")));
+	FToolMenuSection& Section = FindOrAddPrerequisiteMenuSection(Menu);
 	Section.AddMenuEntry(
 		TEXT("AddConditionPin"),
 		FText::FromString(TEXT("Add Condition Pin")),
@@ -60,8 +62,17 @@ void UQuestlineNode_PrerequisiteVariadicBase::GetNodeContextMenuActions(UToolMen
 
 void UQuestlineNode_PrerequisiteVariadicBase::AddConditionPin()
 {
+	// One undo step for every caller (the menu entry, the + button). Modify() comes before the count changes, because undo
+	// restores the node as it stood at its first Modify() in the transaction; the pin sync's own Modify() would capture the
+	// new count alongside the old pins.
+	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "AddConditionPin_Undo", "Add Condition Pin"));
+	Modify();
+
 	++ConditionPinCount;
 	SyncConditionPins();
+
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("UQuestlineNode_PrerequisiteVariadicBase::AddConditionPin: %s node '%s' now has %d condition pins."),
+		*GetNodeTitle(ENodeTitleType::MenuTitle).ToString(), *GetName(), ConditionPinCount);
 }
 
 void UQuestlineNode_PrerequisiteVariadicBase::SyncConditionPins()
@@ -86,6 +97,11 @@ void UQuestlineNode_PrerequisiteVariadicBase::RemoveConditionPin(UEdGraphPin* Pi
 		}
 	}
 	if (RemoveIndex == INDEX_NONE) return;
+
+	// One undo step, opened only once there is something to remove. Modify() comes first for the same reason as in
+	// AddConditionPin: with no wires to break, nothing else records the node before the count drops.
+	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "RemoveConditionPin_Undo", "Remove Condition Pin"));
+	Modify();
 
 	// Save the surviving pins' connections, keyed by the index each will have after the removal
 	TMap<int32, TArray<UEdGraphPin*>> ShiftedConnections;
@@ -121,5 +137,8 @@ void UQuestlineNode_PrerequisiteVariadicBase::RemoveConditionPin(UEdGraphPin* Pi
 			}
 		}
 	}
+	
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("UQuestlineNode_PrerequisiteVariadicBase::RemoveConditionPin: %s node '%s' removed condition %s; %d remain."),
+		*GetNodeTitle(ENodeTitleType::MenuTitle).ToString(), *GetName(), *GetConditionPinLabel(RemoveIndex).ToString(), ConditionPinCount);
 }
 

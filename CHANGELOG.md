@@ -42,6 +42,18 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   flagged even while the questline has an Exit with no outcome chosen yet; the
   compile already refused one that held rewards.
 
+- **Adding or removing a condition pin on an AND or OR node can now be
+  undone.** Neither edit was recorded for undo, so Ctrl+Z skipped it and undid
+  the edit before it instead. Each is now one undo step, whether it was made
+  from the right-click menu or the node's + button. Undoing a removal brings
+  the pin back and returns the wires on the pins after it, which the removal
+  had renumbered, to where they were.
+
+- **The AND and OR right-click menu shows one Prerequisite heading.** It
+  showed two: one over Examine Prerequisite Expression, and a second over Add
+  Condition Pin and Remove Condition Pin. All three entries are now under one
+  heading.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

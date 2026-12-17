@@ -30,10 +30,11 @@ public:
 	void RemoveConditionPin(UEdGraphPin* PinToRemove);
 
 	/**
-	 * Re-sync the Condition_N input pins to the current ConditionPinCount. Used by the import to rebuild pins after
-	 * ConditionPinCount is restored onto a node allocated with the default count.
+	 * Re-sync the Condition_N input pins to the current ConditionPinCount. Used by refresh, and by the import to rebuild pins
+	 * after ConditionPinCount is restored onto a node allocated with the default count.
 	 */
 	void SyncConditionPins();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncConditionPins(); }
 
 	FORCEINLINE int32 GetConditionPinCount() const { return ConditionPinCount; }
 

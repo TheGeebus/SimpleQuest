@@ -39,12 +39,31 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Comment box: type a note and press Enter, and it shows in a bubble above
   the node. Both are one undo step.
 
+- **Refresh Nodes rebuilds a node's pins from its settings.** Right-click a
+  node, or several selected nodes, for Refresh Nodes. Each node's pins are
+  rebuilt to match its current settings, and a Linked Questline node's to
+  match the questline it links to, so an outcome added or removed there
+  shows up without compiling first. A pin the node no longer needs is
+  removed if nothing is wired to it. If something is, the pin stays, marked
+  stale, with its wires, so no wire disappears without you seeing it; Remove
+  Stale Pins clears those. Blueprint's Refresh Nodes drops such a pin and its
+  wires. The refresh is one undo step.
+
+- **Delete, Cut, Copy, Duplicate, and Break Node Links are on the node
+  right-click menu.** They sit under Node Actions with Refresh Nodes and
+  Goto Definition, as on a Blueprint node. Delete, Cut, Copy, and Duplicate
+  already worked from the keyboard.
+
 ### Changed
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
   right-click menu now puts the comment around the selected nodes, as the C
   key does. Only with nothing selected does it place the comment where you
   clicked. It used to place an empty comment at the click either way.
+
+- **Pasted and duplicated nodes have their pins refreshed.** Each pasted
+  node gets the same pin refresh as Refresh Nodes. A stale pin whose wires
+  didn't come along with the copy is left behind.
 
 ### Fixes
 

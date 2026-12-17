@@ -710,10 +710,12 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 			// A saved draft can retarget the same wrapper GUID without republishing it. Confirm the
 			// candidate against the children frozen in the compiled placement, not merely the wrapper's pin.
 			TSet<FGuid> PublishedChildren;
-			const FString PlacementPrefix = Key + TEXT(".");
-			for (const auto& [ChildTag, Child] : Parent->GetCompiledNodes())
+			// Steps and utilities have different lookup keys. Both store the same
+			// identity derived from the authored node and its enclosing placement.
+			for (const auto& Compiled : Parent->GetCompiledNodes())
 			{
-				if (!Child || !ChildTag.ToString().StartsWith(PlacementPrefix)) continue;
+				const auto* Child = Compiled.Value.Get();
+				if (!Child) continue;
 				const FGuid Authored = Child->GetAuthoredNodeGuid();
 				if (Authored.IsValid() && Child->GetQuestGuid() == CombineGuids(Placement->GetQuestGuid(), Authored))
 					PublishedChildren.Add(Authored);

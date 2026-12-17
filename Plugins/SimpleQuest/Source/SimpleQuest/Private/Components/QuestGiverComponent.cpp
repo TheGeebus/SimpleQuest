@@ -18,6 +18,7 @@
 #include "GameplayTagsManager.h"
 #include "Quests/Types/QuestObjectiveActivationParams.h"
 #include "Serialization/Archive.h"
+#include "Serialization/CustomVersion.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
@@ -25,6 +26,12 @@
 #include "Utilities/QuestTagComposer.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
+namespace
+{
+	const FGuid OfferFormat(0x671AFDF3, 0x9BB749A0, 0x902F42DA, 0x9112B574);
+	constexpr int32 OrderedOffers = 1;
+	const FCustomVersionRegistration RegisterOfferFormat(OfferFormat, OrderedOffers, TEXT("SimpleQuest.OfferOrder"));
+}
 
 UQuestGiverComponent::UQuestGiverComponent()
 {
@@ -34,14 +41,33 @@ UQuestGiverComponent::UQuestGiverComponent()
 
 void UQuestGiverComponent::Serialize(FArchive& Ar)
 {
+	Ar.UsingCustomVersion(OfferFormat);
 	// The runtime container is also writable by native subclasses. Persist its order explicitly:
 	// tag container equality ignores order when computing a Blueprint delta against the parent.
 	if (Ar.IsSaving() && Ar.IsPersistent()) SerializedOfferOrder = GetOfferOrder();
+	// A dev map has only the tag container. Early ordered maps have an array
+	// but no version. Do not confuse a template array with an instance delta:
+	// the template's current order is already present in its runtime container.
+	const bool bLegacyLoad = Ar.IsPersistent() && Ar.IsLoading() && Ar.CustomVer(OfferFormat) < OrderedOffers;
+	if (bLegacyLoad) SerializedOfferOrder.Reset();
 	Super::Serialize(Ar);
 	if (!Ar.IsPersistent() || !Ar.IsLoading()) return;
 
-	// Before an order was stored, the only sequence available is the one the archive returned.
-	if (SerializedOfferOrder.IsEmpty()) SerializedOfferOrder = QuestTagsToGive.GetGameplayTagArray();
+	// A stored permutation wins even when membership is unchanged. Otherwise
+	// inherit the loaded container, including an explicit empty instance override.
+	if (bLegacyLoad && SerializedOfferOrder.IsEmpty())
+	{
+		SerializedOfferOrder = GetOfferOrder();
+		return;
+	}
+	RebuildOfferIndex();
+}
+
+void UQuestGiverComponent::PostApplyToComponent()
+{
+	Super::PostApplyToComponent();
+	// Construction scripts reapply editable instance overrides after duplicating
+	// the template. That property pass bypasses Serialize and skips the runtime index.
 	RebuildOfferIndex();
 }
 

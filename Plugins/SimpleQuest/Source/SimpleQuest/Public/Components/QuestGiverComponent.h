@@ -282,6 +282,7 @@ public:
 	FGameplayTagContainer GetRegisteredQuestTagsToGive() const;
 
 	virtual void Serialize(FArchive& Ar) override;
+	virtual void PostApplyToComponent() override;
 
 protected:
 	virtual void PerformDeferredRegistration() override;

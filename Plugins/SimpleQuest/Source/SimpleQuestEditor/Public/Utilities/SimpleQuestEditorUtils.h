@@ -108,6 +108,13 @@ public:
 	 * after the Rename.
 	 */
 	static void NotifyGraphAndDescendants(UEdGraph* Graph);
+	
+	/**
+	 * True when Graph is RootGraph, or the inner graph of a Quest node that is itself in a graph reachable from RootGraph: one
+	 * the designer could reach by opening Quest nodes from the root. A deleted Quest node, and the graph inside it, stay alive
+	 * in the undo history, so a graph that still exists can still be unreachable.
+	 */
+	static bool IsGraphReachableFromRoot(const UEdGraph* Graph, const UEdGraph* RootGraph);
 
 	/**
 	 * Collects unique OutcomeTags from all Exit nodes in a graph. Returns the tag names suitable for passing directly to SyncPinsByCategory.

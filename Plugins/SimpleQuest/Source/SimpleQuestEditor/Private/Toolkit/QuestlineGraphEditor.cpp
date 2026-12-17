@@ -134,11 +134,11 @@ FQuestlineGraphEditor::~FQuestlineGraphEditor()
 
     if (GEditor) GEditor->UnregisterForUndo(this);
     
-    for (int32 i = 0; i < GraphBackwardStack.Num(); ++i)
+    for (const TPair<TWeakObjectPtr<UEdGraph>, FDelegateHandle>& Entry : GraphChangedHandles)
     {
-        if (GraphBackwardStack[i])
+        if (UEdGraph* Graph = Entry.Key.Get())
         {
-            GraphBackwardStack[i]->RemoveOnGraphChangedHandler(GraphChangedHandles[i]);
+            Graph->RemoveOnGraphChangedHandler(Entry.Value);
         }
     }
 
@@ -362,6 +362,18 @@ void FQuestlineGraphEditor::UnregisterTabSpawners(const TSharedRef<FTabManager>&
 
 void FQuestlineGraphEditor::PostUndo(bool bSuccess)
 {
+    // An undo can take away the graph on screen: undoing a Quest node's placement while inside it, for one, which leaves that
+    // graph flagged as garbage with no schema. Its panel must not be asked to refresh, so check this first. Step back to the
+    // nearest graph that can still be shown (the root always can); NavigateTo builds that graph a fresh panel, so it needs no
+    // refresh either. The graph left behind moves to the forward stack, so a redo that restores it lets Forward reach it again.
+    if (!GraphBackwardStack.IsEmpty() && !CanShowHistoryEntry(GraphBackwardStack.Last()))
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Questline editor '%s': an undo or redo took away the graph on screen; stepping back."),
+            *QuestlineGraph->GetName());
+        NavigateBack();
+        return;
+    }
+
     // Force the current graph panel to rebuild its node widgets after any undo. UE's per-UObject PostEditUndo
     // mechanism is fine for nodes that inherit from UQuestlineNodeBase (they explicitly broadcast NotifyGraphChanged),
     // but third-party node classes like UEdGraphNode_Comment don't, so their widgets can linger after the underlying
@@ -563,15 +575,18 @@ void FQuestlineGraphEditor::BindGraphCommands()
 void FQuestlineGraphEditor::DeleteSelectedNodes()
 {
     if (!GraphEditorWidget.IsValid()) return;
+    const TSharedPtr<SGraphEditor> GraphEd = GraphEditorWidget->GetGraphEditor();
+    if (!GraphEd.IsValid()) return;
 
-    UEdGraph* CurrentGraph = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last();
+    // The selection belongs to the graph the widget shows, so that is the graph to delete from, as Paste and Create Comment do.
+    UEdGraph* CurrentGraph = GraphEd->GetCurrentGraph();
     if (!CurrentGraph) return;
 
     const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "DeleteSelectedNodes", "Delete Selected Nodes"));
 
     CurrentGraph->Modify();
 
-    for (UObject* Obj : GraphEditorWidget->GetGraphEditor()->GetSelectedNodes())
+    for (UObject* Obj : GraphEd->GetSelectedNodes())
     {
         UEdGraphNode* Node = Cast<UEdGraphNode>(Obj);
         if (Node && Node->CanUserDeleteNode())
@@ -2073,7 +2088,12 @@ void FQuestlineGraphEditor::NavigateTo(UEdGraph* Graph)
 {
     if (!bIsNavigatingHistory) GraphForwardStack.Empty();
     GraphBackwardStack.Add(Graph);
-    GraphChangedHandles.Add(Graph->AddOnGraphChangedHandler(FOnGraphChanged::FDelegate::CreateSP(this, &FQuestlineGraphEditor::OnGraphChanged)));
+
+    // One handler per graph, however many times it appears in the history; all are removed in the destructor.
+    if (!GraphChangedHandles.Contains(Graph))
+    {
+        GraphChangedHandles.Add(Graph, Graph->AddOnGraphChangedHandler(FOnGraphChanged::FDelegate::CreateSP(this, &FQuestlineGraphEditor::OnGraphChanged)));
+    }
 
     TSharedRef<SQuestlineGraphPanel> Panel = SNew(SQuestlineGraphPanel, Graph, GraphEditorCommands).GraphEvents(MakeGraphEvents());
     GraphEditorWidget = Panel;
@@ -2092,7 +2112,7 @@ void FQuestlineGraphEditor::NavigateToContentNode(const FGuid& ContentGuid)
 
 void FQuestlineGraphEditor::NavigateToEntry()
 {
-    UEdGraph* CurrentGraph = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last();
+    UEdGraph* CurrentGraph = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last().Get();
     if (CurrentGraph != QuestlineGraph->QuestlineEdGraph)
         NavigateTo(QuestlineGraph->QuestlineEdGraph);
 
@@ -2112,7 +2132,7 @@ void FQuestlineGraphEditor::NavigateToLocation(UEdGraph* HostGraph, UEdGraphNode
 {
     if (!HostGraph || !EdNode) return;
 
-    UEdGraph* CurrentGraph = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last();
+    UEdGraph* CurrentGraph = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last().Get();
 
     if (HostGraph != CurrentGraph)
     {
@@ -2125,15 +2145,58 @@ void FQuestlineGraphEditor::NavigateToLocation(UEdGraph* HostGraph, UEdGraphNode
         GraphEditorWidget->JumpToNodeWhenReady(EdNode);
 }
 
+bool FQuestlineGraphEditor::CanShowHistoryEntry(const TWeakObjectPtr<UEdGraph>& Entry) const
+{
+    return FSimpleQuestEditorUtilities::IsGraphReachableFromRoot(Entry.Get(), QuestlineGraph->QuestlineEdGraph);
+}
+
+bool FQuestlineGraphEditor::CanNavigateBack() const
+{
+    // The top of the back stack is the graph on screen; Back goes to the nearest entry under it that can still be shown.
+    for (int32 Index = GraphBackwardStack.Num() - 2; Index >= 0; --Index)
+    {
+        if (CanShowHistoryEntry(GraphBackwardStack[Index])) return true;
+    }
+    return CrossAssetBackEditor.IsValid();
+}
+
+bool FQuestlineGraphEditor::CanNavigateForward() const
+{
+    for (int32 Index = GraphForwardStack.Num() - 1; Index >= 0; --Index)
+    {
+        if (CanShowHistoryEntry(GraphForwardStack[Index])) return true;
+    }
+    return false;
+}
+
+void FQuestlineGraphEditor::LogSkippedHistoryEntry(const TCHAR* Direction, const TWeakObjectPtr<UEdGraph>& Entry) const
+{
+    UEdGraph* Graph = Entry.Get();
+    UE_LOG(LogSimpleQuest, Verbose, TEXT("Questline editor '%s', %s: skipped '%s' in the history, because %s."),
+        *QuestlineGraph->GetName(), Direction, Graph ? *GetGraphDisplayName(Graph).ToString() : TEXT("(gone)"),
+        Graph ? TEXT("its Quest node is no longer in the questline") : TEXT("the graph no longer exists"));
+}
+
 void FQuestlineGraphEditor::NavigateBack()
 {
-    if (GraphBackwardStack.Num() > 1)
+    int32 TargetIndex = GraphBackwardStack.Num() - 2;
+    while (TargetIndex >= 0 && !CanShowHistoryEntry(GraphBackwardStack[TargetIndex])) { --TargetIndex; }
+
+    if (TargetIndex >= 0)
     {
-        UEdGraph* Leaving = GraphBackwardStack.Pop();
-        Leaving->RemoveOnGraphChangedHandler(GraphChangedHandles.Pop());
-        GraphForwardStack.Add(Leaving);                                                     // Save for forward navigation
+        // Everything above the target goes onto the forward stack in the order it is passed, the graph being left first, so
+        // Forward retraces the same steps. Entries that can't be shown move too rather than being dropped: undoing the delete
+        // that hid them brings them back within reach. Only a graph that no longer exists at all is dropped.
+        GraphForwardStack.Add(GraphBackwardStack.Pop());
+        while (GraphBackwardStack.Num() > TargetIndex + 1)
+        {
+            const TWeakObjectPtr<UEdGraph> Skipped = GraphBackwardStack.Pop();
+            LogSkippedHistoryEntry(TEXT("Back"), Skipped);
+            if (Skipped.IsValid()) GraphForwardStack.Add(Skipped);
+        }
+        UEdGraph* Target = GraphBackwardStack.Pop().Get();
         TGuardValue<bool> Guard(bIsNavigatingHistory, true);
-        NavigateTo(GraphBackwardStack.Pop());                                         // re-navigate to previous (re-adds it)
+        NavigateTo(Target);                                                                 // re-adds it as the top
     }
     else if (TSharedPtr<FQuestlineGraphEditor> Parent = CrossAssetBackEditor.Pin())
     {
@@ -2144,10 +2207,21 @@ void FQuestlineGraphEditor::NavigateBack()
 
 void FQuestlineGraphEditor::NavigateForward()
 {
-    if (GraphForwardStack.Num() == 0) return;
-    UEdGraph* Next = GraphForwardStack.Pop();
-    TGuardValue Guard(bIsNavigatingHistory, true);
-    NavigateTo(Next);
+    int32 TargetIndex = GraphForwardStack.Num() - 1;
+    while (TargetIndex >= 0 && !CanShowHistoryEntry(GraphForwardStack[TargetIndex])) { --TargetIndex; }
+    if (TargetIndex < 0) return;    // CanNavigateForward is false then, so only a stale command gets here
+
+    // Entries Forward passes over go onto the back stack, under the target NavigateTo is about to push, so Back retraces the
+    // same steps. As in NavigateBack, only a graph that no longer exists at all is dropped.
+    while (GraphForwardStack.Num() > TargetIndex + 1)
+    {
+        const TWeakObjectPtr<UEdGraph> Skipped = GraphForwardStack.Pop();
+        LogSkippedHistoryEntry(TEXT("Forward"), Skipped);
+        if (Skipped.IsValid()) GraphBackwardStack.Add(Skipped);
+    }
+    UEdGraph* Target = GraphForwardStack.Pop().Get();
+    TGuardValue<bool> Guard(bIsNavigatingHistory, true);
+    NavigateTo(Target);
 }
 
 void FQuestlineGraphEditor::OnNodeDoubleClicked(UEdGraphNode* Node)

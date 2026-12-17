@@ -27,7 +27,7 @@ public:
 	 * Removes one condition input and renumbers the ones after it, keeping their wires, as one undo step. Does nothing at the
 	 * minimum of two conditions, or for a pin that isn't one of this node's condition inputs.
 	 */
-	void RemoveConditionPin(UEdGraphPin* PinToRemove);;
+	void RemoveConditionPin(UEdGraphPin* PinToRemove);
 
 	/**
 	 * Re-sync the Condition_N input pins to the current ConditionPinCount. Used by the import to rebuild pins after

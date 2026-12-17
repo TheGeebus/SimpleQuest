@@ -82,10 +82,12 @@ private:
 	// Compile and save graph data layer
 	void CompileQuestlineGraph();
 	void ValidatePrereqTags();
-	virtual void SaveAsset_Execute() override;
 	void ExtendToolbar();
 	void FillToolbar(FToolBarBuilder& ToolbarBuilder);
-
+protected:
+	virtual void SaveAsset_Execute() override;
+	
+private:
 	/**
 	 * Toggles the Details panel between node-selection tracking and a pinned asset view — the Questline Graph's own
 	 * properties (QuestlineID, DisplayName, etc.). Mirror of Blueprint's Class Defaults button. Click to pin; click
@@ -271,12 +273,24 @@ private:
 	TArray<FQuestlineBreadcrumb> BuildBreadcrumbs(UEdGraph* Graph) const;
 	void OnNodeDoubleClicked(UEdGraphNode* Node);
 
-	bool CanNavigateBack() const { return GraphBackwardStack.Num() > 1 || CrossAssetBackEditor.IsValid(); }
-	bool CanNavigateForward() const { return GraphForwardStack.Num() > 0; }
-	
-	TArray<UEdGraph*> GraphBackwardStack;						// backwards-looking stack of opened graphs
-	TArray<UEdGraph*> GraphForwardStack;						// populates when using 'back' button, cleared on NavigateTo
-	TArray<FDelegateHandle> GraphChangedHandles;				// one per graph in stack
+	bool CanNavigateBack() const;
+	bool CanNavigateForward() const;
+
+	/** True when a history entry can still be shown: see FSimpleQuestEditorUtilities::IsGraphReachableFromRoot. */
+	bool CanShowHistoryEntry(const TWeakObjectPtr<UEdGraph>& Entry) const;
+
+	/** Logs, at Verbose, a history entry that Back or Forward passed over because it can't be shown. */
+	void LogSkippedHistoryEntry(const TCHAR* Direction, const TWeakObjectPtr<UEdGraph>& Entry) const;
+
+	/**
+	 * The navigation history; the top of the back stack is the graph on screen. Weak pointers, because a graph in the
+	 * history can be deleted and, once the undo history lets go of it, garbage-collected.
+	 */
+	TArray<TWeakObjectPtr<UEdGraph>> GraphBackwardStack;
+	TArray<TWeakObjectPtr<UEdGraph>> GraphForwardStack;			// populates when using 'back' button, cleared on NavigateTo
+
+	/** One graph-changed handler per graph visited, however often it recurs in the history; all removed in the destructor. */
+	TMap<TWeakObjectPtr<UEdGraph>, FDelegateHandle> GraphChangedHandles;
 	TSharedPtr<SBox> GraphPanelContainer;						// swapped by NavigateTo
 	TSharedPtr<SQuestlineBreadcrumbBar> BreadcrumbBar;			// updated by NavigateTo
 	TWeakPtr<FQuestlineGraphEditor> CrossAssetBackEditor;		// manages navigation to and from linked questline assets 

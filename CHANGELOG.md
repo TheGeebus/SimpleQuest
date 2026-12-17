@@ -54,6 +54,18 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Condition Pin and Remove Condition Pin. All three entries are now under one
   heading.
 
+- **Back and Forward in the questline editor no longer open a deleted Quest
+  node's graph.** The history kept the graph inside a Quest node after the
+  node was deleted, so Back or Forward could open a graph that was no longer
+  part of the questline. Both now skip it, along with any graph nested inside
+  it, and are greyed out when nothing is left to go to. Undoing the delete
+  brings those graphs back within reach.
+
+- **Undoing a Quest node's placement while inside it no longer crashes the
+  editor.** Placing a Quest node, opening it, and pressing Ctrl+Z crashed the
+  editor. The editor now steps back to the graph you were in before. Redo
+  puts the node back, and Forward opens it again.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

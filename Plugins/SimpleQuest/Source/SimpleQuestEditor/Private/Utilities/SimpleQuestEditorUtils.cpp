@@ -251,6 +251,23 @@ void FSimpleQuestEditorUtilities::NotifyGraphAndDescendants(UEdGraph* Graph)
 	}
 }
 
+bool FSimpleQuestEditorUtilities::IsGraphReachableFromRoot(const UEdGraph* Graph, const UEdGraph* RootGraph)
+{
+	// Walk all the way up, not one level: a Quest node still in its parent graph is unreachable all the same when that
+	// parent graph belongs to a Quest node that was deleted.
+	while (Graph)
+	{
+		if (Graph == RootGraph) return true;
+
+		UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Graph->GetOuter());
+		const UEdGraph* ParentGraph = QuestNode ? Cast<UEdGraph>(QuestNode->GetOuter()) : nullptr;
+		if (!ParentGraph || !ParentGraph->Nodes.Contains(QuestNode)) return false;
+
+		Graph = ParentGraph;		
+	}
+	return false;
+}
+
 TArray<FName> FSimpleQuestEditorUtilities::CollectExitOutcomeTagNames(const UEdGraph* Graph)
 {
 	TArray<FName> Result;

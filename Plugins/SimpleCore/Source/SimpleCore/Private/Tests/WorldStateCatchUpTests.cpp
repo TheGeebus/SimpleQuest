@@ -136,7 +136,7 @@ bool FWorldStateCatchUp_DescendantsReachAnyDepth::RunTest(const FString& Paramet
 	TestTrue(TEXT("includes the grandchild"),     Matches.Contains(TAG_CatchUpFixture_Deep));
 	// "SimpleCore.CatchUpFixtureOther" starts with the channel's string but is a sibling, not a descendant. A
 	// string-prefix implementation would wrongly include it; tag matching will not.
-	TestFalse(TEXT("excludes the prefix-sharing sibling"), Matches.Contains(TAG_CatchUpFixture_Unrelated));
+	TestFalse(TEXT("includes the prefix-sharing sibling"), Matches.Contains(TAG_CatchUpFixture_Unrelated));
 	return true;
 }
 
@@ -198,7 +198,7 @@ bool FWorldStateCatchUp_RemovedFactIsExcluded::RunTest(const FString& Parameters
 	TArray<FGameplayTag> Matches;
 	Fixture.WorldState->GetFactsMatching(TAG_CatchUpFixture_Root, ESignalRoutingMode::Descendants, Matches);
 
-	TestFalse(*FString::Printf(TEXT("the removed fact is gone - got [%s]"), *Describe(Matches)),
+	TestFalse(*FString::Printf(TEXT("the removed fact still matches - got [%s]"), *Describe(Matches)),
 		Matches.Contains(TAG_CatchUpFixture_Alpha));
 	TestTrue(TEXT("the surviving fact is still there"), Matches.Contains(TAG_CatchUpFixture_Bravo));
 	return true;

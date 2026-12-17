@@ -18,7 +18,7 @@
 #include "Debug/QuestPIEDebugChannel.h"
 #include "Quests/Types/QuestActivationBlocker.h"
 #include "Styling/SlateStyleRegistry.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 
 namespace PIEOverlay_Style

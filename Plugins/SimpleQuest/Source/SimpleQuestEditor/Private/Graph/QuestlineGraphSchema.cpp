@@ -29,7 +29,7 @@
 #include "Nodes/Utility/QuestlineNode_StartQuestline.h"
 #include "Nodes/Utility/QuestlineNode_DeactivateQuest.h"
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 #include "ConnectionDrawingPolicy.h"
 #include "EdGraphUtilities.h"
 #include "ScopedTransaction.h"

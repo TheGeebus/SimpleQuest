@@ -13,7 +13,7 @@
 #include "Objectives/QuestObjective.h"
 #include "Settings/SimpleQuestSettings.h"
 #include "Utilities/QuestTagComposer.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 #define LOCTEXT_NAMESPACE "K2Node_CompleteObjectiveWithOutcome"
 

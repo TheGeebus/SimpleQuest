@@ -3,6 +3,8 @@
 
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
 
+#include "Utilities/SimpleQuestEditorUtils.h"
+
 #define LOCTEXT_NAMESPACE "QuestlineNode_PrereqGate"
 
 void UQuestlineNode_PrereqGate::AllocateDefaultPins()

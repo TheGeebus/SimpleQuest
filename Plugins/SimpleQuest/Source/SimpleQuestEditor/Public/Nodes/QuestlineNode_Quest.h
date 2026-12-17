@@ -25,6 +25,9 @@ public:
 	virtual void PostPasteNode() override;
 	virtual void PostLoad() override;
 	virtual FString GetDefaultNodeBaseName() const override { return TEXT("NewQuest"); }
+
+	/** Go To Definition and double-click open the inner graph; FQuestlineGraphEditor::OnNodeDoubleClicked does the navigating */
+	virtual bool CanJumpToDefinition() const override { return InnerGraph != nullptr; }
 	
 protected:
 	virtual void NotifyInnerGraphsOfRename() override;

@@ -7,6 +7,45 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The questline editor has the Blueprint editor's node layout commands.**
+  Right-click a node for Organization › Alignment, which lines up, spaces
+  out, or stacks the selected nodes: Align Top, Middle, Bottom, Left, Center,
+  and Right, Straighten Connection(s), Distribute Horizontally and
+  Vertically, and Stack Horizontally and Vertically. Each is one undo step.
+  The align shortcuts work too: Shift+W, Shift+S, Shift+A, and Shift+D align
+  top, bottom, left, and right, and Alt+Shift+W and Alt+Shift+S align middle
+  and center.
+
+- **Ctrl+A selects every node, and F2 renames the selected one.** Ctrl+A
+  selects every node in the graph on screen; inside a Quest node's graph,
+  that is only that graph's nodes. F2 opens the title of the selected node
+  for renaming, on any node with an editable title, such as a Quest, Step,
+  Linked Questline, or comment. If the whole node is in view, the title opens
+  where it is. If any part of it is off screen, the view first centers on the
+  node and returns to 1:1 zoom.
+
+- **Go To Definition opens what a node stands for.** Alt+G, or Goto
+  Definition on a node's right-click menu, opens a Quest node's graph or a
+  Linked Questline node's questline, the same as double-clicking the node.
+  Double-clicking a Linked Questline node now opens the questline it links to
+  in its own editor tab; it used to do nothing. Nodes with nothing to open
+  don't show the entry.
+
+- **Comment entries on the node right-click menu.** With several nodes
+  selected, right-click one of them for Create Comment from Selection, which
+  wraps them in a comment. With one node selected, the menu has a Node
+  Comment box: type a note and press Enter, and it shows in a bubble above
+  the node. Both are one undo step.
+
+### Changed
+
+- **Add Comment wraps the selected nodes.** Add Comment on the graph's
+  right-click menu now puts the comment around the selected nodes, as the C
+  key does. Only with nothing selected does it place the comment where you
+  clicked. It used to place an empty comment at the click either way.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the

@@ -4,7 +4,6 @@
 #pragma once
 
 #include "GameplayTagContainer.h"
-#include "Components/SimpleCoreObserverComponent.h"
 // The SQ_ED_* color macros now live in the settings header; it stays included for code that gets them through this header.
 #include "Settings/SimpleQuestEditorVisualSettings.h"
 
@@ -13,6 +12,7 @@ class UQuestlineNode_Step;
 class UQuestlineNode_ContentBase;
 class UK2Node_CompleteObjectiveWithOutcome; 
 class FQuestlineGraphEditor;
+class SGraphEditor;
 class USimpleCoreObserverComponent;
 
 struct FConnectionParams;
@@ -452,11 +452,24 @@ public:
 	static void NavigateToEdGraphNode(const UEdGraphNode* Node);
 
 	/**
+	 * Returns the FQuestlineGraphEditor toolkit instance currently editing the UQuestlineGraph that contains Graph, from any
+	 * depth of Quest inner graph, or nullptr if no editor is open for that asset.
+	 */
+	static FQuestlineGraphEditor* GetEditorForGraph(const UEdGraph* Graph);
+
+	/**
 	 * Returns the FQuestlineGraphEditor toolkit instance currently editing the node's containing UQuestlineGraph, or nullptr
 	 * if no editor is open for that asset. Walks the node's outer chain to locate the containing graph, then queries
 	 * UAssetEditorSubsystem. Used by UI actions that need to dispatch to the editor (e.g. Group Examiner context-menu pinning).
 	 */
 	static FQuestlineGraphEditor* GetEditorForNode(const UEdGraphNode* Node);
+
+	/**
+	 * Returns the graph editor widget showing Graph right now, or nullptr if Graph isn't the one on screen in its questline's
+	 * editor. A graph's node selection lives in that widget, so the schema asks here for comment sizing and for the node
+	 * menu's selection-dependent entries.
+	 */
+	static TSharedPtr<SGraphEditor> GetGraphEditorShowing(const UEdGraph* Graph);
 
 	/**
 	 * Appends an "Examine Group Connections" menu entry that pins the given node's GroupTag in the Group Examiner panel.

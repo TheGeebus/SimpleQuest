@@ -12,6 +12,7 @@
 #include "ToolMenu.h"
 #include "ToolMenus.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Components/SimpleCoreObserverComponent.h"
 #include "Components/QuestGiverComponent.h"
 #include "Components/QuestObserverComponent.h"
 #include "Components/QuestTriggerComponent.h"
@@ -1933,17 +1934,11 @@ void FSimpleQuestEditorUtilities::NavigateToEdGraphNode(const UEdGraphNode* Node
 	}
 }
 
-FQuestlineGraphEditor* FSimpleQuestEditorUtilities::GetEditorForNode(const UEdGraphNode* Node)
+FQuestlineGraphEditor* FSimpleQuestEditorUtilities::GetEditorForGraph(const UEdGraph* Graph)
 {
-	if (!Node || !Node->GetGraph() || !GEditor) return nullptr;
-
-	UQuestlineGraph* QuestlineGraph = nullptr;
-	for (UObject* Outer = Node->GetGraph(); Outer; Outer = Outer->GetOuter())
-	{
-		QuestlineGraph = Cast<UQuestlineGraph>(Outer);
-		if (QuestlineGraph) break;
-	}
-	if (!QuestlineGraph) return nullptr;
+	// An inner Quest graph's outer chain runs up through its Quest node to the asset, so this finds the asset from any depth
+	UQuestlineGraph* QuestlineGraph = Graph ? Graph->GetTypedOuter<UQuestlineGraph>() : nullptr;
+	if (!QuestlineGraph || !GEditor) return nullptr;
 
 	UAssetEditorSubsystem* EditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 	if (!EditorSubsystem) return nullptr;
@@ -1952,6 +1947,21 @@ FQuestlineGraphEditor* FSimpleQuestEditorUtilities::GetEditorForNode(const UEdGr
 	if (!EditorInstance) return nullptr;
 
 	return static_cast<FQuestlineGraphEditor*>(EditorInstance);
+}
+
+FQuestlineGraphEditor* FSimpleQuestEditorUtilities::GetEditorForNode(const UEdGraphNode* Node)
+{
+	return Node ? GetEditorForGraph(Node->GetGraph()) : nullptr;
+}
+
+TSharedPtr<SGraphEditor> FSimpleQuestEditorUtilities::GetGraphEditorShowing(const UEdGraph* Graph)
+{
+	FQuestlineGraphEditor* Editor = GetEditorForGraph(Graph);
+	if (!Editor) return nullptr;
+
+	TSharedPtr<SGraphEditor> GraphEd = Editor->GetCurrentGraphEditor();
+	if (!GraphEd.IsValid() || GraphEd->GetCurrentGraph() != Graph) return nullptr;
+	return GraphEd;
 }
 
 void FSimpleQuestEditorUtilities::AddExamineGroupConnectionsEntry(FToolMenuSection& Section, UEdGraphNode* Node, FGameplayTag GroupTag)

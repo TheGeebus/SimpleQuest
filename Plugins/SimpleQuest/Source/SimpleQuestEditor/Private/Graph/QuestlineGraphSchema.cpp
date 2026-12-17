@@ -33,6 +33,12 @@
 #include "ConnectionDrawingPolicy.h"
 #include "EdGraphUtilities.h"
 #include "ScopedTransaction.h"
+#include "EdGraphNode_Comment.h"
+#include "GraphEditor.h"
+#include "GraphEditorActions.h"
+#include "SimpleQuestLog.h"
+#include "ToolMenu.h"
+#include "Utilities/SimpleQuestEditorUtils.h"
 
 #include "Types/QuestPinRole.h"
 
@@ -482,7 +488,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 				{
 					return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW,
 						NSLOCTEXT("SimpleQuestEditor", "SelfPrerequisite",
-						"This prerequisite expression includes an outcome from this quest — a quest cannot require its own completion"));
+						"This prerequisite expression includes an outcome from this quest - a quest cannot require its own completion"));
 				}
 			}
 			return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
@@ -499,7 +505,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 		if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestDeactivate")))
 		{
 			return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqDeactivateConflict",
-				"An upstream source of this wire already deactivates this node — a signal cannot be both a prerequisite and a deactivation trigger"));
+				"An upstream source of this wire already deactivates this node - a signal cannot be both a prerequisite and a deactivation trigger"));
 		}
 
 		// Sibling dedupe: reject if any sibling condition input on this node already carries this outcome, directly or
@@ -543,12 +549,12 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateDeactivationConnection(con
     	if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestActivation")))
     	{
     		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "ActivateDeactivateConflict",
-    			"An upstream source of this wire already activates this node — the same signal cannot both activate and deactivate it"));
+    			"An upstream source of this wire already activates this node - the same signal cannot both activate and deactivate it"));
     	}
     	if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestPrerequisite")))
     	{
     		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqDeactivateConflict",
-    			"An upstream source of this wire is already a prerequisite for this node — a signal cannot be both a prerequisite and a deactivation trigger"));
+    			"An upstream source of this wire is already a prerequisite for this node - a signal cannot be both a prerequisite and a deactivation trigger"));
     	}
 	    return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
 	}
@@ -565,7 +571,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateDeactivationConnection(con
 		if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestDeactivate")))
 		{
 			return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "ActivateDeactivateConflict",
-				   "This signal already deactivates this node — the same signal cannot both activate and deactivate it"));
+				   "This signal already deactivates this node - the same signal cannot both activate and deactivate it"));
 		}
 		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
 	}
@@ -607,12 +613,12 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateKnotConnection(const UEdGr
 	        if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestActivation")))
 	        {
 	            return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "ActivateDeactivateConflict",
-	                   "An upstream source of this wire already activates this node — the same signal cannot both activate and deactivate it"));
+	                   "An upstream source of this wire already activates this node - the same signal cannot both activate and deactivate it"));
 	        }
 	        if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestPrerequisite")))
 	        {
 	            return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqDeactivateConflict",
-	                   "An upstream source of this wire is already a prerequisite for this node — a signal cannot be both a prerequisite and a deactivation trigger"));
+	                   "An upstream source of this wire is already a prerequisite for this node - a signal cannot be both a prerequisite and a deactivation trigger"));
 	        }
 	    }
 	    else if (InputCat == TEXT("QuestPrerequisite"))
@@ -620,7 +626,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateKnotConnection(const UEdGr
 	        if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestDeactivate")))
 	        {
 	            return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqDeactivateConflict",
-	                   "An upstream source of this wire already deactivates this node — a signal cannot be both a prerequisite and a deactivation trigger"));
+	                   "An upstream source of this wire already deactivates this node - a signal cannot be both a prerequisite and a deactivation trigger"));
 	        }
 	    }
 	}
@@ -671,9 +677,9 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateKnotConnection(const UEdGr
 
 bool UQuestlineGraphSchema::IsAnyOutcomeSource(const UEdGraphPin* Pin)
 {
-	// Unconditional source sentinels — content nodes' "Any Outcome" (per-node) and Entry nodes' "Entered" (per-graph). Both
+	// Unconditional source sentinels - content nodes' "Any Outcome" (per-node) and Entry nodes' "Entered" (per-graph). Both
 	// fire unconditionally when their owning node activates, so collision behavior and prereq-eligibility are identical. The
-	// role enum unifies both names under AnyOutcomeOut — schema treats them uniformly.
+	// role enum unifies both names under AnyOutcomeOut - schema treats them uniformly.
 	return UQuestlineNodeBase::GetPinRoleOf(Pin) == EQuestPinRole::AnyOutcomeOut;
 }
 
@@ -1163,7 +1169,7 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
     	}
 
     	// Group setter inputs accept QuestActivation too (Activate_N on activation setters, Condition_N on prereq setters),
-    	// but we only allow the Activate_N case from Entry — Entry firing is an activation signal, not a prereq condition.
+    	// but we only allow the Activate_N case from Entry - Entry firing is an activation signal, not a prereq condition.
     	const bool bSetterActivateInput = bIsGroupSetter
 			&& InputPin->PinType.PinCategory == TEXT("QuestActivation");
 		if (!bSetterActivateInput && UQuestlineNodeBase::GetPinRoleOf(InputPin) != EQuestPinRole::ExecIn)
@@ -1361,7 +1367,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
 	        NSLOCTEXT("SimpleQuestEditor", "PrereqCategory", "Prerequisite"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleEntry", "Add Prerequisite Rule Entry"),
-			NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleEntryTooltip", "Defines a named rule — its Enter expression publishes a boolean under the rule's tag."),
+			NSLOCTEXT("SimpleQuestEditor", "AddPrereqRuleEntryTooltip", "Defines a named rule - its Enter expression publishes a boolean under the rule's tag."),
 	        0));
 	    Action->NodeTemplate = NewObject<UQuestlineNode_PrerequisiteRuleEntry>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
 	    ContextMenuBuilder.AddAction(Action);
@@ -1441,7 +1447,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 			NSLOCTEXT("SimpleQuestEditor", "AddAddFact", "Add Facts"),
 			NSLOCTEXT("SimpleQuestEditor", "AddAddFactTooltip",
 				"Add one or more facts to the WorldState when this node activates, then forward. Lets a questline "
-				"publish state into SimpleCore's quest-agnostic fact registry — consumers anywhere in the project "
+				"publish state into SimpleCore's quest-agnostic fact registry - consumers anywhere in the project "
 				"(UI, AI, audio, game-state systems) can react via FWorldStateFactAddedEvent or HasFact without "
 				"knowing anything about quests."),
 			0));
@@ -1467,7 +1473,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 			NSLOCTEXT("SimpleQuestEditor", "AddClearFact", "Clear Facts"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearFactTooltip",
 				"Fully remove one or more facts from the WorldState when this node activates (regardless of "
-				"ref-count), then forward. Use for hard resets where Remove Fact's decrement semantic is wrong — "
+				"ref-count), then forward. Use for hard resets where Remove Fact's decrement semantic is wrong - "
 				"e.g., 'the door is permanently unlocked now, drop the fact whatever its ref-count.'"),
 			0));
 		Action->NodeTemplate = NewObject<UQuestlineNode_ClearFact>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
@@ -1481,7 +1487,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 			NSLOCTEXT("SimpleQuestEditor", "AddRewardTooltip",
 				"Grant one or more rewards when this node activates, then forward. Each reward is a configured adapter "
 				"that computes its grant and publishes it on its reward-type channel; recipient components subscribed "
-				"to that type react. Fire-when-reached — the node has no lifecycle of its own."),
+				"to that type react. Fire-when-reached - the node has no lifecycle of its own."),
 			0));
 		Action->NodeTemplate = NewObject<UQuestlineNode_Reward>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
 		ContextMenuBuilder.AddAction(Action);
@@ -1509,22 +1515,99 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 		ContextMenuBuilder.AddAction(Action);
 	}
 	
-	// Add Comment — only when no pin is being dragged (comments don't participate in wiring).
+	// Add Comment - only when no pin is being dragged (comments don't participate in wiring). The same action as the C key and
+	// Create Comment from Selection, so it wraps the selected nodes when there are any.
 	if (!ContextMenuBuilder.FromPin)
 	{
-		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
-			FText::GetEmpty(),
-			NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
-			NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box to group and annotate nodes"),
-			0));
-		Action->NodeTemplate = NewObject<UEdGraphNode_Comment>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
-		ContextMenuBuilder.AddAction(Action);
+		ContextMenuBuilder.AddAction(GetCreateCommentAction());
 	}
 }
 
 void UQuestlineGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
-	// Node-specific context menu actions go here
+	// Entries for a right-clicked node (not a pin), named and laid out as the Blueprint editor's. FQuestlineGraphEditor::
+	// BindGraphCommands maps the commands; the section names match the engine's, for menu extenders.
+	if (!Menu || !Context || !Context->Node || Context->Pin) return;
+
+	// The same action as double-clicking, for a node with something to open (a Quest's inner graph, a Linked Questline's asset)
+	if (Context->Node->CanJumpToDefinition())
+	{
+		FToolMenuSection& NodeActions = Menu->AddSection("EdGraphSchemaNodeActions", NSLOCTEXT("SimpleQuestEditor", "NodeActionsHeader", "Node Actions"));
+		NodeActions.AddMenuEntry(FGraphEditorCommands::Get().GoToDefinition);
+	}
+
+	FToolMenuSection& Organization = Menu->AddSection("EdGraphSchemaOrganization", NSLOCTEXT("SimpleQuestEditor", "OrganizationHeader", "Organization"));
+	Organization.AddSubMenu("Alignment", NSLOCTEXT("SimpleQuestEditor", "AlignmentHeader", "Alignment"), FText(),
+		FNewToolMenuDelegate::CreateLambda([](UToolMenu* AlignmentMenu)
+		{
+			FToolMenuSection& Align = AlignmentMenu->AddSection("EdGraphSchemaAlignment", NSLOCTEXT("SimpleQuestEditor", "AlignHeader", "Align"));
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesTop);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesMiddle);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesBottom);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesLeft);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesCenter);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().AlignNodesRight);
+			Align.AddMenuEntry(FGraphEditorCommands::Get().StraightenConnections);
+
+			FToolMenuSection& Distribute = AlignmentMenu->AddSection("EdGraphSchemaDistribution",
+				NSLOCTEXT("SimpleQuestEditor", "DistributionHeader", "Distribution"));
+			Distribute.AddMenuEntry(FGraphEditorCommands::Get().DistributeNodesHorizontally);
+			Distribute.AddMenuEntry(FGraphEditorCommands::Get().DistributeNodesVertically);
+
+			FToolMenuSection& Stack = AlignmentMenu->AddSection("EdGraphSchemaStack", NSLOCTEXT("SimpleQuestEditor", "StackHeader", "Stack"));
+			Stack.AddMenuEntry(FGraphEditorCommands::Get().StackNodesHorizontally);
+			Stack.AddMenuEntry(FGraphEditorCommands::Get().StackNodesVertically);
+		}));
+}
+
+namespace
+{
+	/**
+	 * The one comment action, shared by the background menu's Add Comment, the node menu's Create Comment from Selection, and
+	 * the C key. Like the Blueprint editor's, it wraps the selected nodes of the graph on screen, or places a default-sized
+	 * comment at Location when none are selected.
+	 */
+	struct FQuestlineSchemaAction_NewComment : public FEdGraphSchemaAction
+	{
+		using FEdGraphSchemaAction::FEdGraphSchemaAction;
+		using FEdGraphSchemaAction::PerformAction;	// keeps the base's other overloads visible
+
+		virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode = true) override
+		{
+			UEdGraphNode_Comment* CommentTemplate = NewObject<UEdGraphNode_Comment>();
+			FVector2f SpawnLocation = Location;
+
+			FSlateRect Bounds;
+			const TSharedPtr<SGraphEditor> GraphEd = FSimpleQuestEditorUtilities::GetGraphEditorShowing(ParentGraph);
+			const bool bWrapsSelection = GraphEd.IsValid() && GraphEd->GetBoundsForSelectedNodes(Bounds, 50.f);
+			if (bWrapsSelection)
+			{
+				CommentTemplate->SetBounds(Bounds);
+				SpawnLocation = FVector2f(CommentTemplate->NodePosX, CommentTemplate->NodePosY);
+			}
+
+			const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "CreateCommentNode", "Create Comment"));
+			UEdGraphNode_Comment* Comment =
+				FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate<UEdGraphNode_Comment>(ParentGraph, CommentTemplate, SpawnLocation, bSelectNewNode);
+			UE_LOG(LogSimpleQuest, Verbose, TEXT("Comment: placed '%s' %s."), *GetNameSafe(Comment),
+				bWrapsSelection ? TEXT("around the selected nodes") : TEXT("at the cursor"));
+			return Comment;
+		}
+	};
+}
+
+TSharedPtr<FEdGraphSchemaAction> UQuestlineGraphSchema::GetCreateCommentAction() const
+{
+	return MakeShared<FQuestlineSchemaAction_NewComment>(FText::GetEmpty(), NSLOCTEXT("SimpleQuestEditor", "AddComment", "Add Comment..."),
+		NSLOCTEXT("SimpleQuestEditor", "AddCommentTooltip", "Create a comment box around the selected nodes, or at the cursor when none are selected"), 0);
+}
+
+int32 UQuestlineGraphSchema::GetNodeSelectionCount(const UEdGraph* Graph) const
+{
+	// The engine's node menu offers Node Comment for one selected node and Create Comment from Selection for several, but only
+	// when the schema reports the selection. It lives in the graph editor showing this graph.
+	const TSharedPtr<SGraphEditor> GraphEd = FSimpleQuestEditorUtilities::GetGraphEditorShowing(Graph);
+	return GraphEd.IsValid() ? GraphEd->GetSelectedNodes().Num() : 0;
 }
 
 FLinearColor UQuestlineGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const
@@ -1571,7 +1654,7 @@ bool UQuestlineGraphSchema::TryCreateConnection(UEdGraphPin* A, UEdGraphPin* B) 
         		return bOk;
         	}
 
-            // Run full connection validation before placing anything — the self-loop guard inside CanCreateConnection runs
+            // Run full connection validation before placing anything - the self-loop guard inside CanCreateConnection runs
             // dedupe via CheckDuplicateSources, so an AnyOutcome-vs-specific collision on the node's own Activate will be caught here
             // rather than after knot placement.
             const FPinConnectionResponse Response = CanCreateConnection(OutputPin, InputPin);
@@ -1619,7 +1702,7 @@ bool UQuestlineGraphSchema::TryCreateConnection(UEdGraphPin* A, UEdGraphPin* B) 
         		return bOk;
         	}
 
-            // No existing arch — build one.
+            // No existing arch - build one.
             const float NodeWidth = 200.f;
             const float KnotOffset = 60.f;
 
@@ -1660,7 +1743,7 @@ bool UQuestlineGraphSchema::TryCreateConnection(UEdGraphPin* A, UEdGraphPin* B) 
 	return bOk;
 }
 
-// File-local storage — never crosses DLL boundaries
+// File-local storage - never crosses DLL boundaries
 static TFunction<FConnectionDrawingPolicy*(int32, int32, float, const FSlateRect&, FSlateWindowElementList&, UEdGraph*)>
 	GENPolicyFactory = nullptr;
 

@@ -57,7 +57,13 @@ public:
 
 	/** Clears the active graph panel's hover-highlight set. */
 	void ClearNodeHighlight();
-	
+
+	/**
+	 * The graph editor widget on screen. Looked up on every use, because NavigateTo replaces the panel, and the graph editor
+	 * inside it, with each graph it opens.
+	 */
+	TSharedPtr<SGraphEditor> GetCurrentGraphEditor() const;
+
 private:
 	TSharedRef<SDockTab> SpawnGraphViewportTab(const FSpawnTabArgs& Args);
 	SGraphEditor::FGraphEditorEvents MakeGraphEvents();
@@ -78,7 +84,17 @@ private:
 	bool CanDuplicateNodes() const;
 
 	void OnCreateComment();
-	
+
+	// Align, Distribute, Stack, Select All, Rename, and Go To Definition: the engine implements or defines each, and leaves
+	// mapping them to each editor
+	using FGraphEditorCommand = void (SGraphEditor::*)();
+	void ForwardToGraphEditor(FGraphEditorCommand Function);
+	UEdGraphNode* GetSingleSelectedNode() const;
+	void RenameSelectedNode();
+	bool CanRenameSelectedNode() const;
+	void GoToDefinitionOfSelectedNode();
+	bool CanGoToDefinitionOfSelectedNode() const;
+
 	// Compile and save graph data layer
 	void CompileQuestlineGraph();
 	void ValidatePrereqTags();

@@ -8,6 +8,7 @@
 #include "Toolkit/QuestlineGraphPanel.h"
 #include "Quests/QuestlineGraph.h"
 #include "GraphEditor.h"
+#include "SGraphPanel.h"
 #include "GraphEditorActions.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Utilities/QuestlineGraphCompiler.h"
@@ -531,6 +532,34 @@ void FQuestlineGraphEditor::BindGraphCommands()
         FGraphEditorCommands::Get().CreateComment,
         FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::OnCreateComment));
 
+    // The engine's graph editor implements Align, Distribute, Stack, and Select All (the first three in their own transactions),
+    // but each editor has to map them, as the Blueprint editor does. It maps Straighten Connections itself.
+    const auto MapToGraphEditor = [this](const TSharedPtr<FUICommandInfo>& Command, FGraphEditorCommand Function)
+    {
+        GraphEditorCommands->MapAction(Command, FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::ForwardToGraphEditor, Function));
+    };
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesTop, &SGraphEditor::OnAlignTop);
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesMiddle, &SGraphEditor::OnAlignMiddle);
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesBottom, &SGraphEditor::OnAlignBottom);
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesLeft, &SGraphEditor::OnAlignLeft);
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesCenter, &SGraphEditor::OnAlignCenter);
+    MapToGraphEditor(FGraphEditorCommands::Get().AlignNodesRight, &SGraphEditor::OnAlignRight);
+    MapToGraphEditor(FGraphEditorCommands::Get().DistributeNodesHorizontally, &SGraphEditor::OnDistributeNodesH);
+    MapToGraphEditor(FGraphEditorCommands::Get().DistributeNodesVertically, &SGraphEditor::OnDistributeNodesV);
+    MapToGraphEditor(FGraphEditorCommands::Get().StackNodesHorizontally, &SGraphEditor::OnStackNodesH);
+    MapToGraphEditor(FGraphEditorCommands::Get().StackNodesVertically, &SGraphEditor::OnStackNodesV);
+    MapToGraphEditor(FGenericCommands::Get().SelectAll, &SGraphEditor::SelectAllNodes);
+
+    GraphEditorCommands->MapAction(
+        FGenericCommands::Get().Rename,
+        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::RenameSelectedNode),
+        FCanExecuteAction::CreateSP(this, &FQuestlineGraphEditor::CanRenameSelectedNode));
+
+    GraphEditorCommands->MapAction(
+        FGraphEditorCommands::Get().GoToDefinition,
+        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::GoToDefinitionOfSelectedNode),
+        FCanExecuteAction::CreateSP(this, &FQuestlineGraphEditor::CanGoToDefinitionOfSelectedNode));
+
     GraphEditorCommands->MapAction(
        FQuestlineGraphEditorCommands::Get().CompileQuestlineGraph,
        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::CompileQuestlineGraph));
@@ -728,38 +757,98 @@ bool FQuestlineGraphEditor::CanDuplicateNodes() const
 
 void FQuestlineGraphEditor::OnCreateComment()
 {
-    if (!GraphEditorWidget.IsValid()) return;
-    TSharedPtr<SGraphEditor> Inner = GraphEditorWidget->GetGraphEditor();
-    if (!Inner.IsValid()) return;
+    const TSharedPtr<SGraphEditor> GraphEd = GetCurrentGraphEditor();
+    UEdGraph* Graph = GraphEd.IsValid() ? GraphEd->GetCurrentGraph() : nullptr;
+    if (!Graph || !Graph->GetSchema()) return;
 
-    UEdGraph* Graph = Inner->GetCurrentGraph();
-    if (!Graph) return;
+    // The C key uses the schema's comment action, as the right-click menus do: it wraps the selected nodes, or places a
+    // default-sized comment at the cursor when none are selected
+    if (const TSharedPtr<FEdGraphSchemaAction> Action = Graph->GetSchema()->GetCreateCommentAction())
+    {
+        const FVector2f Location = GraphEd->GetPasteLocation2f();
+        Action->PerformAction(Graph, nullptr, Location);
+    }
+}
 
-    const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "CreateCommentNode", "Create Comment"));
-    Graph->Modify();
+TSharedPtr<SGraphEditor> FQuestlineGraphEditor::GetCurrentGraphEditor() const
+{
+    if (!GraphEditorWidget.IsValid()) return nullptr;
+    return GraphEditorWidget->GetGraphEditor();
+}
 
-    // If nodes are selected, size the new comment to enclose their bounds with standard 50px padding.
-    // Otherwise, spawn a small default-sized comment at the cursor / last paste location.
-    FSlateRect SelBounds;
-    const bool bHasSelection = Inner->GetBoundsForSelectedNodes(SelBounds, 50.0f);
+void FQuestlineGraphEditor::ForwardToGraphEditor(FGraphEditorCommand Function)
+{
+    if (const TSharedPtr<SGraphEditor> GraphEd = GetCurrentGraphEditor())
+    {
+        (GraphEd.Get()->*Function)();
+    }
+}
 
-    const FVector2f SpawnPos = bHasSelection
-        ? FVector2f(SelBounds.Left, SelBounds.Top)
-        : Inner->GetPasteLocation2f();
+UEdGraphNode* FQuestlineGraphEditor::GetSingleSelectedNode() const
+{
+    const TSharedPtr<SGraphEditor> GraphEd = GetCurrentGraphEditor();
+    if (!GraphEd.IsValid() || GraphEd->GetSelectedNodes().Num() != 1) return nullptr;
+    return Cast<UEdGraphNode>(*GraphEd->GetSelectedNodes().CreateConstIterator());
+}
 
-    UEdGraphNode_Comment* Comment = NewObject<UEdGraphNode_Comment>(Graph);
-    Comment->SetFlags(RF_Transactional);
-    Graph->AddNode(Comment, true, true);
-    Comment->CreateNewGuid();
-    Comment->PostPlacedNewNode();
-    Comment->AllocateDefaultPins();
+void FQuestlineGraphEditor::RenameSelectedNode()
+{
+    UEdGraphNode* Node = GetSingleSelectedNode();
+    if (!Node || !Node->GetCanRenameNode()) return;
 
-    Comment->NodePosX = FMath::RoundToInt(SpawnPos.X);
-    Comment->NodePosY = FMath::RoundToInt(SpawnPos.Y);
-    Comment->NodeWidth  = bHasSelection ? FMath::RoundToInt(SelBounds.Right - SelBounds.Left) : 400;
-    Comment->NodeHeight = bHasSelection ? FMath::RoundToInt(SelBounds.Bottom - SelBounds.Top) : 100;
+    const TSharedPtr<SGraphEditor> GraphEd = GetCurrentGraphEditor();
+    const SGraphPanel* Panel = GraphEd->GetGraphPanel();
+    const TSharedPtr<SGraphNode> NodeWidget = Panel ? Panel->GetNodeWidgetFromGuid(Node->NodeGuid) : nullptr;
+    FSlateRect NodeRect;
+    if (!NodeWidget.IsValid() || !GraphEd->GetBoundsForNode(Node, NodeRect, /*Padding*/ 0.f))
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Rename: '%s' has no widget in the graph on screen; its title was not opened."), *Node->GetName());
+        return;
+    }
 
-    Graph->NotifyGraphChanged();
+    // A node wholly on screen opens its title where it is. Any other gets a jump: the view centers on the node, at 1:1 zoom, and
+    // the title opens once the node is in view. The engine's own call for this (IsNodeTitleVisible with a rename, which the
+    // Blueprint editor's F2 also uses) can't serve: its on-screen test passes a node with little more than its top-left corner
+    // in view, and its scroll cancels itself.
+    const FVector2f ViewMin = Panel->PanelCoordToGraphCoord(FVector2f::ZeroVector);
+    const FVector2f PanelSize = Panel->GetTickSpaceGeometry().GetLocalSize();
+    const FVector2f ViewMax = Panel->PanelCoordToGraphCoord(PanelSize);
+    const FSlateRect ViewRect(ViewMin.X, ViewMin.Y, ViewMax.X, ViewMax.Y);
+    const bool bWhollyOnScreen = FSlateRect::IsRectangleContained(ViewRect, NodeRect);
+    UE_LOG(LogSimpleQuest, Verbose, TEXT("Rename: '%s' spans (%.0f, %.0f)-(%.0f, %.0f), the view (%.0f, %.0f)-(%.0f, %.0f): %s."),
+        *Node->GetName(), NodeRect.Left, NodeRect.Top, NodeRect.Right, NodeRect.Bottom, ViewRect.Left, ViewRect.Top, ViewRect.Right,
+        ViewRect.Bottom, bWhollyOnScreen ? TEXT("opening its title where it is") : TEXT("centering the view on it to open its title"));
+
+    if (bWhollyOnScreen)
+    {
+        // The graph panel opens a pending rename on a selected node in view, and this node is both
+        NodeWidget->RequestRename();
+    }
+    else
+    {
+        GraphEd->JumpToNode(Node, /*bRequestRename*/ true, /*bSelectNode*/ true);
+    }
+}
+
+bool FQuestlineGraphEditor::CanRenameSelectedNode() const
+{
+    const UEdGraphNode* Node = GetSingleSelectedNode();
+    return Node && Node->GetCanRenameNode();
+}
+
+void FQuestlineGraphEditor::GoToDefinitionOfSelectedNode()
+{
+    // The same action as double-clicking the node, as in the Blueprint editor
+    if (UEdGraphNode* Node = GetSingleSelectedNode())
+    {
+        OnNodeDoubleClicked(Node);
+    }
+}
+
+bool FQuestlineGraphEditor::CanGoToDefinitionOfSelectedNode() const
+{
+    const UEdGraphNode* Node = GetSingleSelectedNode();
+    return Node && Node->CanJumpToDefinition();
 }
 
 void FQuestlineGraphEditor::CompileQuestlineGraph()
@@ -2226,11 +2315,18 @@ void FQuestlineGraphEditor::NavigateForward()
 
 void FQuestlineGraphEditor::OnNodeDoubleClicked(UEdGraphNode* Node)
 {
+    // A Quest node's definition is its inner graph, which opens in this editor. Any other node with a definition opens it
+    // itself: a Linked Questline opens the linked asset in its own editor. Go To Definition (Alt+G) runs this same path.
     if (UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Node))
     {
         if (QuestNode->GetInnerGraph())
         {
             NavigateTo(QuestNode->GetInnerGraph());
         }
+        return;
+    }
+    if (Node && Node->CanJumpToDefinition())
+    {
+        Node->JumpToDefinition();
     }
 }

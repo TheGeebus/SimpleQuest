@@ -46,6 +46,7 @@
 #include "Events/QuestTriggerResponseEvent.h"
 #include "Events/QuestTriggerSatisfiedEvent.h"
 #include "Objectives/QuestObjective.h"
+#include "Objectives/CountingQuestObjective.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Quests/Quest.h"
 #include "Quests/QuestlineGraph.h"
@@ -698,6 +699,24 @@ EQuestSnapshotCaptureResult UQuestManagerSubsystem::TryPrepareSave(TFunctionRef<
     return ReadForSave(false, Prepare);
 }
 
+// Pre-existing Blueprint bytecode and native property writers can bypass a setter.
+// Observe the built-in values without running an adopter's serializer a second time.
+struct UQuestManagerSubsystem::FCounterRead
+{
+    TWeakObjectPtr<const UCountingQuestObjective> Owner;
+    int32 Current;
+    int32 Max;
+
+    explicit FCounterRead(const UCountingQuestObjective* Objective)
+        : Owner(Objective), Current(Objective->GetCurrentElements()), Max(Objective->GetMaxElements()) {}
+
+    bool Changed() const
+    {
+        const auto* Live = Owner.Get();
+        return !Live || Current != Live->GetCurrentElements() || Max != Live->GetMaxElements();
+    }
+};
+
 EQuestSnapshotCaptureResult UQuestManagerSubsystem::ReadForSave(bool bAdvanceHeld, TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare)
 {
     using EResult = EQuestSnapshotCaptureResult;
@@ -725,15 +744,18 @@ EQuestSnapshotCaptureResult UQuestManagerSubsystem::ReadForSave(bool bAdvanceHel
         if (Facts.IsValid()) Facts->OnAnyFactChanged.Remove(FactHandle);
     };
 
+    TArray<FCounterRead> Counters;
     const auto CheckRead = [&]()
     {
         if (QuestStateSubsystem != Registry.Get() || WorldState != Facts.Get() || Session != GetSessionGeneration())
             return EResult::Unavailable;
         if (const auto Status = SnapshotReadiness(bAdvanceHeld); Status != EResult::Captured) return Status;
-        return Revision == StateRevision ? EResult::Captured : EResult::Busy;
+        if (Revision != StateRevision || Counters.ContainsByPredicate([](const FCounterRead& Read) { return Read.Changed(); }))
+            return EResult::Busy;
+        return EResult::Captured;
     };
     auto Candidate = Registry->ReadRegistry();
-    if (!CaptureObligations(Candidate)) return EResult::Unavailable;
+    if (!CaptureObligations(Candidate, Counters)) return EResult::Unavailable;
     {
         const TGuardValue<const FCaptureWork*> Scope(ActiveCaptureWork, &Candidate.RequiredPlacements);
         Candidate.DeferredActivations = CaptureDeferredActivations();
@@ -2462,7 +2484,7 @@ bool UQuestManagerSubsystem::CollectPlacementWork(FCaptureWork& WorkSet) const
     return true;
 }
 
-bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) const
+bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out, TArray<FCounterRead>& Counters) const
 {
     // Initial registration includes passive graphs. New Game may also have reinstalled
     // listeners inherited from the old environment. Promote them on first use.
@@ -2485,6 +2507,7 @@ bool UQuestManagerSubsystem::CaptureObligations(FSimpleQuestSaveSnapshot& Out) c
         const auto* Step = Cast<UQuestStep>(Node);
         const auto* Objective = Step ? Step->GetLiveObjective() : nullptr;
         if (!Objective) return false;
+        if (const auto* Counter = Cast<UCountingQuestObjective>(Objective)) Counters.Emplace(Counter);
         const EQuestProgressPolicy Policy = Objective->GetProgressPolicy();
         if (Policy == EQuestProgressPolicy::BlockCapture) return false;
         Work.bRequiresProgress = Policy == EQuestProgressPolicy::Required;

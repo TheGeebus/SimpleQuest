@@ -45,10 +45,19 @@ protected:
     bool AddProgress(const FQuestObjectiveTriggerContext& InContext, FGameplayTag OutcomeTag, int32 Amount = 1);
 
 private:
-    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, meta = (AllowPrivateAccess = true), Category = Targets)
+    // Preserve ordinary variable assignment: no threshold, clamp or progress notification.
+    UFUNCTION(BlueprintSetter)
+    void AssignMaxElements(int32 Value);
+
+    UFUNCTION(BlueprintSetter)
+    void AssignCurrentElements(int32 Value);
+
+    void AssignCounterField(int32& Field, int32 Value);
+
+    UPROPERTY(VisibleAnywhere, BlueprintSetter=AssignMaxElements, meta = (AllowPrivateAccess = true), Category = Targets)
     int32 MaxElements = 0;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, meta = (AllowPrivateAccess = true), Category = Targets)
+    UPROPERTY(VisibleAnywhere, BlueprintSetter=AssignCurrentElements, meta = (AllowPrivateAccess = true), Category = Targets)
     int32 CurrentElements = 0;
 
 public:

@@ -588,7 +588,8 @@ public:
 	 */
 	EQuestSnapshotCaptureResult TryPrepareSave(TFunctionRef<bool(FSimpleQuestSaveSnapshot&&)> Prepare);
 private:
-	bool CaptureObligations(FSimpleQuestSaveSnapshot& Out) const;
+	struct FCounterRead;
+	bool CaptureObligations(FSimpleQuestSaveSnapshot& Out, TArray<FCounterRead>& Counters) const;
 	bool ValidateObligations(const UQuestlineGraph& Definition, const FSoftObjectPath& Path);
 
 public:

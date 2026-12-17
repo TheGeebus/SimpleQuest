@@ -38,6 +38,23 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 	return false;
 }
 
+void UCountingQuestObjective::AssignCounterField(int32& Field, int32 Value)
+{
+    if (Field == Value) return;
+    const auto Updating = GuardQuestStateChange();
+    Field = Value;
+}
+
+void UCountingQuestObjective::AssignMaxElements(int32 Value)
+{
+    AssignCounterField(MaxElements, Value);
+}
+
+void UCountingQuestObjective::AssignCurrentElements(int32 Value)
+{
+    AssignCounterField(CurrentElements, Value);
+}
+
 void UCountingQuestObjective::SetCurrentElements(const int32 NewAmount)
 {
 	if (CanWriteProgress() && CurrentElements != NewAmount && NewAmount <= MaxElements)

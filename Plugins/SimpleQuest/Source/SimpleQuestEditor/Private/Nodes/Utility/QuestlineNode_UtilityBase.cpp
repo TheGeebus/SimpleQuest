@@ -3,7 +3,7 @@
 
 #include "Nodes/Utility/QuestlineNode_UtilityBase.h"
 #include "SimpleQuestLog.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 
 void UQuestlineNode_UtilityBase::PostLoad()

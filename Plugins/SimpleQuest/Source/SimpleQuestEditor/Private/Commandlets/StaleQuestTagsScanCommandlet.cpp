@@ -5,6 +5,7 @@
 
 #include "SimpleQuestLog.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Components/SimpleCoreObserverComponent.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
 #include "Misc/FileHelper.h"

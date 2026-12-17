@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Nodes/Utility/QuestlineNode_UtilityBase.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 #include "QuestlineNode_PrereqGate.generated.h"
 
 /**

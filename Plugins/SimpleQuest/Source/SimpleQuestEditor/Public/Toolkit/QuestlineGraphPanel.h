@@ -61,8 +61,26 @@ private:
 	// Key+click state (no drag)
 	FKey HeldHotkey = EKeys::Invalid;
 
+	/**
+	 * The renamable node a hotkey just placed. Its title opens for renaming only once that key is released, because while the
+	 * key is held, key repeat would type its letter into the title. Only the last node placed in one hold is kept.
+	 */
+	struct FPendingHotkeyRename
+	{
+		TWeakObjectPtr<UEdGraphNode> Node;
+		FKey Key = EKeys::Invalid;
+		bool bKeyReleased = false;
+		int32 Attempts = 0;
+	};
+	FPendingHotkeyRename PendingRename;
+	void ProcessPendingRename();
+
 	void HandleFocusChanging(const FFocusEvent& FocusEvent, const FWeakWidgetPath& OldFocusedWidgetPath, const TSharedPtr<SWidget>& OldFocusedWidget,
 		const FWidgetPath& NewFocusedWidgetPath, const TSharedPtr<SWidget>& NewFocusedWidget);
+	void HandleApplicationActivationChanged(bool bIsActive);
+
+	/** Treats a held hotkey as released and drops its pending rename, for when the key's release can no longer reach this panel. */
+	void ForgetHeldHotkey(const TCHAR* Reason);
 
 	UEdGraphNode* PendingJumpNode = nullptr;
 	bool bHasTicked = false;

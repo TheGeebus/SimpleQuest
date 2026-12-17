@@ -6,8 +6,7 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
 #include "Nodes/QuestlineNode_ContentBase.h"
 #include "Nodes/QuestlineNode_Entry.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
@@ -182,13 +181,9 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 		{
 			Entry->RefreshOutcomePins();   // <- restored IncomingSignals; BuildDisambiguatedPinName regenerates names
 		}
-		else if (UQuestlineNode_PrerequisiteAnd* And = Cast<UQuestlineNode_PrerequisiteAnd>(Node))
+		else if (UQuestlineNode_PrerequisiteVariadicBase* Variadic = Cast<UQuestlineNode_PrerequisiteVariadicBase>(Node))
 		{
-			And->SyncConditionPins();   // rebuild Condition_N pins to the restored ConditionPinCount
-		}
-		else if (UQuestlineNode_PrerequisiteOr* Or = Cast<UQuestlineNode_PrerequisiteOr>(Node))
-		{
-			Or->SyncConditionPins();
+			Variadic->SyncConditionPins();   // AND/OR: rebuild Condition_N pins to the restored ConditionPinCount
 		}
 	}
 }

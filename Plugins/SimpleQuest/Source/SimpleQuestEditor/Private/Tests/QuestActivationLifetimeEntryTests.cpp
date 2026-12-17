@@ -75,6 +75,7 @@
 #include "Subsystems/WorldStateSubsystem.h"
 #include "ToolMenu.h"
 #include "ToolMenus.h"
+#include "Toolkits/AssetEditorToolkit.h"
 #include "Toolkit/QuestlineGraphEditor.h"
 #include "Toolkit/QuestlineGraphPanel.h"
 #include "Graph/QuestlineGraphSchema.h"
@@ -89,6 +90,7 @@
 #include "UObject/StructOnScope.h"
 #include "Quests/Quest.h"
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
 

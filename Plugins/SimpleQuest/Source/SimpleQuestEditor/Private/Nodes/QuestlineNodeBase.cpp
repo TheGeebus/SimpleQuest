@@ -5,6 +5,7 @@
 #include "EdGraph/EdGraph.h"
 #include "Graph/QuestlineGraphSchema.h"
 
+#include "SimpleQuestLog.h"
 #include "Types/QuestPinRole.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestTagComposer.h"
@@ -223,9 +224,20 @@ void UQuestlineNodeBase::PostEditUndo()
 	// still reference the pre-undo pin pointers. NotifyGraphChanged prompts the panel to reconstruct its pin widgets so they bind
 	// to the restored objects. Hoisted to the base class since this is a near-universal hazard across the node hierarchy — any node
 	// with dynamic pins needs it.
-	if (UEdGraph* Graph = GetGraph())
+	//
+	// Only while the graph is still valid, though. When an undo takes back a node and its graph together - the Entry node inside a
+	// new Quest node, when that Quest node's placement is undone - the graph comes back the way it was when first constructed:
+	// flagged as garbage, with no schema. A graph panel still showing it would crash reading that schema, and nothing is left there
+	// to refresh.
+	UEdGraph* Graph = GetGraph();
+	if (IsValid(Graph))
 	{
 		Graph->NotifyGraphChanged();
+	}
+	else if (Graph)
+	{
+		UE_LOG(LogSimpleQuest, Verbose, TEXT("Undo: node '%s' did not refresh graph '%s', which the undo took away."),
+			*GetName(), *Graph->GetName());
 	}
 }
 

@@ -146,6 +146,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   placed as before. To place several nodes in a row, press Enter or Escape
   between them; Escape keeps the default name.
 
+- **A quick Q-click places a Quest.** Q is also the graph's Straighten
+  Connections key, and that command took the first press, so a Quest
+  appeared only if Q was held past the key-repeat delay. Q now does both: it
+  straightens the wires between the selected nodes, and a click while it is
+  held places a Quest. Typing in a text box, such as a title being renamed,
+  never counts as holding a placement key.
+
 - **Switching apps while holding a placement hotkey no longer leaves it
   held.** If you held a placement key, switched to another app, and let go
   there, the questline editor still treated the key as held when you came

@@ -25,7 +25,6 @@ void Construct(const FArguments& InArgs, UEdGraph* InGraph, const TSharedPtr<FUI
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 	virtual bool SupportsKeyboardFocus() const override { return false; }
 	virtual FReply OnPreviewKeyDown(const FGeometry&, const FKeyEvent&) override;
-	virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent&) override;
 	virtual FReply OnKeyUp(const FGeometry&, const FKeyEvent&) override;
 	virtual FReply OnPreviewMouseButtonDown(const FGeometry&, const FPointerEvent&) override;
 
@@ -63,7 +62,7 @@ private:
 
 	TSharedPtr<SGraphEditor> GraphEditor;
 
-	// Key+click state (no drag)
+	// Key+click state (no drag): the placement key being held, noted in OnPreviewKeyDown and cleared in OnKeyUp
 	FKey HeldHotkey = EKeys::Invalid;
 
 	/**

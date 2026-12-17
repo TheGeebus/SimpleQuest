@@ -151,6 +151,20 @@ bool SQuestlineGraphPanel::IsPlacementHotkey(const FKeyEvent& KeyEvent)
     return IsPlacementKey(KeyEvent.GetKey()) && !KeyEvent.GetModifierKeys().AnyModifiersDown();
 }
 
+/**
+ * True while a text box has the keyboard, such as a node title being renamed. A letter pressed there is typing: the text box
+ * stops the press from going any further, so it must not be noted as a held placement key either. Matched by widget type, as
+ * the engine's Sequencer does (FPendingWidgetFocus::MakeNoTextEdit).
+ */
+static bool IsTypingIntoText()
+{
+    static const FName EditableTextType(TEXT("SEditableText"));
+    static const FName MultiLineEditableTextType(TEXT("SMultiLineEditableText"));
+
+    const TSharedPtr<SWidget> Focused = FSlateApplication::Get().GetKeyboardFocusedWidget();
+    return Focused.IsValid() && (Focused->GetType() == EditableTextType || Focused->GetType() == MultiLineEditableTextType);
+}
+
 FVector2D SQuestlineGraphPanel::ToGraphCoords(const FGeometry& Geometry, FVector2D ScreenPos) const
 {
     FVector2f ViewLocation;
@@ -211,7 +225,19 @@ FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const F
     if (!IsPlacementHotkey(KeyEvent)) return FReply::Unhandled();
 
     TSharedPtr<FDragDropOperation> DragOp = FSlateApplication::Get().GetDragDroppingContent();
-    if (!DragOp.IsValid() || !DragOp->IsOfType<FGraphEditorDragDropAction>()) return FReply::Unhandled();
+    if (!DragOp.IsValid() || !DragOp->IsOfType<FGraphEditorDragDropAction>())
+    {
+        // Key+click path. The key is noted here, on its way down, because a placement key can also be a graph command that takes
+        // the press before it would reach this panel again: Q is Straighten Connections. The press goes on unclaimed, so it does
+        // both - the command runs now, and a click while the key is held places a node.
+        if (IsTypingIntoText()) return FReply::Unhandled();
+        if (!KeyEvent.IsRepeat())
+        {
+            UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey: '%s' is held; a click on the graph places its node."), *KeyEvent.GetKey().ToString());
+        }
+        HeldHotkey = KeyEvent.GetKey();
+        return FReply::Unhandled();
+    }
 
     UEdGraphPin* FromPin = UQuestlineGraphSchema::GetActiveDragFromPin();
     UQuestlineGraphSchema::ClearActiveDragFromPin();
@@ -268,13 +294,6 @@ FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const F
     }
 
     return FReply::Handled();
-}
-
-FReply SQuestlineGraphPanel::OnKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
-{
-    // Record hotkey for the key+click (no-drag) path. With a modifier held, the key is an editor command, not a placement.
-    if (IsPlacementHotkey(KeyEvent)) HeldHotkey = KeyEvent.GetKey();
-    return FReply::Unhandled();
 }
 
 FReply SQuestlineGraphPanel::OnKeyUp(const FGeometry& Geometry, const FKeyEvent& KeyEvent)

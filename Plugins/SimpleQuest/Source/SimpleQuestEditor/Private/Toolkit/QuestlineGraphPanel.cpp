@@ -60,6 +60,7 @@ void SQuestlineGraphPanel::Construct(const FArguments& InArgs, UEdGraph* InGraph
 
     ChildSlot[ GraphEditor.ToSharedRef() ];
     FSlateApplication::Get().OnFocusChanging().AddSP(this, &SQuestlineGraphPanel::HandleFocusChanging);
+    FSlateApplication::Get().OnApplicationActivationStateChanged().AddSP(this, &SQuestlineGraphPanel::HandleApplicationActivationChanged);
 
     // Subscribe to OnGraphChanged so the right-click action-menu drag-from-pin path also benefits from pin-precise
     // alignment, not just the QWERX hotkey path. Two-stage flow: this handler captures (Node, CursorPos) at AddNode
@@ -99,6 +100,7 @@ void SQuestlineGraphPanel::Tick(const FGeometry& AllottedGeometry, const double 
     // also drain into PendingAlignments in the same tick if widgets happen to be ready already.
     if (!PendingConnectionLookups.IsEmpty()) ProcessPendingConnectionLookups();
     if (!PendingAlignments.IsEmpty()) ProcessPendingAlignments();
+    if (PendingRename.bKeyReleased) ProcessPendingRename();
 
     // Poll paint invalidation while the PIE debug channel is active so the overlay stays live as WorldState facts change
     // mid-game. Low cost — Invalidate(Paint) coalesces with Slate's per-frame paint pass; OnPaint's debug-overlay block
@@ -165,12 +167,23 @@ UEdGraphNode* SQuestlineGraphPanel::SpawnNodeForKey(FKey Key, FVector2D GraphPos
     if (!Graph) return nullptr;
 
     Graph->Modify();
-    if (Key == EKeys::Q) return SpawnNode<UQuestlineNode_Quest>(GraphPos);
-    if (Key == EKeys::W) return SpawnNode<UQuestlineNode_Step>(GraphPos);
-    if (Key == EKeys::E) return SpawnNode<UQuestlineNode_LinkedQuestline>(GraphPos);
-    if (Key == EKeys::R) return SpawnNode<UQuestlineNode_Knot>(GraphPos);
-    if (Key == EKeys::X) return SpawnNode<UQuestlineNode_Exit>(GraphPos);
-    return nullptr;
+    UEdGraphNode* Node = nullptr;
+    if      (Key == EKeys::Q) Node = SpawnNode<UQuestlineNode_Quest>(GraphPos);
+    else if (Key == EKeys::W) Node = SpawnNode<UQuestlineNode_Step>(GraphPos);
+    else if (Key == EKeys::E) Node = SpawnNode<UQuestlineNode_LinkedQuestline>(GraphPos);
+    else if (Key == EKeys::R) Node = SpawnNode<UQuestlineNode_Knot>(GraphPos);
+    else if (Key == EKeys::X) Node = SpawnNode<UQuestlineNode_Exit>(GraphPos);
+    if (!Node) return nullptr;
+
+    // Like a context-menu node, a hotkey node opens its title for renaming, but only once the key is released (see OnKeyUp).
+    // A node with no title to rename (knot, Exit) clears any earlier request, so only the last node placed is ever renamed.
+    PendingRename = FPendingHotkeyRename();
+    if (Node->GetCanRenameNode())
+    {
+        PendingRename.Node = Node;
+        PendingRename.Key = Key;
+    }
+    return Node;
 }
 
 /*-------------------------------------------*
@@ -251,14 +264,73 @@ FReply SQuestlineGraphPanel::OnKeyDown(const FGeometry& Geometry, const FKeyEven
 FReply SQuestlineGraphPanel::OnKeyUp(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
 {
     if (KeyEvent.GetKey() == HeldHotkey) HeldHotkey = EKeys::Invalid;
+
+    // The key that placed a renamable node is up, so key repeat can no longer type into its title. Tick opens the title.
+    if (PendingRename.Node.IsValid() && KeyEvent.GetKey() == PendingRename.Key) PendingRename.bKeyReleased = true;
     return FReply::Unhandled();
 }
 
 void SQuestlineGraphPanel::HandleFocusChanging(const FFocusEvent& FocusEvent, const FWeakWidgetPath& OldFocusedWidgetPath,
     const TSharedPtr<SWidget>& OldFocusedWidget, const FWidgetPath& NewFocusedWidgetPath, const TSharedPtr<SWidget>& NewFocusedWidget)
 {
-    // If focus has moved somewhere outside our subtree, any held hotkey is now stale
-    if (HeldHotkey != EKeys::Invalid && !NewFocusedWidgetPath.ContainsWidget(this)) HeldHotkey = EKeys::Invalid;
+    // If focus has moved somewhere outside our subtree, any held hotkey is now stale, and its release may never reach us
+    if (HeldHotkey == EKeys::Invalid && !PendingRename.Node.IsValid()) return;
+    if (NewFocusedWidgetPath.ContainsWidget(this)) return;
+    ForgetHeldHotkey(TEXT("focus left the graph"));
+}
+
+void SQuestlineGraphPanel::HandleApplicationActivationChanged(bool bIsActive)
+{
+    // Switching to another app leaves Slate's keyboard focus where it was, so HandleFocusChanging doesn't run, and a hotkey
+    // released in the other app never reaches OnKeyUp
+    if (bIsActive) return;
+    if (HeldHotkey == EKeys::Invalid && !PendingRename.Node.IsValid()) return;
+    ForgetHeldHotkey(TEXT("the editor lost the keyboard to another app"));
+}
+
+void SQuestlineGraphPanel::ForgetHeldHotkey(const TCHAR* Reason)
+{
+    if (HeldHotkey != EKeys::Invalid)
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey: %s while '%s' was held; a click no longer places a node."), Reason, *HeldHotkey.ToString());
+    }
+    if (UEdGraphNode* Node = PendingRename.Node.Get())
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: %s before the key was released; '%s' keeps its title."), Reason, *Node->GetName());
+    }
+    HeldHotkey = EKeys::Invalid;
+    PendingRename = FPendingHotkeyRename();
+}
+
+void SQuestlineGraphPanel::ProcessPendingRename()
+{
+    UEdGraphNode* Node = PendingRename.Node.Get();
+    SGraphPanel* Panel = GraphEditor.IsValid() ? GraphEditor->GetGraphPanel() : nullptr;
+    if (!Node || !Panel)
+    {
+        // The placement was undone or the node deleted before the key came up, or the editor is closing
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The node's widget appears a frame or two after the node does, so a key released that quickly waits for it here. Past the
+    // cap, the graph on screen is most likely no longer the one the node was placed in.
+    static constexpr int32 MaxAttempts = 5;
+    const TSharedPtr<SGraphNode> NodeWidget = Panel->GetNodeWidgetFromGuid(Node->NodeGuid);
+    if (!NodeWidget.IsValid())
+    {
+        if (++PendingRename.Attempts < MaxAttempts) return;
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: '%s' has no widget on screen; its title was not opened."), *Node->GetName());
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The graph panel opens a pending rename only on a selected node, so select it alone, as the context menu leaves a new node
+    GraphEditor->ClearSelectionSet();
+    GraphEditor->SetNodeSelection(Node, true);
+    NodeWidget->RequestRename();
+    UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: opened the title of '%s' for renaming."), *Node->GetName());
+    PendingRename = FPendingHotkeyRename();
 }
 
 void SQuestlineGraphPanel::JumpToNodeWhenReady(UEdGraphNode* Node)

@@ -66,6 +66,20 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   editor. The editor now steps back to the graph you were in before. Redo
   puts the node back, and Forward opens it again.
 
+- **Nodes placed with a hotkey now open their title for renaming.** A Quest,
+  Step, or Linked Questline node placed from the right-click menu opens its
+  title with the name selected, ready to type over, but one placed with Q, W,
+  or E didn't. It now does too, once you let go of the key, so a held key
+  can't type its letter into the title. Knots and Exits have no title and are
+  placed as before. To place several nodes in a row, press Enter or Escape
+  between them; Escape keeps the default name.
+
+- **Switching apps while holding a placement hotkey no longer leaves it
+  held.** If you held Q, W, E, R, or X, switched to another app, and let go
+  there, the questline editor still treated the key as held when you came
+  back, so a plain click on the graph placed a node. The key now counts as
+  released as soon as the editor loses the keyboard to another app.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

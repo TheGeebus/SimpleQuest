@@ -39,12 +39,51 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Comment box: type a note and press Enter, and it shows in a bubble above
   the node. Both are one undo step.
 
+- **Refresh Nodes rebuilds a node's pins from its settings.** Right-click a
+  node, or several selected nodes, for Refresh Nodes. Each node's pins are
+  rebuilt to match its current settings, and a Linked Questline node's to
+  match the questline it links to, so an outcome added or removed there
+  shows up without compiling first. A pin the node no longer needs is
+  removed if nothing is wired to it. If something is, the pin stays, marked
+  stale, with its wires, so no wire disappears without you seeing it; Remove
+  Stale Pins clears those. Blueprint's Refresh Nodes drops such a pin and its
+  wires. The refresh is one undo step.
+
+- **Delete, Cut, Copy, Duplicate, and Break Node Links are on the node
+  right-click menu.** They sit under Node Actions with Refresh Nodes and
+  Goto Definition, as on a Blueprint node. Delete, Cut, Copy, and Duplicate
+  already worked from the keyboard.
+
+- **A, S, and D place AND, OR, and NOT nodes.** Hold the key and click the
+  graph, as with Q, W, E, R, and X. Press it while dragging a wire from a pin
+  and the node arrives already wired: drag from a Step's Prerequisites pin and
+  press A for an AND feeding it. Like the other placement keys, they count
+  only when pressed on their own. Shift+A, S, and D still align, Ctrl+A
+  selects all, Ctrl+S saves, and Ctrl+D duplicates, and a click with Shift,
+  Ctrl, or Alt held never places a node, even while a placement key is held.
+
 ### Changed
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
   right-click menu now puts the comment around the selected nodes, as the C
   key does. Only with nothing selected does it place the comment where you
   clicked. It used to place an empty comment at the click either way.
+
+- **Pasted and duplicated nodes have their pins refreshed.** Each pasted
+  node gets the same pin refresh as Refresh Nodes. A stale pin whose wires
+  didn't come along with the copy is left behind.
+
+- **A node placed with a hotkey lands with its first input pin under the
+  cursor.** It used to land at an estimate that only suited nodes with a
+  title bar. Now the node settles with that pin exactly under the cursor, as
+  it already did when placed while dragging a wire. A knot is still centered
+  on the cursor.
+
+- **The Source Data button shows and hides the panel.** It is highlighted
+  while the panel is showing, and a click closes it. If the panel is open
+  but behind another tab, a click brings it to the front instead. Closing it
+  keeps the chosen folder or Data Table and the last plan for when it
+  reopens.
 
 ### Fixes
 
@@ -113,8 +152,15 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   placed as before. To place several nodes in a row, press Enter or Escape
   between them; Escape keeps the default name.
 
+- **A quick Q-click places a Quest.** Q is also the graph's Straighten
+  Connections key, and that command took the first press, so a Quest
+  appeared only if Q was held past the key-repeat delay. Q now does both: it
+  straightens the wires between the selected nodes, and a click while it is
+  held places a Quest. Typing in a text box, such as a title being renamed,
+  never counts as holding a placement key.
+
 - **Switching apps while holding a placement hotkey no longer leaves it
-  held.** If you held Q, W, E, R, or X, switched to another app, and let go
+  held.** If you held a placement key, switched to another app, and let go
   there, the questline editor still treated the key as held when you came
   back, so a plain click on the graph placed a node. The key now counts as
   released as soon as the editor loses the keyboard to another app.

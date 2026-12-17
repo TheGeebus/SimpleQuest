@@ -41,6 +41,7 @@ public:
 
 	/** Scans the linked graph's Exit nodes and syncs QuestOutcome output pins to match. */
 	void RebuildOutcomePinsFromLinkedGraph();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); RebuildOutcomePinsFromLinkedGraph(); }
 
 protected:
 	virtual void AllocateOutcomePins() override;
@@ -48,3 +49,4 @@ protected:
 private:
 	TArray<FName> CollectLinkedOutcomes() const;
 };
+

@@ -37,6 +37,7 @@ public:
 	 * existing wiring.
 	 */
 	void RefreshOutcomePins();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPin(); RefreshOutcomePins(); }
 
 	/** The active outcome output for a spec. Execution and stale outputs are ignored. */
 	UEdGraphPin* FindActiveOutcomePin(const FIncomingSignalPinSpec& Spec) const;
@@ -64,6 +65,8 @@ public:
 	void ImportOutcomePinsFromParent();
 
 private:
+	/** Makes the Deactivated pin follow bShowDeactivationPins; turned off, it's removed if unwired and kept as a stale pin if wired. */
+	void SyncDeactivationPin();
 
 	static FGuid GetSignalPinGuid(const FIncomingSignalPinSpec& Spec);
 	void BindLegacyOutcomePins();

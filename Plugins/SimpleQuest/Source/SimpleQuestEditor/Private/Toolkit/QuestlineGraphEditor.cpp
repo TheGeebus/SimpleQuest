@@ -565,8 +565,10 @@ void FQuestlineGraphEditor::BindGraphCommands()
        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::CompileQuestlineGraph));
 
     GraphEditorCommands->MapAction(
-        FQuestlineGraphEditorCommands::Get().OpenSourceData,
-        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::OpenSourceData));
+        FQuestlineGraphEditorCommands::Get().ToggleSourceData,
+        FExecuteAction::CreateSP(this, &FQuestlineGraphEditor::ToggleSourceData),
+        FCanExecuteAction(),
+        FIsActionChecked::CreateSP(this, &FQuestlineGraphEditor::IsSourceDataShowing));
 
     GraphEditorCommands->MapAction(
         FQuestlineGraphEditorCommands::Get().ApplyImportPlan,
@@ -1076,7 +1078,7 @@ void FQuestlineGraphEditor::FillToolbar(FToolBarBuilder& ToolbarBuilder)
     ToolbarBuilder.BeginSection("Resolver");
 
     ToolbarBuilder.AddToolBarButton(
-        FQuestlineGraphEditorCommands::Get().OpenSourceData,
+        FQuestlineGraphEditorCommands::Get().ToggleSourceData,
         NAME_None,
         NSLOCTEXT("SimpleQuestEditor", "SourceData_Label", "Source Data"),
         TAttribute<FText>(),
@@ -1516,9 +1518,25 @@ bool FQuestlineGraphEditor::RunImport(const FQuestPlanEndpoint& Source, bool bAp
     return true;
 }
 
-void FQuestlineGraphEditor::OpenSourceData()
+void FQuestlineGraphEditor::ToggleSourceData()
 {
-    if (TabManager.IsValid()) { TabManager->TryInvokeTab(PlanTabId); }
+    if (!TabManager.IsValid()) return;
+
+    if (IsSourceDataShowing())
+    {
+        if (const TSharedPtr<SDockTab> Tab = TabManager->FindExistingLiveTab(PlanTabId)) Tab->RequestCloseTab();
+    }
+    else
+    {
+        // Opens the tab, or brings it to the front if it's open behind another tab in its stack
+        TabManager->TryInvokeTab(PlanTabId);
+    }
+}
+
+bool FQuestlineGraphEditor::IsSourceDataShowing() const
+{
+    const TSharedPtr<SDockTab> Tab = TabManager.IsValid() ? TabManager->FindExistingLiveTab(PlanTabId) : nullptr;
+    return Tab.IsValid() && Tab->IsForeground();
 }
 
 void FQuestlineGraphEditor::RestoreImportEndpointFromMemo()

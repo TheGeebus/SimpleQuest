@@ -33,11 +33,13 @@
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
 #include "Settings/SimpleQuestEditorVisualSettings.h"
 #include "ConnectionDrawingPolicy.h"
+#include "EdGraph/EdGraph.h"
 #include "EdGraphUtilities.h"
 #include "ScopedTransaction.h"
 #include "EdGraphNode_Comment.h"
 #include "GraphEditor.h"
 #include "GraphEditorActions.h"
+#include "Framework/Commands/GenericCommands.h"
 #include "SimpleQuestLog.h"
 #include "ToolMenu.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
@@ -1530,10 +1532,18 @@ void UQuestlineGraphSchema::GetContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 	// BindGraphCommands maps the commands; the section names match the engine's, for menu extenders.
 	if (!Menu || !Context || !Context->Node || Context->Pin) return;
 
-	// The same action as double-clicking, for a node with something to open (a Quest's inner graph, a Linked Questline's asset)
+	// The Blueprint editor's node actions. Delete through Duplicate are the toolkit's commands, Refresh Nodes and Break Node Links
+	// the graph editor's own. Goto Definition is the same action as double-clicking, for a node with something to open (a Quest's
+	// inner graph, a Linked Questline's asset).
+	FToolMenuSection& NodeActions = Menu->AddSection("EdGraphSchemaNodeActions", NSLOCTEXT("SimpleQuestEditor", "NodeActionsHeader", "Node Actions"));
+	NodeActions.AddMenuEntry(FGenericCommands::Get().Delete);
+	NodeActions.AddMenuEntry(FGenericCommands::Get().Cut);
+	NodeActions.AddMenuEntry(FGenericCommands::Get().Copy);
+	NodeActions.AddMenuEntry(FGenericCommands::Get().Duplicate);
+	NodeActions.AddMenuEntry(FGraphEditorCommands::Get().ReconstructNodes);
+	NodeActions.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
 	if (Context->Node->CanJumpToDefinition())
 	{
-		FToolMenuSection& NodeActions = Menu->AddSection("EdGraphSchemaNodeActions", NSLOCTEXT("SimpleQuestEditor", "NodeActionsHeader", "Node Actions"));
 		NodeActions.AddMenuEntry(FGraphEditorCommands::Get().GoToDefinition);
 	}
 

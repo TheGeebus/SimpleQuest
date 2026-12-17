@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/SimpleQuestEditorUtils.h"
+#include "EdGraph/EdGraph.h"
+#include "UObject/UObjectIterator.h"
 #include "Utilities/QuestPublicationFiles.h"
 #include "DataTableEditorUtils.h"
 #include "SimpleQuestLog.h"

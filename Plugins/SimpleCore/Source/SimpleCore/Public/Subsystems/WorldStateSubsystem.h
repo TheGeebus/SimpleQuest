@@ -238,6 +238,13 @@ private:
      */
     UPROPERTY()
     TMap<FGameplayTag, int32> WorldFacts;
+
+    /**
+     * The signal subsystem facts are published on and subscribed through, or null with no game instance. Defined in the .cpp
+     * so this header, which every fact subscriber includes, can leave UGameInstance forward-declared.
+     */
+    USignalSubsystem* GetSignalSubsystem() const;
+
 	TMap<FString, FGuid> Projections;
 	FGuid WriterFor(FGameplayTag Key) const;
 	void PublishFact(class USignalSubsystem& Signals, FGameplayTag Tag, bool Added);
@@ -266,7 +273,7 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
     void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&), 
     const ESignalRoutingMode Routing)
 {
-    USignalSubsystem* Signals = GetGameInstance() ? GetGameInstance()->GetSubsystem<USignalSubsystem>() : nullptr;
+    USignalSubsystem* Signals = GetSignalSubsystem();
     if (!Signals || !Listener || !Channel.IsValid() || !Function) return FDelegateHandle();
 
     const FDelegateHandle Handle = Signals->SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, Routing);
@@ -284,7 +291,7 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemoved(
     void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactRemovedEvent&),
     const ESignalRoutingMode Routing)
 {
-    USignalSubsystem* Signals = GetGameInstance() ? GetGameInstance()->GetSubsystem<USignalSubsystem>() : nullptr;
+    USignalSubsystem* Signals = GetSignalSubsystem();
     if (!Signals || !Listener || !Channel.IsValid() || !Function) return FDelegateHandle();
 
     // With no replay this is a plain subscribe, and it exists anyway: without it, anyone who found the Added

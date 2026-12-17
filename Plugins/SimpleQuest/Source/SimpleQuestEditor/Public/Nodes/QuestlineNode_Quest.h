@@ -8,6 +8,7 @@
 #include "Misc/Guid.h"
 #include "QuestlineNode_Quest.generated.h"
 
+struct FEdGraphEditAction;
 
 UCLASS()
 class SIMPLEQUESTEDITOR_API UQuestlineNode_Quest : public UQuestlineNode_ContentBase
@@ -17,6 +18,7 @@ class SIMPLEQUESTEDITOR_API UQuestlineNode_Quest : public UQuestlineNode_Content
 public:
 	virtual void AllocateDefaultPins() override;
 	void RebuildOutcomePinsFromInnerGraph();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); RebuildOutcomePinsFromInnerGraph(); }
 
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
 	virtual FLinearColor GetNodeTitleColor() const override;

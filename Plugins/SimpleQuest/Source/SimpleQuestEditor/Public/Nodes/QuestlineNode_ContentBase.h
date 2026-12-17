@@ -31,6 +31,7 @@ public:
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void OnRenameNode(const FString& NewName) override;
 	virtual void EnsureDeactivationPinsForAutowire() override;
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPins(); }
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 
 	// Display name set by the designer in the graph
@@ -151,6 +152,12 @@ protected:
 	/** Shared side-effect for both inline rename (OnRenameNode) and Details-panel NodeLabel edit
 	(PostEditChangeProperty). Fires NotifyGraphChanged on this node's graph plus any owned inner graphs. */
 	void NotifyRenameSideEffects();
+
+	/**
+	 * Makes the Deactivate and Deactivated pins follow bShowDeactivationPins. Turning them off removes an unwired pin and keeps
+	 * a wired one as a stale pin. Shared by the Details panel toggle, autowiring from a deactivation pin, and refresh.
+	 */
+	void SyncDeactivationPins();
 
 private:
 	/** Snapshot of NodeLabel taken in PreEditChange so PostEditChangeProperty can revert if the new value fails validation. */

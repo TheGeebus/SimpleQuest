@@ -10,8 +10,7 @@
 #include "SNodePanel.h"
 #include "TutorialMetaData.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteBase.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -25,8 +24,7 @@ void SGraphNode_PrerequisiteCombinator::Construct(const FArguments& InArgs, UQue
 {
     CombinatorNode = InNode;
     GraphNode = InNode;
-    bCanAddPin = InNode->IsA<UQuestlineNode_PrerequisiteAnd>()
-              || InNode->IsA<UQuestlineNode_PrerequisiteOr>();
+    bCanAddPin = InNode->IsA<UQuestlineNode_PrerequisiteVariadicBase>();
     SetCursor(EMouseCursor::CardinalCross);
     UpdateGraphNode();
 }
@@ -244,13 +242,9 @@ void SGraphNode_PrerequisiteCombinator::UpdateGraphNode()
 
 FReply SGraphNode_PrerequisiteCombinator::OnAddPin()
 {
-    if (auto* AndNode = Cast<UQuestlineNode_PrerequisiteAnd>(GraphNode))
+    if (auto* VariadicNode = Cast<UQuestlineNode_PrerequisiteVariadicBase>(GraphNode))
     {
-        AndNode->AddConditionPin();
-    }
-    else if (auto* OrNode = Cast<UQuestlineNode_PrerequisiteOr>(GraphNode))
-    {
-        OrNode->AddConditionPin();
+        VariadicNode->AddConditionPin();
     }
 
     UpdateGraphNode();

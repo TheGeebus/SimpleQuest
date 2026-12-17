@@ -2,9 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "Subsystems/WorldStateSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Utilities/SimpleCoreLog.h"
 
+
+USignalSubsystem* UWorldStateSubsystem::GetSignalSubsystem() const
+{
+	const UGameInstance* GameInstance = GetGameInstance();
+	return GameInstance ? GameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+}
 
 void UWorldStateSubsystem::AddFact(const FGameplayTag Tag, const EFactBroadcastMode BroadcastMode)
 {

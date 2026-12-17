@@ -8,13 +8,8 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
-#include "Nodes/QuestlineNode_ContentBase.h"
-#include "Nodes/QuestlineNode_Entry.h"
-#include "Nodes/QuestlineNode_LinkedQuestline.h"
+#include "Nodes/QuestlineNodeBase.h"
 #include "Nodes/QuestlineNode_Quest.h"
-#include "Nodes/QuestlineNode_Step.h"
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestEdgeVerbs.h"
 #include "Resolver/QuestInstancedChildren.h"
@@ -150,8 +145,13 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 
 	for (const FString& Key : Keys)
 	{
-		// Use the same reconstruction and matching as the graph editor, children before wrappers.
-		if (auto* Node = Cast<UQuestlineNodeBase>(NodeByKey[Key])) Node->ReconstructNode();
+		// Each node type rebuilds its own pins from its restored data: outcome pins, AND/OR condition pins, and the optional
+		// deactivation pins, which AllocateDefaultPins skipped because it ran BEFORE the property restore. The editor's
+		// Refresh Nodes runs the same hook. Deeper-first order still matters: a Quest reads its inner graph's Exits.
+		if (UQuestlineNodeBase* QuestNode = Cast<UQuestlineNodeBase>(NodeByKey[Key]))
+		{
+			QuestNode->RefreshPinsFromData();
+		}
 	}
 }
 

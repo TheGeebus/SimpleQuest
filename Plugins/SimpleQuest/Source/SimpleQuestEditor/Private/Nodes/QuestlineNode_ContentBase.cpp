@@ -155,59 +155,7 @@ void UQuestlineNode_ContentBase::PostEditChangeProperty(FPropertyChangedEvent& P
 
 	if (PropName == GET_MEMBER_NAME_CHECKED(UQuestlineNode_ContentBase, bShowDeactivationPins))
 	{
-		Modify();
-
-		if (bShowDeactivationPins)
-		{
-			// Un-orphan if they already exist as stale pins; create only if truly absent
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivate")))
-			{
-				Pin->bOrphanedPin = false;
-			}
-			else
-			{
-				CreatePin(EGPD_Input, TEXT("QuestDeactivate"), TEXT("Deactivate"));
-			}
-
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
-			{
-				Pin->bOrphanedPin = false;
-			}
-			else
-			{
-				CreatePin(EGPD_Output, TEXT("QuestDeactivated"), TEXT("Deactivated"));
-			}
-		}
-		else
-		{
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivate")))
-			{
-				if (Pin->LinkedTo.Num() > 0)
-				{
-					Pin->bOrphanedPin = true;
-				}
-				else
-				{
-					Pin->BreakAllPinLinks(); RemovePin(Pin);
-				}
-			}
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
-			{
-				if (Pin->LinkedTo.Num() > 0)
-				{
-					Pin->bOrphanedPin = true;
-				}
-				else
-				{
-					Pin->BreakAllPinLinks(); RemovePin(Pin);
-				}
-			}
-		}
-
-		if (UEdGraph* Graph = GetGraph())
-		{
-			Graph->NotifyGraphChanged();
-		}
+		SyncDeactivationPins();
 	}
 }
 
@@ -232,29 +180,16 @@ void UQuestlineNode_ContentBase::EnsureDeactivationPinsForAutowire()
 
 	Modify();
 	bShowDeactivationPins = true;
+	SyncDeactivationPins();
+}
 
-	if (UEdGraphPin* Pin = FindPin(TEXT("Deactivate")))
-	{
-		Pin->bOrphanedPin = false;
-	}
-	else
-	{
-		CreatePin(EGPD_Input, TEXT("QuestDeactivate"), TEXT("Deactivate"));
-	}
-
-	if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
-	{
-		Pin->bOrphanedPin = false;
-	}
-	else
-	{
-		CreatePin(EGPD_Output, TEXT("QuestDeactivated"), TEXT("Deactivated"));
-	}
-
-	if (UEdGraph* Graph = GetGraph())
-	{
-		Graph->NotifyGraphChanged();
-	}
+void UQuestlineNode_ContentBase::SyncDeactivationPins()
+{
+	// SyncPinsByCategory records the node for undo and redraws the graph, both only when a pin actually changes
+	const TArray<FName> DeactivateIn = bShowDeactivationPins ? TArray<FName>{ TEXT("Deactivate") } : TArray<FName>();
+	const TArray<FName> DeactivatedOut = bShowDeactivationPins ? TArray<FName>{ TEXT("Deactivated") } : TArray<FName>();
+	SyncPinsByCategory(EGPD_Input, TEXT("QuestDeactivate"), DeactivateIn);
+	SyncPinsByCategory(EGPD_Output, TEXT("QuestDeactivated"), DeactivatedOut);
 }
 
 void UQuestlineNode_ContentBase::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const

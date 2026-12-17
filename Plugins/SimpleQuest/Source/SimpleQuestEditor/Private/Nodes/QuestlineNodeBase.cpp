@@ -5,6 +5,7 @@
 #include "EdGraph/EdGraph.h"
 #include "Graph/QuestlineGraphSchema.h"
 
+#include "SimpleQuestLog.h"
 #include "Types/QuestPinRole.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestTagComposer.h"
@@ -19,45 +20,6 @@ bool UQuestlineNodeBase::CanEditInGraph(const UEdGraphNode* Node)
 bool UQuestlineNodeBase::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
 {
 	return Schema && Schema->IsA<UQuestlineGraphSchema>();
-}
-
-void UQuestlineNodeBase::ReconstructNode()
-{
-	Modify();
-	TArray<UEdGraphPin*> OldPins = MoveTemp(Pins);
-	AllocateDefaultPins();
-	TArray<UEdGraphPin*> Unmatched = Pins;
-	// Give active pins first claim. An orphan can recover when a definition returns,
-	// but may not replace the links already on an active pin.
-	OldPins.Remove(nullptr);
-	OldPins.StableSort([](const UEdGraphPin& A, const UEdGraphPin& B) { return !A.bOrphanedPin && B.bOrphanedPin; });
-	for (UEdGraphPin* Old : OldPins)
-	{
-		const int32 Index = Unmatched.IndexOfByPredicate([this, Old](const UEdGraphPin* Candidate)
-		{
-			return MatchPinForReconstruction(*Old, *Candidate);
-		});
-		if (Index != INDEX_NONE)
-		{
-			Unmatched[Index]->MovePersistentDataFromOldPin(*Old);
-			Unmatched.RemoveAt(Index, 1, EAllowShrinking::No);
-		}
-		else if (!Old->LinkedTo.IsEmpty())
-		{
-			// The author can inspect and remove stale quest links through the existing node action.
-			Old->bOrphanedPin = true;
-			Pins.Add(Old);
-			continue;
-		}
-		Old->MarkAsGarbage();
-	}
-	NodeConnectionListChanged();
-}
-
-bool UQuestlineNodeBase::MatchPinForReconstruction(const UEdGraphPin& Old, const UEdGraphPin& New) const
-{
-	return Old.PinName == New.PinName && Old.Direction == New.Direction
-		&& Old.PinType.PinCategory == New.PinType.PinCategory;
 }
 
 EQuestPinRole UQuestlineNodeBase::GetPinRole(const UEdGraphPin* Pin) const
@@ -214,6 +176,32 @@ void UQuestlineNodeBase::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 	}
 }
 
+void UQuestlineNodeBase::ReconstructNode()
+{
+	Super::ReconstructNode();
+
+	// Modify() first, so the refresh is one undo step even when an override changes pins without calling it
+	Modify();
+	const int32 PinsBefore = Pins.Num();
+	RefreshPinsFromData();
+
+	// A stale pin stays on the node only to show a wire the node no longer has a pin for. With nothing wired to it, it shows
+	// nothing, so refresh removes it. The pin sync leaves pins that are already stale alone, so this is the only place it happens.
+	TArray<UEdGraphPin*> UnwiredStalePins;
+	for (UEdGraphPin* Pin : Pins)
+	{
+		if (Pin->bOrphanedPin && Pin->LinkedTo.IsEmpty()) UnwiredStalePins.Add(Pin);
+	}
+	for (UEdGraphPin* Pin : UnwiredStalePins)
+	{
+		RemovePin(Pin);
+	}
+
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("Refresh: rebuilt the pins of '%s' from its data, %d pins before and %d after "
+		"(unwired stale pins removed: %d)."), *GetNodeTitle(ENodeTitleType::ListView).ToString(), PinsBefore, Pins.Num(),
+		UnwiredStalePins.Num());
+}
+
 void UQuestlineNodeBase::PostEditUndo()
 {
 	Super::PostEditUndo();
@@ -221,11 +209,22 @@ void UQuestlineNodeBase::PostEditUndo()
 	// Many questline nodes mutate their own Pins array inside a transaction (dynamic outcome pins, condition pins, deactivation
 	// pins, etc.). The transaction restores the UPROPERTYs and pin objects atomically, but the graph panel's SGraphPin widgets
 	// still reference the pre-undo pin pointers. NotifyGraphChanged prompts the panel to reconstruct its pin widgets so they bind
-	// to the restored objects. Hoisted to the base class since this is a near-universal hazard across the node hierarchy — any node
+	// to the restored objects. Hoisted to the base class since this is a near-universal hazard across the node hierarchy - any node
 	// with dynamic pins needs it.
-	if (UEdGraph* Graph = GetGraph())
+	//
+	// Only while the graph is still valid, though. When an undo takes back a node and its graph together - the Entry node inside a
+	// new Quest node, when that Quest node's placement is undone - the graph comes back the way it was when first constructed:
+	// flagged as garbage, with no schema. A graph panel still showing it would crash reading that schema, and nothing is left there
+	// to refresh.
+	UEdGraph* Graph = GetGraph();
+	if (IsValid(Graph))
 	{
 		Graph->NotifyGraphChanged();
+	}
+	else if (Graph)
+	{
+		UE_LOG(LogSimpleQuest, Verbose, TEXT("Undo: node '%s' did not refresh graph '%s', which the undo took away."),
+			*GetName(), *Graph->GetName());
 	}
 }
 
@@ -286,7 +285,7 @@ void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
     const UEdGraphSchema* Schema = GetSchema();
     if (!Schema) return;
 
-    // Deactivation-flavored drag source: ensure deactivation pins exist before the role query —
+    // Deactivation-flavored drag source: ensure deactivation pins exist before the role query -
     // they default off and would otherwise be invisible to the walker (same rationale as before,
     // now expressed via category since FromPin belongs to a different node).
     const FName FromCat = FromPin->PinType.PinCategory;
@@ -324,7 +323,7 @@ void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
         }
     }
 
-    // Among multi-slot prereq inputs (combinator Condition_N), prefer empty slots — the single-wire
+    // Among multi-slot prereq inputs (combinator Condition_N), prefer empty slots - the single-wire
     // rule on prereq inputs rejects any new connection to an already-wired pin. Single-slot cases
     // (content's Prerequisites, future Prereq Rule Entry's Enter) sort trivially.
     PrereqIns.Sort([](const UEdGraphPin& A, const UEdGraphPin& B)
@@ -335,7 +334,7 @@ void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
         return A.PinName.LexicalLess(B.PinName);
     });
 
-    // Priority-ordered candidate list by FromPin's category — matches natural semantic pairing.
+    // Priority-ordered candidate list by FromPin's category - matches natural semantic pairing.
     TArray<UEdGraphPin*> Candidates;
 
     if (DesiredDirection == EGPD_Input)
@@ -356,7 +355,7 @@ void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
         }
         else
         {
-            // QuestOutcome / QuestActivation — the common case. Activation first.
+            // QuestOutcome / QuestActivation - the common case. Activation first.
             Candidates.Append(ExecIns);
             Candidates.Append(PrereqIns);
             Candidates.Append(DeactivateIns);
@@ -411,7 +410,7 @@ void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
             return;
         }
     }
-    // No acceptable candidate — silent no-op. Designer connects manually if needed.
+    // No acceptable candidate - silent no-op. Designer connects manually if needed.
 }
 
 void UQuestlineNodeBase::SyncPinsByCategory(EEdGraphPinDirection Direction, FName PinCategory, const TArray<FName>& DesiredPinNames, const TSet<FName>& InsertBeforeCategories)

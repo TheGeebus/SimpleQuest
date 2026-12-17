@@ -8,6 +8,10 @@
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteNot.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
+#include "EdGraph/EdGraph.h"
 #include "ScopedTransaction.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GraphEditorDragDropAction.h"
@@ -18,24 +22,24 @@
 #include "Debug/QuestPIEDebugChannel.h"
 #include "Quests/Types/QuestActivationBlocker.h"
 #include "Styling/SlateStyleRegistry.h"
-#include "Utilities/SimpleQuestEditorUtils.h"
+#include "Settings/SimpleQuestEditorVisualSettings.h"
 
 
 namespace PIEOverlay_Style
 {
     // sRGB-correct per-state tints. FColor → FLinearColor constructor does sRGB→linear conversion so authored values match
     // their on-screen appearance. Priority order matches FQuestPIEDebugChannel::QueryNodeState's selection logic.
-    static const FLinearColor PendingGiver = FLinearColor(FColor( 80, 180, 230));  // cyan — waiting
-    static const FLinearColor Live         = FLinearColor(FColor(250, 200,  60));  // amber — running
-    static const FLinearColor Completed    = FLinearColor(FColor( 90, 210, 110));  // green — done
-    static const FLinearColor Deactivated  = FLinearColor(FColor(150, 150, 150));  // grey — inert
+    static const FLinearColor PendingGiver = FLinearColor(FColor( 80, 180, 230));  // cyan - waiting
+    static const FLinearColor Live         = FLinearColor(FColor(250, 200,  60));  // amber - running
+    static const FLinearColor Completed    = FLinearColor(FColor( 90, 210, 110));  // green - done
+    static const FLinearColor Deactivated  = FLinearColor(FColor(150, 150, 150));  // grey - inert
     static const FLinearColor DebugBadge   = FLinearColor(FColor(250, 200,  60));  // badge text color when overlay active
 
     // Gating ring, drawn outside the lifecycle halo. Blocked is an explicit lockout and outranks an unmet prerequisite,
     // which is deliberately the prerequisite wire's own hue so a gated node and the wire gating it read as one idea.
-    static const FLinearColor GateBlocked  = FLinearColor(FColor(230,  60,  60));  // red — externally locked out
+    static const FLinearColor GateBlocked  = FLinearColor(FColor(230,  60,  60));  // red - externally locked out
     static const FLinearColor GatePrereq   = FLinearColor(0.603212f, 0.128689f, 0.651406f);
-    static const FLinearColor RefusalPulse = FLinearColor::Red /* FLinearColor(FColor(255, 70, 70)) */ ;   // refused activation — fades out
+    static const FLinearColor RefusalPulse = FLinearColor::Red /* FLinearColor(FColor(255, 70, 70)) */ ;   // refused activation - fades out
 
     const FLinearColor& ColorForState(EQuestNodeDebugState State)
     {
@@ -45,7 +49,7 @@ namespace PIEOverlay_Style
         case EQuestNodeDebugState::Live:          return Live;
         case EQuestNodeDebugState::Completed:     return Completed;
         case EQuestNodeDebugState::Deactivated:   return Deactivated;
-        default:                                  return Deactivated; // unused — Unknown returns early before this is called
+        default:                                  return Deactivated; // unused - Unknown returns early before this is called
         }
     }
 }
@@ -60,6 +64,7 @@ void SQuestlineGraphPanel::Construct(const FArguments& InArgs, UEdGraph* InGraph
 
     ChildSlot[ GraphEditor.ToSharedRef() ];
     FSlateApplication::Get().OnFocusChanging().AddSP(this, &SQuestlineGraphPanel::HandleFocusChanging);
+    FSlateApplication::Get().OnApplicationActivationStateChanged().AddSP(this, &SQuestlineGraphPanel::HandleApplicationActivationChanged);
 
     // Subscribe to OnGraphChanged so the right-click action-menu drag-from-pin path also benefits from pin-precise
     // alignment, not just the QWERX hotkey path. Two-stage flow: this handler captures (Node, CursorPos) at AddNode
@@ -95,13 +100,14 @@ void SQuestlineGraphPanel::Tick(const FGeometry& AllottedGeometry, const double 
 
     // Two-stage drain. PendingConnectionLookups (action-menu path) resolves the autowired pin first, then enqueues
     // into PendingAlignments. PendingAlignments (both paths converge here) applies the position correction once
-    // the node's Slate widget is realized. Order matters — process lookups first so any newly-resolved entries can
+    // the node's Slate widget is realized. Order matters - process lookups first so any newly-resolved entries can
     // also drain into PendingAlignments in the same tick if widgets happen to be ready already.
     if (!PendingConnectionLookups.IsEmpty()) ProcessPendingConnectionLookups();
     if (!PendingAlignments.IsEmpty()) ProcessPendingAlignments();
+    if (PendingRename.bKeyReleased) ProcessPendingRename();
 
     // Poll paint invalidation while the PIE debug channel is active so the overlay stays live as WorldState facts change
-    // mid-game. Low cost — Invalidate(Paint) coalesces with Slate's per-frame paint pass; OnPaint's debug-overlay block
+    // mid-game. Low cost - Invalidate(Paint) coalesces with Slate's per-frame paint pass; OnPaint's debug-overlay block
     // only does real work when IsActive() is true, so the cost outside PIE is zero.
     if (FQuestPIEDebugChannel* Channel = FSimpleQuestEditor::GetPIEDebugChannel())
     {
@@ -118,13 +124,14 @@ void SQuestlineGraphPanel::Tick(const FGeometry& AllottedGeometry, const double 
  *-------------------------------------------*/
 
 /**
- * Coarse fallback offset for the no-FromPin placement path (key+click without an active drag-from-pin). Matches Blueprint's
- * "primary input pin under cursor" behaviour as a default visual alignment.
+ * Where a hotkey node first appears relative to the cursor, before its widget exists. Approximates Blueprint's "primary input
+ * pin under the cursor" for a node with a title bar.
  *   - Regular nodes: title bar ~24 + half pin-row ~12 = 36 down, pin nub ~8 right
  *   - Knot node: small control point ~16x16, so centre it on the cursor
  *
- * The drag-from-pin path uses pin-precise alignment instead (see EnqueuePinAlignment / ProcessPendingAlignments) so the
- * specific connecting pin lands exactly at cursor regardless of node type, content size, or which pin connects.
+ * Key+click and drag-from-pin both correct this once the widget exists (EnqueuePinAlignment / ProcessPendingAlignments), so the
+ * pin lands exactly under the cursor whatever the node's shape. Only a key pressed mid-drag with no pin to align keeps this
+ * estimate as the node's final position.
  */
 static FVector2D GetPinAlignmentOffset(FKey Key)
 {
@@ -132,10 +139,31 @@ static FVector2D GetPinAlignmentOffset(FKey Key)
     return FVector2D(-8.f, -36.f);
 }
 
-bool SQuestlineGraphPanel::IsHotkey(FKey Key)
+/** The keys that place a node. SpawnNodeForKey maps each to its node class, so the two lists change together. */
+static bool IsPlacementKey(FKey Key)
 {
-    return Key == EKeys::Q || Key == EKeys::W || Key == EKeys::E
-        || Key == EKeys::R || Key == EKeys::X;
+    return Key == EKeys::Q || Key == EKeys::W || Key == EKeys::E || Key == EKeys::R || Key == EKeys::X
+        || Key == EKeys::A || Key == EKeys::S || Key == EKeys::D;
+}
+
+bool SQuestlineGraphPanel::IsPlacementHotkey(const FKeyEvent& KeyEvent)
+{
+    // AnyModifiersDown covers Shift, Ctrl, Alt, and Command; Caps Lock doesn't count
+    return IsPlacementKey(KeyEvent.GetKey()) && !KeyEvent.GetModifierKeys().AnyModifiersDown();
+}
+
+/**
+ * True while a text box has the keyboard, such as a node title being renamed. A letter pressed there is typing: the text box
+ * stops the press from going any further, so it must not be noted as a held placement key either. Matched by widget type, as
+ * the engine's Sequencer does (FPendingWidgetFocus::MakeNoTextEdit).
+ */
+static bool IsTypingIntoText()
+{
+    static const FName EditableTextType(TEXT("SEditableText"));
+    static const FName MultiLineEditableTextType(TEXT("SMultiLineEditableText"));
+
+    const TSharedPtr<SWidget> Focused = FSlateApplication::Get().GetKeyboardFocusedWidget();
+    return Focused.IsValid() && (Focused->GetType() == EditableTextType || Focused->GetType() == MultiLineEditableTextType);
 }
 
 FVector2D SQuestlineGraphPanel::ToGraphCoords(const FGeometry& Geometry, FVector2D ScreenPos) const
@@ -165,12 +193,27 @@ UEdGraphNode* SQuestlineGraphPanel::SpawnNodeForKey(FKey Key, FVector2D GraphPos
     if (!Graph) return nullptr;
 
     Graph->Modify();
-    if (Key == EKeys::Q) return SpawnNode<UQuestlineNode_Quest>(GraphPos);
-    if (Key == EKeys::W) return SpawnNode<UQuestlineNode_Step>(GraphPos);
-    if (Key == EKeys::E) return SpawnNode<UQuestlineNode_LinkedQuestline>(GraphPos);
-    if (Key == EKeys::R) return SpawnNode<UQuestlineNode_Knot>(GraphPos);
-    if (Key == EKeys::X) return SpawnNode<UQuestlineNode_Exit>(GraphPos);
-    return nullptr;
+    UEdGraphNode* Node = nullptr;
+    if      (Key == EKeys::Q) Node = SpawnNode<UQuestlineNode_Quest>(GraphPos);
+    else if (Key == EKeys::W) Node = SpawnNode<UQuestlineNode_Step>(GraphPos);
+    else if (Key == EKeys::E) Node = SpawnNode<UQuestlineNode_LinkedQuestline>(GraphPos);
+    else if (Key == EKeys::R) Node = SpawnNode<UQuestlineNode_Knot>(GraphPos);
+    else if (Key == EKeys::X) Node = SpawnNode<UQuestlineNode_Exit>(GraphPos);
+    else if (Key == EKeys::A) Node = SpawnNode<UQuestlineNode_PrerequisiteAnd>(GraphPos);
+    else if (Key == EKeys::S) Node = SpawnNode<UQuestlineNode_PrerequisiteOr>(GraphPos);
+    else if (Key == EKeys::D) Node = SpawnNode<UQuestlineNode_PrerequisiteNot>(GraphPos);
+    if (!Node) return nullptr;
+
+    // Like a context-menu node, a hotkey node opens its title for renaming, but only once the key is released (see OnKeyUp).
+    // A node with no title to rename (knot, Exit, AND, OR, NOT) clears any earlier request, so only the last node placed is
+    // ever renamed.
+    PendingRename = FPendingHotkeyRename();
+    if (Node->GetCanRenameNode())
+    {
+        PendingRename.Node = Node;
+        PendingRename.Key = Key;
+    }
+    return Node;
 }
 
 /*-------------------------------------------*
@@ -179,17 +222,30 @@ UEdGraphNode* SQuestlineGraphPanel::SpawnNodeForKey(FKey Key, FVector2D GraphPos
 
 FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
 {
-    if (!IsHotkey(KeyEvent.GetKey())) return FReply::Unhandled();
+    // A modified key isn't a placement, even mid-drag. The editor runs no keyboard commands during a drag, so Ctrl+S here does nothing.
+    if (!IsPlacementHotkey(KeyEvent)) return FReply::Unhandled();
 
     TSharedPtr<FDragDropOperation> DragOp = FSlateApplication::Get().GetDragDroppingContent();
-    if (!DragOp.IsValid() || !DragOp->IsOfType<FGraphEditorDragDropAction>()) return FReply::Unhandled();
+    if (!DragOp.IsValid() || !DragOp->IsOfType<FGraphEditorDragDropAction>())
+    {
+        // Key+click path. The key is noted here, on its way down, because a placement key can also be a graph command that takes
+        // the press before it would reach this panel again: Q is Straighten Connections. The press goes on unclaimed, so it does
+        // both - the command runs now, and a click while the key is held places a node.
+        if (IsTypingIntoText()) return FReply::Unhandled();
+        if (!KeyEvent.IsRepeat())
+        {
+            UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey: '%s' is held; a click on the graph places its node."), *KeyEvent.GetKey().ToString());
+        }
+        HeldHotkey = KeyEvent.GetKey();
+        return FReply::Unhandled();
+    }
 
     UEdGraphPin* FromPin = UQuestlineGraphSchema::GetActiveDragFromPin();
     UQuestlineGraphSchema::ClearActiveDragFromPin();
 
     FSlateApplication::Get().CancelDragDrop();
 
-    // Cursor position in graph coords — this is where we want the connecting pin to land (drag-from-pin path) or
+    // Cursor position in graph coords - this is where we want the connecting pin to land (drag-from-pin path) or
     // where the node's primary pin should land (no-FromPin fallback path, via the heuristic offset).
     const FVector2D CursorGraphPos = ToGraphCoords(Geometry, FSlateApplication::Get().GetCursorPos());
     const FVector2D SpawnGraphPos = FromPin
@@ -211,7 +267,7 @@ FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const F
         NewNode->AutowireNewNode(FromPin);
         FromPin->GetOwningNode()->NodeConnectionListChanged();
 
-        // Find the pin on NewNode that's now linked to FromPin — AutowireNewNode either connected one pin or none.
+        // Find the pin on NewNode that's now linked to FromPin - AutowireNewNode either connected one pin or none.
         for (UEdGraphPin* Pin : NewNode->Pins)
         {
             if (Pin && Pin->LinkedTo.Contains(FromPin))
@@ -241,24 +297,76 @@ FReply SQuestlineGraphPanel::OnPreviewKeyDown(const FGeometry& Geometry, const F
     return FReply::Handled();
 }
 
-FReply SQuestlineGraphPanel::OnKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
-{
-    // Record hotkey for the key+click (no-drag) path
-    if (IsHotkey(KeyEvent.GetKey())) HeldHotkey = KeyEvent.GetKey();
-    return FReply::Unhandled();
-}
-
 FReply SQuestlineGraphPanel::OnKeyUp(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
 {
     if (KeyEvent.GetKey() == HeldHotkey) HeldHotkey = EKeys::Invalid;
+
+    // The key that placed a renamable node is up, so key repeat can no longer type into its title. Tick opens the title.
+    if (PendingRename.Node.IsValid() && KeyEvent.GetKey() == PendingRename.Key) PendingRename.bKeyReleased = true;
     return FReply::Unhandled();
 }
 
 void SQuestlineGraphPanel::HandleFocusChanging(const FFocusEvent& FocusEvent, const FWeakWidgetPath& OldFocusedWidgetPath,
     const TSharedPtr<SWidget>& OldFocusedWidget, const FWidgetPath& NewFocusedWidgetPath, const TSharedPtr<SWidget>& NewFocusedWidget)
 {
-    // If focus has moved somewhere outside our subtree, any held hotkey is now stale
-    if (HeldHotkey != EKeys::Invalid && !NewFocusedWidgetPath.ContainsWidget(this)) HeldHotkey = EKeys::Invalid;
+    // If focus has moved somewhere outside our subtree, any held hotkey is now stale, and its release may never reach us
+    if (HeldHotkey == EKeys::Invalid && !PendingRename.Node.IsValid()) return;
+    if (NewFocusedWidgetPath.ContainsWidget(this)) return;
+    ForgetHeldHotkey(TEXT("focus left the graph"));
+}
+
+void SQuestlineGraphPanel::HandleApplicationActivationChanged(bool bIsActive)
+{
+    // Switching to another app leaves Slate's keyboard focus where it was, so HandleFocusChanging doesn't run, and a hotkey
+    // released in the other app never reaches OnKeyUp
+    if (bIsActive) return;
+    if (HeldHotkey == EKeys::Invalid && !PendingRename.Node.IsValid()) return;
+    ForgetHeldHotkey(TEXT("the editor lost the keyboard to another app"));
+}
+
+void SQuestlineGraphPanel::ForgetHeldHotkey(const TCHAR* Reason)
+{
+    if (HeldHotkey != EKeys::Invalid)
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey: %s while '%s' was held; a click no longer places a node."), Reason, *HeldHotkey.ToString());
+    }
+    if (UEdGraphNode* Node = PendingRename.Node.Get())
+    {
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: %s before the key was released; '%s' keeps its title."), Reason, *Node->GetName());
+    }
+    HeldHotkey = EKeys::Invalid;
+    PendingRename = FPendingHotkeyRename();
+}
+
+void SQuestlineGraphPanel::ProcessPendingRename()
+{
+    UEdGraphNode* Node = PendingRename.Node.Get();
+    SGraphPanel* Panel = GraphEditor.IsValid() ? GraphEditor->GetGraphPanel() : nullptr;
+    if (!Node || !Panel)
+    {
+        // The placement was undone or the node deleted before the key came up, or the editor is closing
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The node's widget appears a frame or two after the node does, so a key released that quickly waits for it here. Past the
+    // cap, the graph on screen is most likely no longer the one the node was placed in.
+    static constexpr int32 MaxAttempts = 5;
+    const TSharedPtr<SGraphNode> NodeWidget = Panel->GetNodeWidgetFromGuid(Node->NodeGuid);
+    if (!NodeWidget.IsValid())
+    {
+        if (++PendingRename.Attempts < MaxAttempts) return;
+        UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: '%s' has no widget on screen; its title was not opened."), *Node->GetName());
+        PendingRename = FPendingHotkeyRename();
+        return;
+    }
+
+    // The graph panel opens a pending rename only on a selected node, so select it alone, as the context menu leaves a new node
+    GraphEditor->ClearSelectionSet();
+    GraphEditor->SetNodeSelection(Node, true);
+    NodeWidget->RequestRename();
+    UE_LOG(LogSimpleQuest, Verbose, TEXT("Hotkey rename: opened the title of '%s' for renaming."), *Node->GetName());
+    PendingRename = FPendingHotkeyRename();
 }
 
 void SQuestlineGraphPanel::JumpToNodeWhenReady(UEdGraphNode* Node)
@@ -317,7 +425,7 @@ int32 SQuestlineGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& All
     // Twice the selected-shadow inflation so the hover halo reads louder than a plain selection.
     const FVector2f ShadowInflate = UE::Slate::CastToVector2f(GetDefault<UGraphEditorSettings>()->GetShadowDeltaSize()) * 2.f;
 
-    // Graph-space viewport rect — derived from the panel's view offset, size, and zoom. Used to cull halos for nodes
+    // Graph-space viewport rect - derived from the panel's view offset, size, and zoom. Used to cull halos for nodes
     // that are currently off-screen in graph coordinates, independent of their (possibly stale) paint-space geometry.
     // SGraphPanel applies zoom as a render transform, so SGraphNode::GetDesiredSize() is 1:1 with graph units.
     const float Zoom = FMath::Max(Panel->GetZoomAmount(), KINDA_SMALL_NUMBER);
@@ -435,7 +543,7 @@ int32 SQuestlineGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& All
         TSharedPtr<SGraphNode> NodeWidget = Panel->GetNodeWidgetFromGuid(Node->NodeGuid);
         if (!NodeWidget.IsValid()) continue;
 
-        // Cull in graph space — skip nodes outside the current viewport. Paint-space geometry goes stale for culled
+        // Cull in graph space - skip nodes outside the current viewport. Paint-space geometry goes stale for culled
         // nodes (SGraphPanel stops painting them, so their cached geometry stays at the last visible position near an
         // edge). Testing the authoritative NodePosX/Y against ViewGraphRect avoids relying on the stale cache.
         const FVector2D NodeGraphPos(Node->NodePosX, Node->NodePosY);
@@ -448,7 +556,7 @@ int32 SQuestlineGraphPanel::OnPaint(const FPaintArgs& Args, const FGeometry& All
         if (!FSlateRect::DoRectanglesIntersect(NodeGraphRect, ViewGraphRect)) continue;
 
         // For on-screen nodes, paint-space is fresh (children were just painted by the SCompoundWidget::OnPaint call
-        // at the top of this method) — use it to position the halo exactly where the node was drawn.
+        // at the top of this method) - use it to position the halo exactly where the node was drawn.
         const FGeometry& NodeGeom = NodeWidget->GetPaintSpaceGeometry();
         if (NodeGeom.GetLocalSize().IsNearlyZero()) continue;
 
@@ -485,11 +593,29 @@ FReply SQuestlineGraphPanel::OnPreviewMouseButtonDown(const FGeometry& Geometry,
     if (HeldHotkey == EKeys::Invalid) return FReply::Unhandled();
     if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled();
 
-    const FVector2D GraphPos = ToGraphCoords(Geometry, MouseEvent.GetScreenSpacePosition()) + GetPinAlignmentOffset(HeldHotkey);
-    
+    // A Shift-, Ctrl-, or Alt-click is a selection or a graph command, even with a placement key still held
+    if (MouseEvent.GetModifierKeys().AnyModifiersDown()) return FReply::Unhandled();
+
+    const FVector2D CursorGraphPos = ToGraphCoords(Geometry, MouseEvent.GetScreenSpacePosition());
+
     const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "HotkeyPlaceNode", "Place Node (Hotkey)"));
 
-    SpawnNodeForKey(HeldHotkey, GraphPos);
+    UEdGraphNode* NewNode = SpawnNodeForKey(HeldHotkey, CursorGraphPos + GetPinAlignmentOffset(HeldHotkey));
+
+    // Once its widget exists, the node moves so its first input pin sits exactly under the cursor, as on the drag-from-pin path.
+    // The offset above only gets it close: it can't know where a node without a title bar, such as AND, OR, or NOT, draws its
+    // pins. A knot stays centered on the cursor.
+    if (NewNode && !NewNode->IsA<UQuestlineNode_Knot>())
+    {
+        for (UEdGraphPin* Pin : NewNode->Pins)
+        {
+            if (Pin && Pin->Direction == EGPD_Input && !Pin->bHidden)
+            {
+                EnqueuePinAlignment(NewNode, Pin, CursorGraphPos);
+                break;
+            }
+        }
+    }
 
     UEdGraph* Graph = GraphEditor->GetCurrentGraph();
     if (Graph)
@@ -524,7 +650,7 @@ void SQuestlineGraphPanel::ProcessPendingAlignments()
     SGraphPanel* Panel = GraphEditor->GetGraphPanel();
     if (!Panel) { PendingAlignments.Empty(); return; }
 
-    // Cap retries — if the widget isn't realized after this many ticks the spawn likely raced something else
+    // Cap retries - if the widget isn't realized after this many ticks the spawn likely raced something else
     // (asset reload, editor close, etc.). Discard rather than hold forever.
     static constexpr int32 MaxAttempts = 5;
 
@@ -551,8 +677,8 @@ void SQuestlineGraphPanel::ProcessPendingAlignments()
         }
 
         // Resolve the pin connector's current graph-space center, then shift the node by the delta so the pin lands
-        // at TargetGraphPos. The pin connector is the small circular nub at the outer edge of the pin widget — left
-        // edge for input pins, right edge for output pins — NOT the center of the whole pin+label widget. Aligning
+        // at TargetGraphPos. The pin connector is the small circular nub at the outer edge of the pin widget - left
+        // edge for input pins, right edge for output pins - NOT the center of the whole pin+label widget. Aligning
         // to the widget center would offset by half the label width, which is the bug we're correcting from the
         // initial implementation.
         // Path: connector local pos → absolute pixels → panel-local → graph coords (via SNodePanel::PanelCoordToGraphCoord,
@@ -593,7 +719,7 @@ void SQuestlineGraphPanel::OnGraphAddedNodeNotify(const FEdGraphEditAction& Edit
 {
     if (!(EditAction.Action & GRAPHACTION_AddNode)) return;
 
-    // Drag-from-pin signal — set every frame by DrawPreviewConnector while the user drags, persists through drop.
+    // Drag-from-pin signal - set every frame by DrawPreviewConnector while the user drags, persists through drop.
     // Without this filter, programmatic AddNode calls (paste, schema-driven knot insertion in self-loops, etc.)
     // would be misclassified as drag-from-pin spawns. Cleared at the end of this handler so the next drag is
     // distinguishable from the previous one.
@@ -601,7 +727,7 @@ void SQuestlineGraphPanel::OnGraphAddedNodeNotify(const FEdGraphEditAction& Edit
     if (!ActiveDragPin) return;
 
     // Note: we do NOT capture cursor position here. By the time PerformAction completes (next Tick), the new node's
-    // NodePosX/Y holds the drop location — same value passed as `Location` to FEdGraphSchemaAction_NewNode::Perform-
+    // NodePosX/Y holds the drop location - same value passed as `Location` to FEdGraphSchemaAction_NewNode::Perform-
     // Action, which is where the wire-drag was released and the action menu opened. That's the anchor point we want.
     // Capturing cursor here would instead snapshot wherever the user clicked the menu *item*, which is unrelated to
     // the drop point and shifts every time the user picks a different menu position.
@@ -609,7 +735,7 @@ void SQuestlineGraphPanel::OnGraphAddedNodeNotify(const FEdGraphEditAction& Edit
     for (const UEdGraphNode* AddedNode : EditAction.Nodes)
     {
         if (!AddedNode) continue;
-        // Skip knots — UQuestlineGraphSchema::TryCreateConnection adds them at specific arch coordinates as part
+        // Skip knots - UQuestlineGraphSchema::TryCreateConnection adds them at specific arch coordinates as part
         // of self-loop handling. Aligning their connector to cursor would override the schema's deliberate placement.
         // The action-menu "Add Reroute Node" path also creates knots, but for that case the default top-left-at-cursor
         // is close enough given the knot's small symmetric widget (16×16); pin-precise alignment isn't needed.
@@ -620,7 +746,7 @@ void SQuestlineGraphPanel::OnGraphAddedNodeNotify(const FEdGraphEditAction& Edit
         PendingConnectionLookups.Add(MoveTemp(Entry));
     }
 
-    // Consumed — reset so subsequent unrelated AddNode events don't inherit this drag's signal.
+    // Consumed - reset so subsequent unrelated AddNode events don't inherit this drag's signal.
     UQuestlineGraphSchema::ClearActiveDragFromPin();
 }
 
@@ -636,7 +762,7 @@ void SQuestlineGraphPanel::ProcessPendingConnectionLookups()
         UEdGraphNode* Node = Entry.Node.Get();
         if (!Node) { PendingConnectionLookups.RemoveAt(Idx); continue; }
 
-        // Find the pin that AutowireNewNode connected — the one with a link to a pin on a different node.
+        // Find the pin that AutowireNewNode connected - the one with a link to a pin on a different node.
         UEdGraphPin* ConnectingPin = nullptr;
         for (UEdGraphPin* Pin : Node->Pins)
         {
@@ -654,7 +780,7 @@ void SQuestlineGraphPanel::ProcessPendingConnectionLookups()
 
         if (!ConnectingPin)
         {
-            // AutowireNewNode found no acceptable candidate (rare — typically means the from-pin's category and
+            // AutowireNewNode found no acceptable candidate (rare - typically means the from-pin's category and
             // the new node's pins don't have any compatible pairing). Discard rather than retry; the connection
             // won't materialize spontaneously. Node stays at its initial drop position (existing behavior).
             if (++Entry.Attempts >= MaxAttempts) PendingConnectionLookups.RemoveAt(Idx);
@@ -663,7 +789,7 @@ void SQuestlineGraphPanel::ProcessPendingConnectionLookups()
 
         // Use the node's current NodePos as the alignment target. By the time PerformAction has completed (this
         // Tick runs after the action's synchronous run wraps), NodePosX/Y is the drop position the user released
-        // the wire over — same value passed as `Location` to FEdGraphSchemaAction_NewNode::PerformAction. That's
+        // the wire over - same value passed as `Location` to FEdGraphSchemaAction_NewNode::PerformAction. That's
         // "where we stopped dragging the wire", which is what designers expect the connector to land on, NOT the
         // current cursor position (which has moved to wherever the menu item was clicked).
         const FVector2D DropGraphPos(Node->NodePosX, Node->NodePosY);

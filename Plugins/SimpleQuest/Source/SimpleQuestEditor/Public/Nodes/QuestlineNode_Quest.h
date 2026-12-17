@@ -8,6 +8,7 @@
 #include "Misc/Guid.h"
 #include "QuestlineNode_Quest.generated.h"
 
+struct FEdGraphEditAction;
 
 UCLASS()
 class SIMPLEQUESTEDITOR_API UQuestlineNode_Quest : public UQuestlineNode_ContentBase
@@ -17,6 +18,7 @@ class SIMPLEQUESTEDITOR_API UQuestlineNode_Quest : public UQuestlineNode_Content
 public:
 	virtual void AllocateDefaultPins() override;
 	void RebuildOutcomePinsFromInnerGraph();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); RebuildOutcomePinsFromInnerGraph(); }
 
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
 	virtual FLinearColor GetNodeTitleColor() const override;
@@ -25,6 +27,9 @@ public:
 	virtual void PostPasteNode() override;
 	virtual void PostLoad() override;
 	virtual FString GetDefaultNodeBaseName() const override { return TEXT("NewQuest"); }
+
+	/** Go To Definition and double-click open the inner graph; FQuestlineGraphEditor::OnNodeDoubleClicked does the navigating */
+	virtual bool CanJumpToDefinition() const override { return InnerGraph != nullptr; }
 	
 protected:
 	virtual void NotifyInnerGraphsOfRename() override;

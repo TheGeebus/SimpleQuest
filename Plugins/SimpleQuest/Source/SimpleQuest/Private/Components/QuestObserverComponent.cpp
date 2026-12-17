@@ -68,7 +68,7 @@ void UQuestObserverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UQuestObserverComponent::HandleQuestActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Activated);
 	if (OnQuestActivated.IsBound())
 	{
 		OnQuestActivated.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.PrereqStatus);
@@ -87,7 +87,7 @@ void UQuestObserverComponent::HandleQuestActivationFailed(FGameplayTag Channel, 
 
 void UQuestObserverComponent::HandleQuestEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Enabled);
 	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestEnabled.IsBound())
 	{
@@ -116,7 +116,7 @@ void UQuestObserverComponent::HandleQuestGiveBlocked(FGameplayTag Channel, const
 
 void UQuestObserverComponent::HandleQuestStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Started);
 	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestStarted.IsBound())
 	{
@@ -136,7 +136,7 @@ void UQuestObserverComponent::HandleQuestProgress(FGameplayTag Channel, const FQ
 
 void UQuestObserverComponent::HandleQuestCompleted(FGameplayTag Channel, const FQuestEndedEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Completed);
 	ActiveQuestTags.RemoveTag(Event.GetQuestTag());
 	CompletedQuestTags.AddTag(Event.GetQuestTag());
 
@@ -188,7 +188,7 @@ void UQuestObserverComponent::HandleQuestCompleted(FGameplayTag Channel, const F
 
 void UQuestObserverComponent::HandleQuestDeactivated(FGameplayTag Channel, const FQuestDeactivatedEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Deactivated);
 	ActiveQuestTags.RemoveTag(Event.GetQuestTag());
 	if (OnQuestDeactivated.IsBound())
 	{
@@ -199,7 +199,7 @@ void UQuestObserverComponent::HandleQuestDeactivated(FGameplayTag Channel, const
 
 void UQuestObserverComponent::HandleQuestBlocked(FGameplayTag Channel, const FQuestBlockedEvent& Event)
 {
-	QuestPass.MarkLive(Event.GetQuestTag());
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Blocked);
 	if (OnQuestBlocked.IsBound())
 	{
 		OnQuestBlocked.Broadcast(Event.GetQuestTag(), Channel, Event.Payload);
@@ -305,6 +305,8 @@ void UQuestObserverComponent::RegisterQuestObserver()
 	bRegistered = true;
 	TRACE_CPUPROFILER_EVENT_SCOPE(UQuestObserverComponent_RegisterQuestObserver);
 	const auto Ordered = OrderedQuestKeys(ObservedTags);
+	FLiveEvents Live{QuestPass.Live, {}};
+	const TGuardValue<FLiveEvents*> Watch(QuestPass.Live, &Live);
 	ReconcileObservers(QuestPass, Ordered, ObservedTags, InstalledQuests, SubscriptionHandlesByTag,
 		[this](auto Key) { UnregisterSingleObservedTag(Key); },
 		[this](auto Key, auto Settings) { SubscribeObservedTag(Key,Settings,false); },
@@ -346,6 +348,8 @@ void UQuestObserverComponent::RemoveObservedTag(FGameplayTag QuestTag)
 
 void UQuestObserverComponent::RegisterSingleObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, TSet<FGameplayTag>* CaughtUpThisPass)
 {
+	FLiveEvents Live{QuestPass.Live, {}};
+	const TGuardValue<FLiveEvents*> Watch(QuestPass.Live, &Live);
 	SubscribeObservedTag(QuestTag, Settings, true, CaughtUpThisPass);
 }
 
@@ -410,10 +414,6 @@ void UQuestObserverComponent::ReplayTag(FGameplayTag QuestTag, const FObservedQu
 	// with UQuestLifecycleObserver so both surfaces replay identically. Only emission + this surface's gating
 	// (observe flags, outcome filter, ActiveQuestTags bookkeeping) live here.
 	//
-	// No per-tag deduplication against live events here (unlike UQuestLifecycleObserver): subscription and catch-up
-	// happen together in this call, so there's no window where the component is subscribed but not yet caught up -
-	// a live event can't slip in mid-pass and need deduplication. This call is itself deferred one tick past BeginPlay
-	// (PerformDeferredRegistration) so the owning actor initializes first, but subscribe + catch-up stay atomic within it.
 	const auto* Current = SubscriptionHandlesByTag.Find(QuestTag);
 	if (!Current) return;
 	const auto Ticket = *Current;
@@ -434,106 +434,76 @@ void UQuestObserverComponent::ReplayTag(FGameplayTag QuestTag, const FObservedQu
 		// local EffectiveObserved copy, so returning here strands nothing.
 		if (!StillBound()) return;
 
-		// Another entry in this same registration pass already reported this tag - see RegisterQuestObserver. Marked
-		// before the reconstruction rather than after, so a tag with nothing to replay is still only considered once.
-
+		// Multiple subscriptions can resolve to the same concrete placement.
 		if (CaughtUpThisPass && CaughtUpThisPass->Contains(EachTag)) continue;
 
 		const FQuestCatchUpFanout::FTagReconstruction R = FQuestCatchUpFanout::ReconstructTag(EachTag, QuestTag, WorldState, QuestState);
 
-		const auto Outdated = [&] { return !R.IsCurrent() || (CaughtUpThisPass && CaughtUpThisPass->Contains(EachTag)); };
 		for (const FQuestCatchUpFanout::FReconstructedEvent& Event : R.Events)
 		{
 			if (!StillBound()) return;
-			if (Outdated()) break;
+			if (!R.IsCurrent()) break;
+			const auto DeliveredLive = [&]
+			{
+				return Publish && QuestPass.Live && QuestPass.Live->Seen.Contains({EachTag, Event.EventType});
+			};
+			if (DeliveredLive()) continue;
 
 			switch (Event.EventType)
 			{
 			case EQuestLifecycleEventType::Activated:
-				if (Settings.bObserveActivated)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (!Publish) break;
-					if (OnQuestActivated.IsBound()) OnQuestActivated.Broadcast(EachTag, R.MatchedChannel, R.Payload, R.PrereqStatus);
-					if (!StillBound()) return;
-			if (Outdated()) break;
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Activated, R.Payload);
-				}
+				if (!Settings.bObserveActivated) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestActivated.Broadcast(EachTag, R.MatchedChannel, R.Payload, R.PrereqStatus);
 				break;
 
 			case EQuestLifecycleEventType::Enabled:
-				if (Settings.bObserveEnabled)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (!Publish) break;
-					if (OnQuestEnabled.IsBound()) OnQuestEnabled.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					if (!StillBound()) return;
-			if (Outdated()) break;
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Enabled, R.Payload);
-				}
+				if (!Settings.bObserveEnabled) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestEnabled.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Started:
-				if (Settings.bObserveStarted)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (!Publish) break;
-					if (OnQuestStarted.IsBound()) OnQuestStarted.Broadcast(EachTag, R.MatchedChannel, R.Payload, Event.RecoveredGiver);
-					if (!StillBound()) return;
-			if (Outdated()) break;
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Started, R.Payload, FGameplayTag(), Event.RecoveredGiver);
-				}
+				if (!Settings.bObserveStarted) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestStarted.Broadcast(EachTag, R.MatchedChannel, R.Payload, Event.RecoveredGiver);
 				break;
 
 			case EQuestLifecycleEventType::Completed:
-				if (Settings.bObserveCompleted)
+				if (!Settings.bObserveCompleted) continue;
+				ActiveQuestTags.RemoveTag(EachTag);
+				CompletedQuestTags.AddTag(EachTag);
+				if (!Settings.OutcomeFilter.IsEmpty() && !Settings.OutcomeFilter.HasTagExact(Event.OutcomeTag))
 				{
-					ActiveQuestTags.RemoveTag(EachTag);
-					CompletedQuestTags.AddTag(EachTag);
-					if (!Settings.OutcomeFilter.IsEmpty() && !Settings.OutcomeFilter.HasTagExact(Event.OutcomeTag))
-					{
-						UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' recovered outcome '%s' - filtered out, skipping broadcast"),
-							*EachTag.ToString(), *Event.OutcomeTag.ToString());
-					}
-					else
-					{
-						UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' - recovered outcome '%s' from registry"),
-							*EachTag.ToString(), *Event.OutcomeTag.ToString());
-						if (!Publish) break;
-						if (OnQuestCompleted.IsBound()) OnQuestCompleted.Broadcast(EachTag, R.MatchedChannel, Event.OutcomeTag, R.Payload);
-						if (!StillBound()) return;
-			if (Outdated()) break;
-						BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Completed, R.Payload, Event.OutcomeTag);
-					}
+					UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' recovered outcome '%s' - filtered out, skipping broadcast"),
+						*EachTag.ToString(), *Event.OutcomeTag.ToString());
+					continue;
 				}
+				if (Publish) OnQuestCompleted.Broadcast(EachTag, R.MatchedChannel, Event.OutcomeTag, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Deactivated:
-				if (Settings.bObserveDeactivated)
-				{
-					ActiveQuestTags.RemoveTag(EachTag);
-					if (!Publish) break;
-					if (OnQuestDeactivated.IsBound()) OnQuestDeactivated.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					if (!StillBound()) return;
-			if (Outdated()) break;
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Deactivated, R.Payload);
-				}
+				if (!Settings.bObserveDeactivated) continue;
+				ActiveQuestTags.RemoveTag(EachTag);
+				if (Publish) OnQuestDeactivated.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Blocked:
-				if (Settings.bObserveBlocked)
-				{
-					if (!Publish) break;
-					if (OnQuestBlocked.IsBound()) OnQuestBlocked.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					if (!StillBound()) return;
-			if (Outdated()) break;
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Blocked, R.Payload);
-				}
+				if (!Settings.bObserveBlocked) continue;
+				if (Publish) OnQuestBlocked.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			default:
-				break;
+				continue;
 			}
+
+			// A narrow delegate can remove the listener, replace the activation or
+			// deliver this same phase live before the aggregate callback runs.
+			if (!Publish) continue;
+			if (!StillBound()) return;
+			if (!R.IsCurrent()) break;
+			if (!DeliveredLive())
+				BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, Event.EventType, R.Payload, Event.OutcomeTag, Event.RecoveredGiver);
 		}
 		if (CaughtUpThisPass) CaughtUpThisPass->Add(EachTag);
 	}

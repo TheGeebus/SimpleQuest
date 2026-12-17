@@ -299,7 +299,24 @@ protected:
 	void RebuildProjection(UWorldStateSubsystem* Facts, UQuestStateSubsystem* Registry);
 	void ReplayTag(FGameplayTag QuestTag, const FObservedQuestEventSettings& Settings, UWorldStateSubsystem* WorldState,
 		UQuestStateSubsystem* QuestState, TSet<FGameplayTag>* Seen, bool Publish);
-	FRegistrationPass QuestPass;
+	// A completed replay covers a whole canonical tag across aliases. A live
+	// delivery during that replay only covers its own phase of the lifecycle.
+	struct FLiveEvents
+	{
+		FLiveEvents* Parent;
+		TSet<TPair<FGameplayTag, EQuestLifecycleEventType>> Seen;
+	};
+	struct FQuestRegistrationPass : FRegistrationPass
+	{
+		FLiveEvents* Live = nullptr;
+		void Record(FGameplayTag Tag, EQuestLifecycleEventType Type) const
+		{
+			// A replacement subscription starts empty. Existing outer subscriptions
+			// still receive live events while its callbacks are running.
+			for (auto* Pass = Live; Pass; Pass = Pass->Parent) Pass->Seen.Add({Tag, Type});
+		}
+	};
+	FQuestRegistrationPass QuestPass;
 
 	/**
 	 * Subscribe + source-register + catch up ONE tag. Shared by RegisterQuestObserver's loop and the runtime

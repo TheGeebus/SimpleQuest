@@ -43,4 +43,15 @@ struct SIMPLEQUEST_API FQuestDeactivateRequestEvent : public FQuestEventBase
 
 	UPROPERTY(Transient)
 	FQuestRunToken Run;
+
+private:
+	friend class UQuestManagerSubsystem;
+
+	// A cached resolution belongs only to the address it resolved. SimpleCore
+	// subscribers can copy the event and change its public QuestTag before relaying it.
+	UPROPERTY(Transient)
+	FGameplayTag PublishedTag;
+
+	UPROPERTY(Transient)
+	FGameplayTag BoundPlacement;
 };

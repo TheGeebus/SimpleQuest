@@ -363,18 +363,26 @@ bool UQuestManagerSubsystem::ConsumeReply(FQuestCommandTicket Ticket, const FQue
     return true;
 }
 
+FGameplayTag UQuestManagerSubsystem::ResolveDeactivationTarget(const FQuestDeactivateRequestEvent& Request) const
+{
+    // The activation's own ticket already names an exact placement even if
+    // the same public tag is also an alias for a different linked instance.
+    if (Request.PublishedTag == Request.GetQuestTag() && Request.BoundPlacement.IsValid())
+        return ResolveSingleCanonicalForMutation(Request.BoundPlacement, EMutationScope::ExactPlacement);
+    const FGameplayTag Tag = Request.GetQuestTag();
+    const auto* Origin = IssuedActions.Find(Request.Context.Cancellation.Id);
+    const bool bExact = Request.bExactPlacement || (Origin && Origin->Target == Tag);
+    return ResolveSingleCanonicalForMutation(Tag, bExact ? EMutationScope::ExactPlacement : EMutationScope::RegisteredTarget);
+}
+
 void UQuestManagerSubsystem::RequestDeactivation(FGameplayTag Tag, const FQuestEventPayload& Payload)
 {
-    if (!AllowsGameplayCommand()) return;
+    if (!QuestSignalSubsystem || !AllowsGameplayCommand(&Payload)) return;
     FQuestDeactivateRequestEvent Request(Tag, EDeactivationSource::External, Payload);
-    if (Payload.Cancellation.IsValid())
-    {
-        ConsumeReply(Payload.Cancellation, &Request);
-        return; // An invalidated reply can never fall back to a new command.
-    }
-    if (!QuestSignalSubsystem) return;
-    auto* Node = LoadedNodeInstances.FindRef(Tag.GetTagName()).Get();
-    Request.Run = CaptureRun(Node ? GetRunRoot(*Node) : nullptr, Node);
+    Request.BoundPlacement = ResolveDeactivationTarget(Request);
+    if (!Request.BoundPlacement.IsValid()) return;
+    Request.PublishedTag = Tag;
+    Request.Run = ObservePlacement(Request.BoundPlacement);
     QuestSignalSubsystem->PublishMessage(Tag_Channel_QuestDeactivateRequest, Request);
 }
 
@@ -5722,17 +5730,24 @@ void UQuestManagerSubsystem::HandleNodeDeactivationRequest(FGameplayTag Channel,
 {
     if (!AllowsGameplayCommand(&Event.Context)) return;
     if (Event.Run.HasIssuer() && !IsCurrentRun(Event.Run)) return;
-    if (!Event.Run.HasIssuer() && Event.Context.Cancellation.IsValid())
+    const FGameplayTag CanonicalTag = ResolveDeactivationTarget(Event);
+    if (!CanonicalTag.IsValid()) return;
+
+    // The payload names the origin. Only a request addressed back to that same
+    // activation is a reply. A command to a different placement keeps attribution
+    // without spending the source's ticket. Expired origins fail at admission above.
+    if (Event.Context.Cancellation.IsValid())
     {
-        ConsumeReply(Event.Context.Cancellation, &Event);
-        return;
+        const auto* Origin = IssuedActions.Find(Event.Context.Cancellation.Id);
+        if (!Origin || !Origin->Target.IsValid()) return;
+        if (Origin->Target == CanonicalTag)
+        {
+            const FQuestDeactivateRequestEvent Reply(CanonicalTag, Event.Source, Event.Context);
+            ConsumeReply(Event.Context.Cancellation, &Reply);
+            return;
+        }
     }
-    // Resolve input to canonical so SetQuestDeactivated's IsActiveLifecycle / fact-write paths target the
-    // perspective state facts were actually written under. BP callers (DeactivateQuest helper) may pass any
-    // perspective form; state lives at the canonical ContextualTag of the underlying instance.
-    const FGameplayTag CanonicalTag = ResolveSingleCanonicalForMutation(Event.GetQuestTag(),
-        Event.bExactPlacement ? EMutationScope::ExactPlacement : EMutationScope::RegisteredTarget);
-    if (CanonicalTag.IsValid()) SetQuestDeactivated(CanonicalTag, Event.Source, Event.Context);
+    SetQuestDeactivated(CanonicalTag, Event.Source, Event.Context);
 }
 
 int32 UQuestManagerSubsystem::GetQuestCompletionCount(FGameplayTag QuestTag) const

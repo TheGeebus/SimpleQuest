@@ -774,6 +774,7 @@ private:
 	const FRewardPublication* PublishingReward = nullptr;
     FQuestCommandTicket Issue(FIssuedAction Action);
     bool ConsumeReply(FQuestCommandTicket Ticket, const FQuestDeactivateRequestEvent* Request);
+    FGameplayTag ResolveDeactivationTarget(const FQuestDeactivateRequestEvent& Request) const;
     bool AllowsGameplayCommand(const FQuestEventPayload* Origin = nullptr) const;
     bool AllowsReplacement() const;
     FString RejectedSnapshot;

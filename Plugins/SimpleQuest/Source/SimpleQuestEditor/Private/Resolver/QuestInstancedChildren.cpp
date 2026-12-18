@@ -83,7 +83,7 @@ static UObject* BuildChildObject(UObject* Owner, const FObjectProperty& Property
 		}
 	}
 
-	RestoreQuestRowProperties(Sub, *Row);
+	RestoreQuestRowProperties(Sub, *Row, OutWarnings);
 	OutConsumed.Add(ChildKey);
 	ReattachQuestInstancedChildren(Sub, ChildKey, Bundle, OutConsumed, OutWarnings);   // a child could itself nest
 	return Sub;
@@ -178,10 +178,7 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 		void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Container);
 
 		// An FInstancedStruct property: one child row, keyed by the property path with no bracket segment.
-		// THE GUARD BELOW IS ABOUT NOISE, NOT CORRECTNESS - BuildChildStruct already leaves the value untouched when no
-		// row exists. What it prevents is a spurious "child row missing" warning on every LEGACY bundle, where the
-		// payload arrived as a StructLiteral cell on this owner's row and the absence of a child row is expected
-		// rather than wrong - and on every UNSET payload, which the export writes no row for at all.
+		// A legacy bundle embeds the struct in the owner row. An unset payload has no row either.
 		if (FStructProperty* AsStruct = CastField<FStructProperty>(Prop))
 		{
 			if (AsStruct->Struct == FInstancedStruct::StaticStruct())
@@ -202,7 +199,7 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 					{
 						if (Mode == EQuestChildImportMode::Reconcile) Outer->Modify();
 						Instance.InitializeAs(Type);
-						RestoreQuestRowProperties(Type, Instance.GetMutableMemory(), *Row);
+						RestoreQuestRowProperties(Type, Instance.GetMutableMemory(), *Row, OutWarnings);
 					}
 					OutConsumed.Add(PropPrefix);
 					ReattachQuestInstancedChildren(Type, Instance.GetMutableMemory(), Outer, PropPrefix, Bundle, OutConsumed,
@@ -337,7 +334,7 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 					const FString RowStruct = EntryRow->Get(TEXT("struct"));
 					if (RowStruct == ValStruct->Struct->GetName())
 					{
-						if (!Match) RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow);
+						if (!Match) RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow, OutWarnings);
 						OutConsumed.Add(EntryKey);
 					}
 					else

@@ -39,7 +39,7 @@ bool FQuestTagComposer_Classify::RunTest(const FString& Parameters)
 
 	// IsXTag accessors mirror ClassifyTag dispatch.
 	TestTrue(TEXT("IsIdentityTag yes"), FQuestTagComposer::IsIdentityTag(TEXT("SimpleQuest.Questline.X")));
-	TestFalse(TEXT("IsIdentityTag no"), FQuestTagComposer::IsIdentityTag(TEXT("SimpleQuest.State.X.Live")));
+	TestFalse(TEXT("IsIdentityTag on a State tag"), FQuestTagComposer::IsIdentityTag(TEXT("SimpleQuest.State.X.Live")));
 
 	// IsOutcomeTag covers BOTH modern and legacy: closes the asymmetry bug.
 	TestTrue(TEXT("IsOutcomeTag modern"), FQuestTagComposer::IsOutcomeTag(TEXT("SimpleQuest.Outcome.X")));
@@ -159,7 +159,7 @@ bool FQuestTagComposer_LeafAndParent::RunTest(const FString& Parameters)
 	// Single-segment input: no parent.
 	const FName Single = TEXT("Bare");
 	FName NoParent;
-	TestFalse(TEXT("TryGetParentTag fails on single-segment"),
+	TestFalse(TEXT("TryGetParentTag succeeds on a single segment"),
 		FQuestTagComposer::TryGetParentTag(Single, NoParent));
 	TestEqual(TEXT("GetLeafSegment returns whole input"),
 		FQuestTagComposer::GetLeafSegment(Single), FString(TEXT("Bare")));
@@ -215,7 +215,7 @@ bool FQuestTagComposer_StripOutcomePrefix::RunTest(const FString& Parameters)
 	}
 	{
 		FString Foreign = TEXT("Game.Foo.Bar");
-		TestFalse(TEXT("Non-outcome reports false"), FQuestTagComposer::TryStripOutcomePrefix(Foreign));
+		TestFalse(TEXT("TryStripOutcomePrefix strips a non-outcome tag"), FQuestTagComposer::TryStripOutcomePrefix(Foreign));
 		TestEqual(TEXT("Non-outcome unchanged"), Foreign, FString(TEXT("Game.Foo.Bar")));
 	}
 	return true;
@@ -339,7 +339,7 @@ bool FPrerequisiteExpression_AddEntryLeaf::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Node added"), Expr.Nodes.IsValidIndex(Idx));
 	TestEqual(TEXT("Type is Leaf_Entry"),
 		Expr.Nodes[Idx].Type, EPrerequisiteExpressionType::Leaf_Entry);
-	TestFalse(TEXT("Entry leaf has no bridge LeafTag"),
+	TestFalse(TEXT("Entry leaf has a bridge LeafTag"),
 		Expr.Nodes[Idx].LeafTag.IsValid());
 	return true;
 }

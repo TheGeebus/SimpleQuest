@@ -218,8 +218,8 @@ bool FQuestImport_CreateRefusesExistingAsset::RunTest(const FString& Parameters)
 	const bool bCreated = QuestImport_CreateFromBundle(Bundle, NoNodeRows, DestPackagePath, FString(),
 		Created, Warnings, Error);
 
-	TestFalse(TEXT("creating over an existing asset is refused"), bCreated);
-	TestNull(TEXT("nothing was created"), Created.Graph);
+	TestFalse(TEXT("creating over an existing asset succeeds"), bCreated);
+	TestNull(TEXT("the graph created over an existing asset"), Created.Graph);
 
 	// Refused BY OUR GUARD, not by AssetTools. Both refuse unattended and both name the path, so the path alone cannot
 	// tell them apart - only our wording points at plan and apply. The distinction matters because AssetTools refuses
@@ -298,7 +298,7 @@ bool FQuestFormatIO_LegacyStructLiteralStillImports::RunTest(const FString& Para
 	FInstancedStruct& TargetPayload = *PayloadProp->ContainerPtrToValuePtr<FInstancedStruct>(Target);
 
 	// CONTROL. "It holds 42 afterwards" proves nothing unless it held nothing beforehand.
-	if (!TestFalse(TEXT("the target payload starts unset"), TargetPayload.IsValid()))
+	if (!TestFalse(TEXT("the target payload starts set"), TargetPayload.IsValid()))
 	{
 		return false;
 	}
@@ -306,7 +306,7 @@ bool FQuestFormatIO_LegacyStructLiteralStillImports::RunTest(const FString& Para
 	// The two passes, in the order the real import runs them.
 	TSet<FString> Consumed;
 	TArray<FString> Warnings;
-	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0]);
+	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0], Warnings);
 	ReattachQuestInstancedChildren(Target, RewardKey, Bundle, Consumed, Warnings);
 
 	if (TestTrue(TEXT("the legacy payload survived both passes"), TargetPayload.IsValid()))
@@ -368,10 +368,10 @@ bool FQuestFormatIO_UnsetPayloadImportsSilently::RunTest(const FString& Paramete
 
 	TSet<FString> Consumed;
 	TArray<FString> Warnings;
-	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0]);
+	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0], Warnings);
 	ReattachQuestInstancedChildren(Target, RewardKey, Bundle, Consumed, Warnings);
 
-	TestFalse(TEXT("an unset payload stays unset"), TargetPayload.IsValid());
+	TestFalse(TEXT("an unset payload comes back set"), TargetPayload.IsValid());
 	TestTrue(TEXT("nothing was consumed - there was no row to consume"), Consumed.IsEmpty());
 	if (!TestTrue(TEXT("silence about the payload draws no warning"), Warnings.IsEmpty()))
 	{

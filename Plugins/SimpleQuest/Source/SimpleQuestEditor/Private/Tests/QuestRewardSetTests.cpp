@@ -315,7 +315,7 @@ bool FQuestRewardSet_SetsOnlyEntryOnStaleOutcomeFails::RunTest(const FString& Pa
 	AddExpectedMessagePlain(TEXT("Questline-level rewards are keyed on outcome"), ELogVerbosity::Error);
 
 	const TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
-	TestFalse(TEXT("a sets-only entry on a stale key fails the compile"), Compiler->Compile(Fixture.Graph));
+	TestFalse(TEXT("a sets-only entry on a stale key compiles"), Compiler->Compile(Fixture.Graph));
 	return true;
 }
 

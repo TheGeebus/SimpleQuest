@@ -53,7 +53,7 @@ UEdGraphNode* SpawnQuestNodeFromRow(UEdGraph* TargetGraph, const FQuestDataRow& 
 			QNode->ImportSourceKey = Row.Key;
 		}
 	}
-	RestoreQuestRowProperties(Node, Row);
+	RestoreQuestRowProperties(Node, Row, Warnings);
 
 	TSet<FString> LocalConsumed;
 	ReattachQuestInstancedChildren(Node, Row.Key, Bundle, LocalConsumed, Warnings);

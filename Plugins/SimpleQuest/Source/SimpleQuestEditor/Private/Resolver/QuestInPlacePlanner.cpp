@@ -23,12 +23,12 @@ namespace
 	// Read the same reflected inputs the node will receive on Apply. Pins are exclusively the node's responsibility.
 	// Descendant objects and live pins must never receive preview notifications or writes.
 	UQuestlineNodeBase* ProjectPinLayout(UEdGraph& Scratch, UClass* NodeClass, const UQuestlineNodeBase* Live,
-		const FQuestNodePlanEntry& Entry, const FQuestDataRow& Row, TArray<FString>& Refusals)
+		const FQuestNodePlanEntry& Entry, const FQuestDataRow& Row, FQuestInPlacePlan& Plan)
 	{
 		auto* Node = NewObject<UQuestlineNodeBase>(&Scratch, NodeClass, NAME_None, RF_Transient);
 		if (!Live)
 		{
-			RestoreQuestRowProperties(Node, Row);
+			RestoreQuestRowProperties(Node, Row, Plan.Warnings);
 		}
 		else
 		{
@@ -45,13 +45,13 @@ namespace
 				const auto* Property = FindFProperty<FProperty>(NodeClass, *Change.Property);
 				if (!Property || Property->GetOwnerStruct() == UEdGraphNode::StaticClass()) continue;
 				if (!RestoreQuestCell(Property, Property->ContainerPtrToValuePtr<void>(Node), Change.IncomingValue))
-					Refusals.Add(FString::Printf(TEXT("Cannot restore '%s' on node '%s'."), *Change.Property, *Entry.Key));
+					Plan.Refusals.Add(FString::Printf(TEXT("Cannot restore '%s' on node '%s'."), *Change.Property, *Entry.Key));
 			}
 		}
 		Node->AllocateDefaultPins();
 		if (const auto* Root = Cast<UQuestlineNode_Entry>(Node);
 			Root && !Root->HasConsistentSignalPinOwners(Cast<UQuestlineNode_Entry>(Live)))
-			Refusals.Add(FString::Printf(TEXT("Entry '%s' assigns one persistent pin to different incoming signals."), *Entry.Key));
+			Plan.Refusals.Add(FString::Printf(TEXT("Entry '%s' assigns one persistent pin to different incoming signals."), *Entry.Key));
 		return Node;
 	}
 }
@@ -295,7 +295,7 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 				IncomingPinLayouts.Add(bCreate ? PlanEntry.Key : PlanEntry.Guid, nullptr);
 				continue;
 			}
-			auto* Preview = ProjectPinLayout(*Scratch, NodeClass, Live, PlanEntry, *Row, OutPlan.Refusals);
+			auto* Preview = ProjectPinLayout(*Scratch, NodeClass, Live, PlanEntry, *Row, OutPlan);
 			Scratch->Nodes.Add(Preview);
 			IncomingPinLayouts.Add(bCreate ? PlanEntry.Key : PlanEntry.Guid, Preview);
 		}

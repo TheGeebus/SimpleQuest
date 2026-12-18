@@ -60,7 +60,7 @@ void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan, F
 		for (const FQuestPropertyChange& Change : Entry.Changes)
 		{
 			const FProperty* Field = Fields.FindRef(Change.Property);
-			if (!Field || !RestoreQuestCell(Field, Field->ContainerPtrToValuePtr<void>(Memory), Change.IncomingValue))
+			if (!Field || !RestoreQuestCellForTable(Field, Field->ContainerPtrToValuePtr<void>(Memory), Change.IncomingValue))
 			{
 				OutResult.Skipped.Add(FString::Printf(TEXT("Cannot apply '%s' on row '%s'."), *Change.Property, *Entry.Key));
 				OutResult.bRefused = true;

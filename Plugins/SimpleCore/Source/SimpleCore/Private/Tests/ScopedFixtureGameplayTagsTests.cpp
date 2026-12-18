@@ -38,7 +38,7 @@ bool FFixtureTags_LiveOnlyInsideTheScope::RunTest(const FString& Parameters)
 	const bool bCanUnload = UGameplayTagsManager::Get().ShouldUnloadTags();
 	if (bCanUnload)
 	{
-		TestFalse(TEXT("not registered before the scope opens"), IsRegistered(ScopeFixtureChildName));
+		TestFalse(TEXT("the child is registered before the scope opens"), IsRegistered(ScopeFixtureChildName));
 	}
 	else
 	{
@@ -59,12 +59,12 @@ bool FFixtureTags_LiveOnlyInsideTheScope::RunTest(const FString& Parameters)
 		TestTrue(TEXT("and its direct parent is the one registered with it"), TAG_ScopeFixture_Child.RequestDirectParent() == TAG_ScopeFixture_Root);
 	}
 
-	TestFalse(TEXT("the bound variables are reset when the scope closes"), TAG_ScopeFixture_Root.IsValid() || TAG_ScopeFixture_Child.IsValid());
+	TestFalse(TEXT("a bound variable still holds its tag after the scope closes"), TAG_ScopeFixture_Root.IsValid() || TAG_ScopeFixture_Child.IsValid());
 
 	if (bCanUnload)
 	{
-		TestFalse(TEXT("the child is unregistered once the scope closes"), IsRegistered(ScopeFixtureChildName));
-		TestFalse(TEXT("and so is its parent"), IsRegistered(ScopeFixtureRootName));
+		TestFalse(TEXT("the child is still registered after the scope closes"), IsRegistered(ScopeFixtureChildName));
+		TestFalse(TEXT("its parent is still registered after the scope closes"), IsRegistered(ScopeFixtureRootName));
 	}
 	return true;
 }

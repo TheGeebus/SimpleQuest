@@ -76,7 +76,7 @@ bool FQuestNodeRefresh_ConditionPins::RunTest(const FString& Parameters)
 
 		UQuestlineNode_PrerequisiteVariadicBase* Node = NewTestNode<UQuestlineNode_PrerequisiteVariadicBase>(Graph, LeafClass);
 		Node->RemovePin(Node->FindPin(TEXT("Condition_1")));
-		if (!TestNull(*Claim(TEXT("removing Condition_1 by hand takes it off the node")), Node->FindPin(TEXT("Condition_1")))) continue;
+		if (!TestNull(*Claim(TEXT("Condition_1 after removing it by hand")), Node->FindPin(TEXT("Condition_1")))) continue;
 
 		RefreshAsTheEditorDoes(Node);
 		TestNotNull(*Claim(TEXT("refresh puts Condition_1 back")), Node->FindPin(TEXT("Condition_1")));
@@ -85,7 +85,7 @@ bool FQuestNodeRefresh_ConditionPins::RunTest(const FString& Parameters)
 		if (!TestEqual(*Claim(TEXT("the next undo is the refresh")), NextUndo, FString(TEXT("Refresh Node(s)")))) continue;
 
 		GEditor->UndoTransaction();
-		TestNull(*Claim(TEXT("undoing the refresh takes Condition_1 away again")), Node->FindPin(TEXT("Condition_1")));
+		TestNull(*Claim(TEXT("Condition_1 after undoing the refresh")), Node->FindPin(TEXT("Condition_1")));
 	}
 	return true;
 }
@@ -112,7 +112,7 @@ bool FQuestNodeRefresh_DeactivationPins::RunTest(const FString& Parameters)
 	// ON. The flag alone adds no pin, so any pin found after the refresh came from the refresh.
 	Step->bShowDeactivationPins = true;
 	Target->bShowDeactivationPins = true;
-	if (!TestNull(TEXT("setting the flag directly adds no Deactivated pin"), Step->FindPin(TEXT("Deactivated")))) return false;
+	if (!TestNull(TEXT("the Deactivated pin after setting the flag directly"), Step->FindPin(TEXT("Deactivated")))) return false;
 	RefreshAsTheEditorDoes(Step);
 	RefreshAsTheEditorDoes(Target);
 	TestNotNull(TEXT("refresh adds the Deactivate input"), Step->FindPin(TEXT("Deactivate")));
@@ -125,7 +125,7 @@ bool FQuestNodeRefresh_DeactivationPins::RunTest(const FString& Parameters)
 	Deactivated->MakeLinkTo(TargetIn);
 	Step->bShowDeactivationPins = false;
 	RefreshAsTheEditorDoes(Step);
-	TestNull(TEXT("refresh removes the unwired Deactivate input"), Step->FindPin(TEXT("Deactivate")));
+	TestNull(TEXT("the unwired Deactivate input after the refresh"), Step->FindPin(TEXT("Deactivate")));
 	UEdGraphPin* Stale = Step->FindPin(TEXT("Deactivated"));
 	TestTrue(TEXT("refresh keeps the wired Deactivated output as a stale pin"), Stale && Stale->bOrphanedPin);
 	TestTrue(TEXT("the stale Deactivated output keeps its wire"), Stale && Stale->LinkedTo.Contains(TargetIn));
@@ -134,7 +134,7 @@ bool FQuestNodeRefresh_DeactivationPins::RunTest(const FString& Parameters)
 	// Wire gone. A stale pin with nothing wired to it shows nothing, so the next refresh removes it.
 	Stale->BreakAllPinLinks();
 	RefreshAsTheEditorDoes(Step);
-	TestNull(TEXT("refresh removes a stale pin once its wire is gone"), Step->FindPin(TEXT("Deactivated")));
+	TestNull(TEXT("the stale Deactivated pin after a refresh with its wire gone"), Step->FindPin(TEXT("Deactivated")));
 	return true;
 }
 

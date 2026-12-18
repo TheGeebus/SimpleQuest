@@ -7,6 +7,7 @@
 #include "Blueprint/BlueprintSupport.h"
 #include "Engine/Blueprint.h"
 #include "GameplayTagContainer.h"
+#include "GameplayTagsManager.h"
 #include "Internationalization/Text.h"
 #include "Misc/PackageName.h"
 #include "Resolver/QuestDataBundle.h"
@@ -15,6 +16,7 @@
 #include "UObject/TextProperty.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
+#include "Utilities/QuestTagComposer.h"
 
 // Declared ahead of RestoreQuestCell because the two are mutually recursive: a cell whose Kind is Array dispatches here,
 // and each element goes back through the public entry point so container elements get the identical typed-write treatment
@@ -168,8 +170,11 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
 				return false;
 			}
 			// ImportText_Direct returns null when it could not parse the string against this property - the one decline
-			// on this path that was previously indistinguishable from a successful write.
-			const TCHAR* End = Prop->ImportText_Direct(*Value.StringForm, ValuePtr, nullptr, PPF_None);
+			// on this path that was previously indistinguishable from a successful write. PPF_SerializedAsImportText says
+			// what a source cell is: import text saved to disk. The engine passes the same flag when it reads a config
+			// file. It keeps the name of a tag the project doesn't register, as loading an asset does, where PPF_None
+			// refused the bare name a JSON source writes; it also lets an object reference follow a redirector.
+			const TCHAR* End = Prop->ImportText_Direct(*Value.StringForm, ValuePtr, nullptr, PPF_SerializedAsImportText);
 			if (!End) return false;
 			while (FChar::IsWhitespace(*End)) ++End;
 			return *End == 0;
@@ -186,7 +191,7 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
 static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error)
 {
 	// A structured provider (JSON) delivers an FGameplayTagContainer as a Kind=Array of tag-string elements. The
-	// destination property's type decides: a container gets the elements requested as tags + assigned directly (the
+	// destination property's type decides: a container gets the elements imported as tags + assigned directly (the
 	// wrapped "(GameplayTags=..)" ImportText form can't be reconstructed from bare tag strings, so type it here).
 	if (const FStructProperty* StructProp = CastField<FStructProperty>(Prop))
 	{
@@ -196,8 +201,16 @@ static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuest
 			for (int32 Index = 0; Index < Value.Elements.Num(); ++Index)
 			{
 				const auto& Elem = Value.Elements[Index];
-				const FGameplayTag Tag = Elem.Kind == EQuestDataValueKind::Tag ? Elem.Tag :
-					Elem.Kind == EQuestDataValueKind::String ? FGameplayTag::RequestGameplayTag(FName(*Elem.StringForm), false) : FGameplayTag();
+				FGameplayTag Tag;
+				if (Elem.Kind == EQuestDataValueKind::Tag)
+				{
+					Tag = Elem.Tag;
+				}
+				else if (Elem.Kind == EQuestDataValueKind::String)
+				{
+					// Honor redirects and retain unregistered names just as for a single serialized tag.
+					UGameplayTagsManager::Get().ImportSingleGameplayTag(Tag, FName(*Elem.StringForm), /*bImportFromSerialize*/ true);
+				}
 				if (!Tag.IsValid())
 				{
 					if (Error) *Error = FString::Printf(TEXT("invalid gameplay tag at [%d]"), Index);
@@ -238,30 +251,137 @@ static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuest
 	return false;
 }
 
-// Apply every cell in Row to Target's matching UPROPERTY by column name. Skips structural columns (key/class/graph)
-// and any column with no matching property (defensive - a stale table column shouldn't abort the import).
-void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuestDataRow& Row)
+/**
+ * Adds to OutTags every tag in a written value that the project doesn't register: a tag, each tag in a container, and the
+ * same inside arrays, sets, and nested structs. Maps aren't walked, since no restore arm rebuilds one.
+ */
+static void CollectUnregisteredTags(const FProperty* Prop, const void* ValuePtr, TArray<FGameplayTag>& OutTags)
+{
+	if (const FStructProperty* StructProp = CastField<FStructProperty>(Prop))
+	{
+		if (StructProp->Struct == TBaseStructure<FGameplayTag>::Get())
+		{
+			const FGameplayTag& Tag = *static_cast<const FGameplayTag*>(ValuePtr);
+			if (Tag.IsValid() && !FQuestTagComposer::IsTagRegisteredInRuntime(Tag)) OutTags.Add(Tag);
+			return;
+		}
+		if (StructProp->Struct == TBaseStructure<FGameplayTagContainer>::Get())
+		{
+			for (const FGameplayTag& Tag : *static_cast<const FGameplayTagContainer*>(ValuePtr))
+			{
+				if (!FQuestTagComposer::IsTagRegisteredInRuntime(Tag)) OutTags.Add(Tag);
+			}
+			return;
+		}
+		for (TFieldIterator<FProperty> It(StructProp->Struct); It; ++It)
+		{
+			for (int32 Index = 0; Index < It->ArrayDim; ++Index)
+			{
+				CollectUnregisteredTags(*It, It->ContainerPtrToValuePtr<void>(ValuePtr, Index), OutTags);
+			}
+		}
+		return;
+	}
+	if (const FArrayProperty* ArrayProp = CastField<FArrayProperty>(Prop))
+	{
+		FScriptArrayHelper Helper(ArrayProp, ValuePtr);
+		for (int32 Index = 0; Index < Helper.Num(); ++Index)
+		{
+			CollectUnregisteredTags(ArrayProp->Inner, Helper.GetRawPtr(Index), OutTags);
+		}
+		return;
+	}
+	if (const FSetProperty* SetProp = CastField<FSetProperty>(Prop))
+	{
+		FScriptSetHelper Helper(SetProp, ValuePtr);
+		for (FScriptSetHelper::FIterator It(Helper); It; ++It)
+		{
+			CollectUnregisteredTags(SetProp->ElementProp, Helper.GetElementPtr(It), OutTags);
+		}
+	}
+}
+
+bool RestoreQuestCellForTable(const FProperty* Prop, void* Scratch, const FQuestDataValue& Value, FString* Error)
+{
+	if (!RestoreQuestCell(Prop, Scratch, Value, Error)) return false;
+
+	// A questline keeps names it may register later. Exporting to an external table requires resolved tags.
+	TArray<FGameplayTag> Unregistered;
+	CollectUnregisteredTags(Prop, Scratch, Unregistered);
+	if (Unregistered.IsEmpty()) return true;
+
+	if (Error) *Error = FString::Printf(TEXT("unregistered gameplay tag '%s'"), *Unregistered[0].ToString());
+	return false;
+}
+
+// The cell as its author wrote it, for a warning that has to show them. A JSON array has no text of its own, so its
+// elements are joined the way a TSV cell would show them.
+static FString QuestCellText(const FQuestDataValue& Value)
+{
+	if (Value.Kind == EQuestDataValueKind::Text) return Value.Text.ToString();
+	if (Value.Kind != EQuestDataValueKind::Array) return Value.StringForm;
+	TArray<FString> Parts;
+	for (const FQuestDataValue& Element : Value.Elements) Parts.Add(QuestCellText(Element));
+	return FString::Printf(TEXT("(%s)"), *FString::Join(Parts, TEXT(",")));
+}
+
+bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, const FString& RowKey,
+	const FString& Column, TArray<FString>& OutWarnings, FString* Error)
+{
+	if (!RestoreQuestCell(Prop, ValuePtr, Value, Error))
+	{
+		// A cell with no text said nothing, and RestoreQuestCell leaves the destination alone for it by design. Only a value
+		// the import had and could not use is worth a warning.
+		const FString Written = QuestCellText(Value);
+		if (!Written.IsEmpty())
+		{
+			FString ExtendedType;
+			const FString Type = Prop->GetCPPType(&ExtendedType) + ExtendedType;
+			OutWarnings.AddUnique(FString::Printf(TEXT("row '%s' column '%s': '%s' does not read as %s - the import skips what it can't read"),
+				*RowKey, *Column, *Written, *Type));
+		}
+		return false;
+	}
+
+	TArray<FGameplayTag> Unregistered;
+	CollectUnregisteredTags(Prop, ValuePtr, Unregistered);
+	for (const FGameplayTag& Tag : Unregistered)
+	{
+		OutWarnings.AddUnique(FString::Printf(TEXT("row '%s' column '%s': '%s' is not a registered tag - kept as written"),
+			*RowKey, *Column, *Tag.ToString()));
+	}
+	return true;
+}
+
+bool IsQuestStructuralColumn(const FString& Column)
+{
+	return Column == TEXT("class") || Column == TEXT("struct") || Column == TEXT("graph") || Column == TEXT("index");
+}
+
+// Apply every cell in Row to Target's matching UPROPERTY by column name. Skips structural columns (see
+// IsQuestStructuralColumn) and any column with no matching property (defensive - a stale table column shouldn't abort
+// the import).
+void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuestDataRow& Row, TArray<FString>& OutWarnings)
 {
 	if (!Layout || !Memory) return;
 
 	for (const TPair<FString, FQuestDataValue>& Cell : Row.Cells)
 	{
 		const FString& Col = Cell.Key;
-		// Structural cells, never properties: "class"/"struct" name the type the row reconstructs as, "graph" and
-		// "index" place it. All are read by the caller before it ever gets here.
-		if (Col == TEXT("class") || Col == TEXT("struct") || Col == TEXT("graph") || Col == TEXT("index")) continue;
+		// Structural cells, never properties. All are read by the caller before it ever gets here.
+		if (IsQuestStructuralColumn(Col)) continue;
 		FProperty* Prop = Layout->FindPropertyByName(FName(*Col));
 		if (!Prop) continue;
-		// RestoreQuestCell types the value against the property (structured providers write typed fields directly; string-
-		// carrying Kinds route through ImportText on Scalar) - see the switch(Kind) in RestoreQuestCell.
-		RestoreQuestCell(Prop, Prop->ContainerPtrToValuePtr<void>(Memory), Cell.Value);
+		// Types the value against the property (see the switch(Kind) in RestoreQuestCell) and reports what didn't land as
+		// written. Ignoring that is how a round trip once dropped three tags and still printed "0 warning(s)".
+		RestoreQuestCellForImport(Prop, Prop->ContainerPtrToValuePtr<void>(Memory), Cell.Value, Row.Key, Col, OutWarnings);
 	}
 }
 
-void RestoreQuestRowProperties(UObject* Target, const FQuestDataRow& Row)
+void RestoreQuestRowProperties(UObject* Target, const FQuestDataRow& Row, TArray<FString>& OutWarnings)
 {
 	if (!Target) return;
-	RestoreQuestRowProperties(Target->GetClass(), Target, Row);
+	RestoreQuestRowProperties(Target->GetClass(), Target, Row, OutWarnings);
 }
 
 FString GetQuestBundleClassName(const UClass& Class)

@@ -9,10 +9,11 @@ MOVE      - the Step's graph cell changed from 'root' to the Quest container's k
 import os
 import shutil
 
-from _paths import EXPORT_ROOT as ROOT
+from _paths import EXPORT_ROOT as ROOT, PROBE_EXPORT
 # Built from QL_SplitProbe's OWN export, not QuickStart's. Duplicating an asset re-mints every QuestGuid, so fixtures
-# made from the original export would match nothing and every row would plan as a create.
-SRC = os.path.join(ROOT, "QL_SplitProbe")
+# made from the original export would match nothing and every row would plan as a create. That export is tracked
+# beside these scripts, so the fixtures can be rebuilt from a fresh clone.
+SRC = PROBE_EXPORT
 
 QUEST_KEY = "9856BE0744F0BC8CA9286FA075636EFF"   # the QuestlineNode_Quest container, currently at graph=root
 STEP_KEY = "EEC37AE94B181E668C5D239F52739203"    # the QuestlineNode_Step, currently at graph=root

@@ -85,6 +85,23 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   keeps the chosen folder or Data Table and the last plan for when it
   reopens.
 
+- **A re-import plan that finds nothing to change says so.** Planning a
+  re-import onto an existing questline from the console, with
+  `SimpleQuest.ImportQuestline --in-place` and no `--apply`, now ends with
+  "the asset already matches the source - a re-import would change
+  nothing." when there is nothing to do. Before, only the zero counts in the
+  plan's summary line said so. Applying already printed its own version of
+  the line.
+
+- **An import warns about what it skips and about unregistered tags it
+  keeps.** Creating a questline from a source, and planning a re-import onto
+  one, now warn about any value that doesn't fit its field, such as the text
+  `abc` in a number field, naming the row, the column, the value, and the
+  type the field expected. They also warn about each tag the project doesn't
+  register, which the import now keeps (see Fixes). The warnings count in the
+  import's summary. Before, creating a questline skipped such a value without
+  a word, and a re-import plan showed it as no change.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the
@@ -164,6 +181,23 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   there, the questline editor still treated the key as held when you came
   back, so a plain click on the graph placed a node. The key now counts as
   released as soon as the editor loses the keyboard to another app.
+
+- **Re-import plans no longer warn about a `struct` column.** Since 0.8.0,
+  planning an in-place re-import warned that column 'struct' matches no
+  property and would be ignored, once for each questline-level reward entry
+  and each reward holding structured settings, such as a Generic reward's
+  amount. That column names the type of value a row holds, the way the
+  `class` column names a node's class, so nothing was being ignored, and
+  applying the re-import was never affected.
+
+- **Importing from JSON keeps a tag the project doesn't register.** JSON,
+  the default import format, writes a tag as its bare name, and the import
+  dropped any name the project hadn't registered, in a single tag field and
+  in a tag container alike, without a warning. A questline restored from a
+  JSON export could lose a prerequisite's tag this way, and a re-import plan
+  showed a change to such a tag as no change. The import now keeps the name,
+  as opening a saved questline does, and warns that the tag isn't
+  registered. TSV imports always kept it.
 
 ### Documentation
 

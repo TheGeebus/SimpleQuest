@@ -151,7 +151,7 @@ bool FQuestRunTeardown_DropsHoldsOnTheRunsTags::RunTest(const FString& Parameter
 	const auto Tally = FQuestRunTeardownTestAccess::TearDown(Fixture.Manager, TArray<UQuestNodeBase*>{ InRun }, true);
 
 	TestEqual(TEXT("the tally counts one dropped hold"), Tally.DroppedHolds, 1);
-	TestFalse(TEXT("the run's hold is gone"), FQuestRunTeardownTestAccess::IsHeld(Fixture.Manager, TAG_TeardownFixture_Inner));
+	TestFalse(TEXT("the run's hold survives the teardown"), FQuestRunTeardownTestAccess::IsHeld(Fixture.Manager, TAG_TeardownFixture_Inner));
 	TestTrue(TEXT("a hold outside the run survives"), FQuestRunTeardownTestAccess::IsHeld(Fixture.Manager, TAG_TeardownFixture_Other));
 	return true;
 }

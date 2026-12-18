@@ -249,10 +249,10 @@ bool FSimpleQuestSaveLoad_ApplySnapshotRebuildsIndices::RunTest(const FString& P
 	Empty.Version = FSimpleQuestSaveSnapshot::CurrentVersion;
 	TestTrue (TEXT("second ApplySnapshot accepted"), QuestState->ApplySnapshot(Empty));
 	TestEqual(TEXT("quest time replaced by the empty snapshot, not accumulated"), QuestState->GetQuestTime(), 0.0, 1e-9);
-	TestFalse(TEXT("outcome index cleared"), QuestState->HasResolvedWith(QuestTag, OutcomeTag));
-	TestFalse(TEXT("path index cleared"), QuestState->HasResolvedAtPath(QuestTag, TestPathIdentity));
-	TestFalse(TEXT("session outcome set cleared"), QuestState->HasAnyQuestResolvedWith(OutcomeTag));
-	TestFalse(TEXT("entry index cleared"), QuestState->HasEnteredWith(QuestTag, OutcomeTag));
+	TestFalse(TEXT("outcome index survives the empty snapshot"), QuestState->HasResolvedWith(QuestTag, OutcomeTag));
+	TestFalse(TEXT("path index survives the empty snapshot"), QuestState->HasResolvedAtPath(QuestTag, TestPathIdentity));
+	TestFalse(TEXT("session outcome set survives the empty snapshot"), QuestState->HasAnyQuestResolvedWith(OutcomeTag));
+	TestFalse(TEXT("entry index survives the empty snapshot"), QuestState->HasEnteredWith(QuestTag, OutcomeTag));
 	return true;
 }
 

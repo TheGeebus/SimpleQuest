@@ -1,0 +1,3 @@
+key	class	index	Currency	Amount
+4B9676754FA53D95F804F48B1F9483F2/Rewards[CBA0E6924D973FB366F20BB4E79DF4B4]	CurrencyReward	0	(TagName="SimpleQuest.Reward.Currency.Gold")	20
+QL_SplitProbe/QuestlineRewards[(TagName="SimpleQuest.Outcome.Solved")]/Rewards[9A44435E41B9D99A6406A1998EC75782]	CurrencyReward	0	(TagName="SimpleQuest.Reward.Currency.Runes")	8

@@ -1,0 +1,28 @@
+# Written by SimpleQuest. It records what this folder holds - which questline, in which format, through
+# which Mapping - so a reader arriving with nothing but the folder can make sense of it.
+# Owned=true means this folder is export output, which a later export of the same questline replaces.
+# Set Owned=false to keep your own edits: SimpleQuest will then refuse to export here, while still
+# reading the folder. Deleting this file also stops the overwrite, but makes the folder undiscoverable.
+Format=TSV
+SourceAsset=/Game/SplitTest/QL_SplitProbe.QL_SplitProbe
+Mapping=
+Owned=true
+File=activation_group_entry.tsv
+File=activation_group_exit.tsv
+File=currency_reward.tsv
+File=entry.tsv
+File=exit.tsv
+File=generic_reward.tsv
+File=linked_questline.tsv
+File=loot_table_reward.tsv
+File=prerequisite_and.tsv
+File=prerequisite_fact_tag.tsv
+File=prerequisite_not.tsv
+File=quest.tsv
+File=quest_reward_amount.tsv
+File=quest_reward_set.tsv
+File=questline_graph.tsv
+File=reward.tsv
+File=step.tsv
+File=xpreward.tsv
+File=edges.tsv

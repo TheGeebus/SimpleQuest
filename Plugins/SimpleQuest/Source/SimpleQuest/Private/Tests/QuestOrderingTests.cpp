@@ -112,7 +112,7 @@ bool FQuestOrder_AncestorPrecedesDescendant::RunTest(const FString& Parameters)
 	const FQuestOrdering::FOrderingKeyLookup Keys(Lookup);
 
 	TestTrue(TEXT("parent sorts before its child"),           FQuestOrdering::Less(TAG_Order_Fixture, TAG_Order_First, Keys));
-	TestFalse(TEXT("child does not sort before its parent"),  FQuestOrdering::Less(TAG_Order_First, TAG_Order_Fixture, Keys));
+	TestFalse(TEXT("child sorts before its parent"),          FQuestOrdering::Less(TAG_Order_First, TAG_Order_Fixture, Keys));
 	return true;
 }
 
@@ -322,7 +322,7 @@ bool FQuestOrder_SiblingBiasBeatsLayout::RunTest(const FString& Parameters)
 
 	TestTrue(TEXT("higher bias wins over a better canvas position"),
 		FQuestOrdering::AuthoredSiblingLess(Lower, Upper, TEXT("B_Biased"), TEXT("A_TopLeft")));
-	TestFalse(TEXT("and the top-left node does not win on layout"),
+	TestFalse(TEXT("the top-left node wins on layout over a higher bias"),
 		FQuestOrdering::AuthoredSiblingLess(Upper, Lower, TEXT("A_TopLeft"), TEXT("B_Biased")));
 	return true;
 }

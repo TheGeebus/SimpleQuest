@@ -70,7 +70,7 @@ row = [""] * len(hdr)
 row[hdr.index("key")] = NEW_EXIT
 row[hdr.index("class")] = "QuestlineNode_Exit"
 row[hdr.index("graph")] = QUEST
-row[hdr.index("OutcomeTag")] = '(TagName="SimpleQuest.Outcome.Reached")'
+row[hdr.index("OutcomeTag")] = "SimpleQuest.Outcome.Reached"   # the bare form an export writes
 lines.append("\t".join(row))
 save(path, "\n".join(lines) + "\n", enc)
 print(f"  exit.tsv: + {NEW_EXIT[:8]} inside {QUEST[:8]}")

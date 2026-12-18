@@ -1,0 +1,2 @@
+key	class	graph	ObjectiveClass	ConfigAsset	TargetActors	TargetClasses	NumberOfElements	PrerequisiteGateMode	NodeLabel	DisplayName	Description	DisplayData	bShowDeactivationPins	ResettableReplay	OrderBias
+EEC37AE94B181E668C5D239F52739203	QuestlineNode_Step	root	/SimpleQuest/ExampleBlueprints/Objectives/OBJ_InteractWithTarget.OBJ_InteractWithTarget_C			(/SimpleQuest/ExampleBlueprints/Actors/BP_QuestPlayerExample.BP_QuestPlayerExample_C)	3		NSLOCTEXT("", "7FA0298F4BCC698D5E451CA131B2819E", "ExampleStep")						

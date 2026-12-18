@@ -21,3 +21,6 @@
 *.lib filter=lfs diff=lfs merge=lfs -text
 *.exe filter=lfs diff=lfs merge=lfs -text
 *.zip filter=lfs diff=lfs merge=lfs -text
+
+# The resolver probe's tracked export: kept exactly as the exporter wrote it, so a re-export compares precisely
+Scripts/ResolverVerification/QL_SplitProbe/** -text

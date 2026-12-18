@@ -1,0 +1,3 @@
+key	class	graph	FactTag
+4B35ADFB4D62FF30C2158BBA2F19E531	QuestlineNode_PrerequisiteFactTag	root	(TagName="SimpleQuest.Fact.QuickStart.TutorialStarted")
+60208D254CF248EC60B8AA8CBE895BA8	QuestlineNode_PrerequisiteFactTag	root	(TagName="SimpleQuest.Fact.QuickStart.ChaptersUnlocked")

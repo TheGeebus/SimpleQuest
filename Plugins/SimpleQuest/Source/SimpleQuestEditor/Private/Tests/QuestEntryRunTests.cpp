@@ -35,6 +35,13 @@ bool FEntryRunCancellation::RunTest(const FString&)
         Wire(StartFirst(*Graph), TEXT("Any Outcome"), Quest, TEXT("Activate"))
         && Wire(EntryOf(*Canvas), TEXT("Entered"), Current, TEXT("Deactivate"))
         && Wire(EntryOf(*Canvas), TEXT("Entered"), Next, TEXT("Activate")))) return false;
+    SetReplay(*Graph, true);
+    auto* Parked = AddNode<UQuestlineNode_Step>(*Graph->QuestlineEdGraph);
+    Parked->NodeLabel = FText::FromString(TEXT("Parked"));
+    Parked->ObjectiveClass = UCountingQuestObjective::StaticClass();
+    Parked->EnsureDeactivationPinsForAutowire();
+    if (!TestTrue(TEXT("The root entry can stop a previously started step"),
+        Wire(EntryOf(*Graph->QuestlineEdGraph), TEXT("Entered"), Parked, TEXT("Deactivate")))) return false;
     FQuestlineGraphCompiler Compiler;
     if (!TestTrue(TEXT("Compile the two authored destinations"), Compiler.Compile(Graph))) return false;
     const auto Container = StepTag(*Graph, TEXT("Delivery"));
@@ -50,7 +57,17 @@ bool FEntryRunCancellation::RunTest(const FString&)
     {
         const FQuestWorld Game;
         auto* Bus = Game.Instance->GetSubsystem<USignalSubsystem>();
+        const auto ParkedTag = StepTag(*Graph, TEXT("Parked"));
+        TStrongObjectPtr<UQuestEditingStartObserver> Root(NewObject<UQuestEditingStartObserver>());
+        bool bActivated = false;
+        Root->FirstStart = [&] {
+            API::ActivateQuest(Game.World, ParkedTag);
+            bActivated = API::GetActiveObjectiveForTag(Game.World, ParkedTag) != nullptr;
+        };
+        Bus->SubscribeMessage(Graph->GetIdentityTag(), Root.Get(), &UQuestEditingStartObserver::Observe);
         API::StartQuestline(Game.World, Graph);
+        TestTrue(TEXT("The start handler activated Parked"), bActivated);
+        TestNull(TEXT("Root Entry deactivated Parked"), API::GetActiveObjectiveForTag(Game.World, ParkedTag));
         API::ActivateQuest(Game.World, From);
         if (!TestNotNull(TEXT("Carry starts before entering Delivery"),
             API::GetActiveObjectiveForTag(Game.World, From))) return false;
@@ -68,6 +85,17 @@ bool FEntryRunCancellation::RunTest(const FString&)
         TestEqual(TEXT("Only an uninterrupted Entry publishes Unload.Started"), Started->Starts, bCancel ? 0 : 1);
         TestEqual(TEXT("A retired Entry cannot start Unload"),
             API::GetActiveObjectiveForTag(Game.World, To) != nullptr, !bCancel);
+        if (bCancel)
+        {
+            API::StartQuestline(Game.World, Graph);
+            API::ActivateQuest(Game.World, From);
+            if (!TestNotNull(TEXT("Replay starts Carry in the same world"),
+                API::GetActiveObjectiveForTag(Game.World, From))) return false;
+            API::ActivateQuest(Game.World, Container);
+            TestNull(TEXT("Replay stops Carry"), API::GetActiveObjectiveForTag(Game.World, From));
+            TestNotNull(TEXT("Replay can reach Unload"), API::GetActiveObjectiveForTag(Game.World, To));
+            TestEqual(TEXT("Only the new run publishes Started"), Started->Starts, 1);
+        }
     }
     return true;
 }

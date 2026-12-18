@@ -179,6 +179,27 @@ bool FQuestImportExtensions::RunVariant(const FString& Case)
 		if (!F.Plan(Reviewed) || !F.Apply(Reviewed,Applied)) return false;
 		TestTrue(TEXT("Exported custom wire round trips"), Out->LinkedTo.Contains(In));
 		Out->BreakAllPinLinks();
+		// A source selector and a destination category do not identify a second, distinct input.
+		{
+			TGuardValue<bool> ExtraInput(UQuestImportExtensionStep::bTwoInputs, true);
+			auto* Other = B->CreatePin(EGPD_Input, TEXT("ProjectFlow"), TEXT("Other"));
+			if (!Schema->TryCreateConnection(Out, Other) || !F.Export()) return false;
+			Out->BreakLinkTo(Other);
+			FQuestInPlacePlan UnknownInput;
+			const bool bPlanned = F.Plan(UnknownInput);
+			TestTrue(TEXT("An ambiguous destination is rejected before applying the import"),
+				!bPlanned || !UnknownInput.Refusals.IsEmpty());
+			TestTrue(TEXT("The diagnostic identifies the ambiguous destination role"),
+				UnknownInput.Refusals.ContainsByPredicate([](const FString& Reason)
+				{
+					return Reason.Contains(TEXT("multiple inputs")) && Reason.Contains(TEXT("ProjectFlow"));
+				}));
+			TestTrue(TEXT("Planning leaves both candidate inputs untouched"),
+				In->LinkedTo.IsEmpty() && Other->LinkedTo.IsEmpty());
+			B->RemovePin(Other);
+		}
+		if (!Schema->TryCreateConnection(Out, In) || !F.Export()) return false;
+		Out->BreakLinkTo(In);
 		A->CreatePin(EGPD_Output,TEXT("ProjectFlow"),TEXT("Go"));
 		FQuestInPlacePlan Ambiguous;
 		TestTrue(TEXT("Ambiguous selector refused"), !F.Plan(Ambiguous) || !Ambiguous.Refusals.IsEmpty());

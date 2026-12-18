@@ -202,8 +202,9 @@ UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, 
 }
 
 UEdGraphPin* ResolveQuestInput(const UEdGraphNode& Node, FName SourceCategory, const FString& EdgeType,
-	EQuestInputUse Use, const UEdGraphPin* Source)
+	EQuestInputUse Use, const UEdGraphPin* Source, bool* bAmbiguous)
 {
+	if (bAmbiguous) *bAmbiguous = false;
 	const FName Explicit = QuestEdgeVerbs::Parse(EdgeType).ExplicitTarget;
 	const FName Category = Explicit.IsNone() ? QuestEdgeVerbs::DefaultTargetCategory(SourceCategory) : Explicit;
 	const FName Prerequisite(TEXT("QuestPrerequisite"));
@@ -218,7 +219,15 @@ UEdGraphPin* ResolveQuestInput(const UEdGraphNode& Node, FName SourceCategory, c
 			if ((Explicit.IsNone() || Explicit == Prerequisite) && (Use != EQuestInputUse::Connect || Pin->LinkedTo.IsEmpty()))
 				return Pin;
 		}
-		else if (!Match && Pin->PinType.PinCategory == Category) Match = Pin;
+		else if (Pin->PinType.PinCategory == Category)
+		{
+			if (Match)
+			{
+				if (bAmbiguous) *bAmbiguous = true;
+				return nullptr;
+			}
+			Match = Pin;
+		}
 	}
 	return Match;
 }

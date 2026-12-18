@@ -47,9 +47,9 @@ UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, 
 
 enum class EQuestInputUse : uint8 { Preview, Connect, Disconnect };
 
-/** Resolve the input pin on Node that accepts a connection from a source pin of SourceCategory. Null when none fits. */
+/** Resolve the input pin on Node that accepts a connection from a source pin of SourceCategory. Null for missing or ambiguous inputs. */
 UEdGraphPin* ResolveQuestInput(const UEdGraphNode& Node, FName SourceCategory, const FString& EdgeType,
-	EQuestInputUse Use, const UEdGraphPin* Source = nullptr);
+	EQuestInputUse Use, const UEdGraphPin* Source = nullptr, bool* bAmbiguous = nullptr);
 
 UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory, const FString& EdgeType);
 

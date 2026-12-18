@@ -9,6 +9,7 @@ class UQuestImportExtensionStep : public UQuestlineNode_Step
 {
 	GENERATED_BODY()
 public:
+	static inline bool bTwoInputs = false;
 	static inline TFunction<void()> OnWrite;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& Event) override
 	{
@@ -21,6 +22,7 @@ public:
 		CreatePin(EGPD_Output, TEXT("QuestPrerequisite"), TEXT("ConditionOut"));
 		CreatePin(EGPD_Output, TEXT("ProjectFlow"), TEXT("Go"));
 		CreatePin(EGPD_Input, TEXT("ProjectFlow"), TEXT("Receive"));
+		if (bTwoInputs) CreatePin(EGPD_Input, TEXT("ProjectFlow"), TEXT("Other"));
 	}
 };
 

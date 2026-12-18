@@ -289,6 +289,21 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		const FString* From = GuidByKey.Find(Edge.From);
 		const FString* To = GuidByKey.Find(Edge.To);
 		FQuestDataEdge Result{From ? *From : Edge.From, Edge.Type, To ? *To : Edge.To, Edge.EntrySignalGuid};
+		const auto Selector = QuestEdgeVerbs::Parse(Edge.Type);
+		const UQuestlineNodeBase* Destination = bIncoming && IncomingPinLayouts ? IncomingPinLayouts->FindRef(Result.To) : nullptr;
+		if (!Destination && (!bIncoming || !IncomingPinLayouts || !IncomingPinLayouts->Contains(Result.To)))
+			Destination = NodeByGuid.FindRef(Result.To);
+
+		// A stable Entry GUID only identifies the source. The destination must still be unambiguous.
+		bool bAmbiguousInput = false;
+		const UEdGraphPin* Input = Destination ? ResolveQuestInput(*Destination, Selector.SourceCategory, Edge.Type,
+			EQuestInputUse::Preview, nullptr, &bAmbiguousInput) : nullptr;
+		if (bIncoming && bAmbiguousInput && OutRefusals)
+		{
+			OutRefusals->AddUnique(FString::Printf(TEXT("Cannot connect '%s' from '%s' to '%s': multiple inputs match the destination role '%s'."),
+				*Edge.Type, *Edge.From, *Edge.To, *Selector.TargetCategory().ToString()));
+			return Result;
+		}
 		if (Result.EntrySignalGuid.IsValid()) return Result;
 
 		// Text selectors name a pin in the incoming layout. Existing links already know the physical pin they use.
@@ -303,13 +318,7 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		if (const auto* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), Edge.Type, &bAmbiguous))
 		{
 			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
-			const auto Selector = QuestEdgeVerbs::Parse(Edge.Type);
 			FName TargetCategory = Selector.TargetCategory();
-			const UQuestlineNodeBase* Destination = bIncoming && IncomingPinLayouts ? IncomingPinLayouts->FindRef(Result.To) : nullptr;
-			if (!Destination && (!bIncoming || !IncomingPinLayouts || !IncomingPinLayouts->Contains(Result.To)))
-				Destination = NodeByGuid.FindRef(Result.To);
-			const UEdGraphPin* Input = Destination ? ResolveQuestInput(*Destination, Pin->PinType.PinCategory, Edge.Type,
-				EQuestInputUse::Preview) : nullptr;
 			// A combinator's inputs form a bank. The resolver assigns its next vacant slot on connect.
 			if (bIncoming && Input && OutRefusals && !QuestTopology::IsConditionSlot(*Input))
 			{

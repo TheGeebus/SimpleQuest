@@ -104,6 +104,16 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixes
 
+- **The typewriter now respects queue edits made by display callbacks.**
+  Clearing the queue from `OnDisplayTextEnd` during `SkipAllRemaining`
+  could remove a line twice. Interrupting from the same callback could
+  recursively end the original line. Skip now covers the original batch,
+  and a pause in End preserves the delay before the next line.
+  While displaying, `ClearTextQueue(false)` keeps the current line and
+  `InsertTextAt(Text, 0)` inserts immediately after it. Use `QueueText` with
+  `bInterruptQueue` to replace it immediately. An idle queue still accepts
+  an insertion at index zero.
+
 - **Questline rewards that hold only Reward Sets are now checked when the
   questline compiles.** Questline-level rewards keyed on an outcome that none
   of the questline's Exits produce are refused at compile, but the check

@@ -64,7 +64,7 @@ if exist "%REPORT_DIR%" rmdir /s /q "%REPORT_DIR%"
 
 REM Prefix matches on the test name, joined with "+". "StartsWith:SimpleQuest" matches names beginning "SimpleQuest.",
 REM so a test elsewhere that merely mentions SimpleQuest in its name is never swept in.
-set "TEST_FILTER=StartsWith:SimpleQuest+StartsWith:SimpleCore"
+set "TEST_FILTER=StartsWith:SimpleQuest+StartsWith:SimpleCore+StartsWith:SimpleUI"
 
 echo Running automation tests
 echo   UE:      %UE_EXE%

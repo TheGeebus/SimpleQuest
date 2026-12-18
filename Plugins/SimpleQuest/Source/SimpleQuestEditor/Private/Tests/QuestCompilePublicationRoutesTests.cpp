@@ -5,6 +5,8 @@
 #include "Tests/QuestGraphFixture.h"
 #include "Tests/QuestOperationTestObjects.h"
 #include "Tests/QuestPlacementFixture.h"
+#include "Subsystems/WorldStateSubsystem.h"
+#include "Utilities/QuestTagComposer.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
@@ -447,13 +449,21 @@ struct FEditorScenario : FEntryGraph
 									FName(Imported->GetCompiledIdentityTag().ToString() + TEXT(".") + Path), false);
 							};
 							const auto Active = [&](const TCHAR* Path) { return API::GetActiveObjectiveForTag(&World, Tag(Path)); };
+							const auto HasSolvedFact = [&](const TCHAR* Path)
+							{
+								const auto Fact = FQuestTagComposer::ResolvePathFactTag(Tag(Path), Solved.GetTagName());
+								const auto* State = Game.GetSubsystem<UWorldStateSubsystem>();
+								return Verify.TestTrue(*FString::Printf(TEXT("Recorded Solved for %s"), Path),
+									Fact.IsValid() && State && State->HasFact(Fact));
+							};
 							API::StartQuestline(&World, Imported.Get());
 							if (!Verify.TestTrue(TEXT("B starts the imported objective"), CompleteInstance(Active(TEXT("SecondSource.Work")), Solved)
 								&& Active(TEXT("Receiver.StopOnOutcome")))) return false;
 							if (!bCancel)
 								return Verify.TestTrue(TEXT("A stops the objective and still starts its ordinary target"),
 									CompleteInstance(Active(TEXT("FirstSource.Work")), Solved) && !Active(TEXT("Receiver.StopOnOutcome"))
-									&& Active(TEXT("Receiver.Target")) && Active(TEXT("Tail")));
+									&& Active(TEXT("Receiver.Target")) && Active(TEXT("Tail"))
+									&& HasSolvedFact(TEXT("SecondSource.Work")) && HasSolvedFact(TEXT("FirstSource.Work")));
 
 							auto* Bus = Game.GetSubsystem<USignalSubsystem>();
 							TStrongObjectPtr<UQuestEditingStartObserver> Stop(NewObject<UQuestEditingStartObserver>());
@@ -476,10 +486,13 @@ struct FEditorScenario : FEntryGraph
 								&& Active(TEXT("Receiver.StopOnOutcome"))
 								&& CompleteInstance(Active(TEXT("FirstSource.Work")), Solved)
 								&& !Active(TEXT("Receiver.StopOnOutcome")) && Active(TEXT("Receiver.Target"))
-								&& Active(TEXT("Tail")) && Next->Starts == 1 && Later->Starts == 1);
+								&& Active(TEXT("Tail")) && Next->Starts == 1 && Later->Starts == 1
+								&& HasSolvedFact(TEXT("SecondSource.Work")) && HasSolvedFact(TEXT("FirstSource.Work")));
 						});
 					};
-					return Play(false) && Play(true);
+					const bool bOrdinary = Play(false);
+					const bool bCancelled = Play(true);
+					return bOrdinary && bCancelled;
 				}
 
 				const bool bA = PlaysEntryRoute(Verify, *Imported, Solved, true, true, FString(), nullptr, true);

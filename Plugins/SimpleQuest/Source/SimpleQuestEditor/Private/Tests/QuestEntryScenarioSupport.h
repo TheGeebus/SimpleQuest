@@ -185,7 +185,10 @@ struct FEntryGraph
 		auto* Level = Source->GetInnerGraph();
 		auto* Work = AddNode<UQuestlineNode_Step>(*Level);
 		Work->NodeLabel = FText::FromString(TEXT("Work"));
-		Work->ObjectiveClass = UCountingQuestObjective::StaticClass();
+		// The replay case emits Solved and records a path fact for it. The compiler
+		// discovers native outcomes from the objective's GetPossibleOutcomes().
+		Work->ObjectiveClass = Mode == ECase::OutcomeToDeactivate
+			? UQuestEditingObjectiveProbe::StaticClass() : UCountingQuestObjective::StaticClass();
 		auto* Exit = AddNode<UQuestlineNode_Exit>(*Level);
 		Exit->OutcomeTag = Solved;
 		Source->RebuildOutcomePinsFromInnerGraph();

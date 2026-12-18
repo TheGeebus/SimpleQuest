@@ -39,7 +39,7 @@ C++ subclasses can call `Super::CaptureObjectiveStates()` and `Super::CaptureDef
 
 When building either map in an override, use the protected `GetNodeSaveKey(*Node)` on the registered node (the owning step for objective progress). During capture, a legacy `GetQuestGuid()` key is accepted only for a single saved placement. Unknown keys, ambiguous keys and two records for the same placement reject the snapshot. This conversion never runs when loading a v3 file.
 
-In an objective subclass, call `ReportProgress`, `CompleteObjectiveWithOutcome` or `RefuseTrigger` to update the owning step and notify observers. Calling `Broadcast` on the public delegate alone only notifies its listeners.
+In an objective subclass, call `ReportProgress`, `CompleteObjectiveWithOutcome` or `RefuseTrigger` to update the owning step and notify observers. Native extensions can also broadcast the objective's public delegates for progress, refusal, trigger deactivation, trigger satisfaction or completion. The active step receives each publication once through a binding on that objective. A retired objective cannot signal its replacement. Both completion routes share validation and resolve the step at most once. Prefer the helpers for trigger attribution and forwarding data. They still reach the owner if the public bindings have been cleared.
 
 For a snapshot alone, check `TryCaptureWithoutAdvancing`. If player or world serializers can call back into the game after the quest read, use the manager's synchronous `TryPrepareSave` instead. The QuickStart adapter illustrates this sequence.
 

@@ -85,6 +85,7 @@ void UQuestStep::InstantiateLiveObjective(const FQuestObjectiveAuthoredConfig& A
 	if (Run != ActivationSerial || LiveObjective) return;
 
 	LiveObjective = NewObject<UQuestObjective>(this, ObjClass);
+	LiveObjective->BindStepSignals();
 
 	if (auto* State = ObjectiveRegistry(*this))
 	{

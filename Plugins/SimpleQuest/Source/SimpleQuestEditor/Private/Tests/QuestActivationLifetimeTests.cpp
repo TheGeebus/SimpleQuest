@@ -90,6 +90,8 @@
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Tests/QuestCompileRewardObserver.h"
 #include "Tests/QuestOperationTestObjects.h"
+#include "Tests/QuestManagerExtensionProbe.h"
+#include "Settings/SimpleQuestSettings.h"
 #include "Tests/QuestExtensionListener.h"
 #include "Tests/QuestGraphFixture.h"
 #include "TimerManager.h"
@@ -350,6 +352,9 @@ bool FQuestDelayedCompletionIdentity::RunVariant(const FString& Scenario)
 	const bool bRestore = Scenario.EndsWith(TEXT("AfterRestore"));
 	const bool bCaptureDuringGrant = Scenario == TEXT("CaptureInFirstGateReward");
 	const bool bEndDuringGrant = Scenario == TEXT("EndInFirstGateReward");
+	auto& SelectedManager = GetMutableDefault<USimpleQuestSettings>()->QuestManagerClass;
+	const TGuardValue<TSoftClassPtr<UQuestManagerSubsystem>> Scope(SelectedManager,
+		bRestore ? TSoftClassPtr<UQuestManagerSubsystem>(UQuestManagerExtensionProbe::StaticClass()) : SelectedManager);
 	QuestTestFixtures::FCompileFixture Fixture(*(TEXT("/Temp/") + UniqueName()));
 	Fixture.Graph->SetQuestlineID(UniqueName());
 	auto& Root = *Fixture.Graph->QuestlineEdGraph;
@@ -449,6 +454,26 @@ bool FQuestDelayedCompletionIdentity::RunVariant(const FString& Scenario)
 			Snapshot = USimpleQuestBlueprintLibrary::CaptureQuestState(Game.World);
 			if (!TestTrue(TEXT("The save captures both waiting events"), Snapshot.DeferredEntryQueues.Num() == 1
 				&& Snapshot.DeferredEntryQueues.CreateConstIterator().Value().Activations.Num() == 2)) return false;
+			// Author the old map independently of the base hook. Both arrivals must
+			// still be captured and replayed with the canonical owner.
+			if (!TestEqual(TEXT("One waiting placement"), Snapshot.DeferredActivations.Num(), 1)) return false;
+			const auto Waiting = Snapshot.DeferredActivations.CreateConstIterator();
+			const auto Key = Waiting.Key();
+			const auto Placement = Snapshot.RequiredPlacements.FindChecked(Key).Placement;
+			if (!TestTrue(TEXT("Legacy wait uses another key"), Placement != Key)) return false;
+			auto* Manager = CastChecked<UQuestManagerExtensionProbe>(Game.Instance->GetSubsystem<UQuestManagerSubsystem>());
+			Manager->DeferredOverride = [Placement, Context = Waiting.Value()]
+			{
+				return TMap<FGuid, FQuestObjectiveRuntimeContext>{{Placement, Context}};
+			};
+			FSimpleQuestSaveSnapshot Legacy;
+			const auto Captured = USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(Game.World, Legacy);
+			Manager->DeferredOverride = nullptr;
+			if (!TestTrue(TEXT("Custom deferred capture keeps both arrivals"),
+				Captured == EQuestSnapshotCaptureResult::Captured && Legacy.DeferredActivations.Contains(Key)
+				&& Legacy.DeferredEntryQueues.Num() == 1 && Legacy.DeferredEntryQueues.Contains(Key)
+				&& Legacy.DeferredEntryQueues.FindChecked(Key).Activations.Num() == 2)) return false;
+			Snapshot = MoveTemp(Legacy);
 		}
 	}
 	const FQuestWorld Restored;
@@ -3350,7 +3375,7 @@ bool FQuestMissingProgressTest::RunTest(const FString&)
 	TestTrue(TEXT("Control restores 2/3"), Graph.Get(Healthy) && Graph.Get(Healthy)->GetCurrentElements() == 2);
 	// A v3 record is not admissible unless its exact placement declares the work.
 	// Every failure must precede replacing the live world, including surplus records.
-	for (int32 Kind = 0; Kind != 4; ++Kind)
+	for (int32 Kind = 0; Kind != 5; ++Kind)
 	{
 		auto Candidate = Data;
 		const auto Key = FGuid::NewGuid();
@@ -3360,6 +3385,7 @@ bool FQuestMissingProgressTest::RunTest(const FString&)
 		case 1: Candidate.DeferredEntryQueues.Add(Key); break;
 		case 2: Candidate.DeferredCompletions.Add(Key); break;
 		case 3: Candidate.ObjectiveStates.Add(Key); break;
+		case 4: Candidate.ObjectiveStates.Add(Key).bHasState = true; break;
 		}
 		const FQuestWorld Active;
 		auto* Original = Graph.Start(Active);
@@ -4218,9 +4244,59 @@ bool FQuestOwnerAccessTest::RunTest(const FString&)
 	if (!TestNotNull(TEXT("Control objective"), Objective)) return false;
 	auto* State = Game.Instance->GetSubsystem<UQuestStateSubsystem>();
 	const auto Solved = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
-	Objective->OnQuestObjectiveComplete.Broadcast(Solved, NAME_None);
-	if (!TestTrue(TEXT("Public notification cannot forge the manager's outcome"),
-		Graph.Get(Game) == Objective && State->GetResolutionCount(Graph.Tag) == 0)) return false;
+	// A native Objective extension can publish through either upstream API. Both routes
+	// must reach the step exactly once, and neither can address the next run.
+	using API = USimpleQuestBlueprintLibrary;
+	FCountingGraph Native;
+	SetReplay(*Native.Source.Graph, true);
+	if (!Native.Build(UQuestEditingObjectiveProbe::StaticClass())) return false;
+	TStrongObjectPtr<UQuestObjective> Old(Native.Start(Game));
+	if (!TestNotNull(TEXT("First activation"), Old.Get())) return false;
+	API::EndQuestlineRun(Game.World, Native.Source.Graph);
+	auto* Current = Cast<UQuestEditingObjectiveProbe>(Native.Start(Game));
+	if (!TestTrue(TEXT("Replay has a new objective"), Current && Current != Old.Get())) return false;
+	auto* Step = CastChecked<UQuestStep>(Current->GetOuter());
+	TStrongObjectPtr<UQuestEditingProgressObserver> Observer(NewObject<UQuestEditingProgressObserver>());
+	Observer->Watch(*Current);
+	Step->OnNodeProgress.BindDynamic(Observer.Get(), &UQuestEditingProgressObserver::OnStepProgress);
+	Step->OnNodeRefused.BindDynamic(Observer.Get(), &UQuestEditingProgressObserver::OnStepRefused);
+	Step->OnNodeTriggerDeactivation.BindDynamic(Observer.Get(), &UQuestEditingProgressObserver::OnStepDeactivated);
+	Step->OnNodeTriggerSatisfied.BindDynamic(Observer.Get(), &UQuestEditingProgressObserver::OnStepSatisfied);
+	Game.Instance->GetSubsystem<USignalSubsystem>()->SubscribeMessage(Native.Tag, Observer.Get(), &UQuestEditingProgressObserver::Observe);
+	const auto Publish = [&](UQuestObjective& Sender)
+	{
+		Sender.OnQuestObjectiveProgress.Broadcast({});
+		Sender.OnQuestObjectiveRefused.Broadcast(Solved, {});
+		Sender.OnQuestObjectiveTriggerDeactivation.Broadcast(Solved, {});
+		Sender.OnQuestObjectiveTriggerSatisfied.Broadcast({});
+	};
+	const auto CheckDelivery = [&](int32 Expected)
+	{
+		TestEqual(TEXT("Step progress"), Observer->StepProgress, Expected);
+		TestEqual(TEXT("Progress on the public quest channel"), Observer->Reports, Expected);
+		TestEqual(TEXT("Step refusal"), Observer->StepRefusal, Expected);
+		TestEqual(TEXT("Step deactivation"), Observer->StepDeactivation, Expected);
+		TestEqual(TEXT("Step satisfaction"), Observer->StepSatisfaction, Expected);
+		TestEqual(TEXT("Local progress"), Observer->DirectProgress, Expected);
+		TestEqual(TEXT("Local refusal"), Observer->Refusals, Expected);
+		TestEqual(TEXT("Local deactivation"), Observer->Deactivations, Expected);
+		TestEqual(TEXT("Local satisfaction"), Observer->Satisfied, Expected);
+	};
+	Publish(*Old.Get());
+	Old->OnQuestObjectiveComplete.Broadcast(Solved, NAME_None);
+	CheckDelivery(0);
+	TestTrue(TEXT("Retired broadcasts cannot complete a replacement"),
+		Native.Get(Game) == Current && State->GetResolutionCount(Native.Tag) == 0);
+	Current->PublishObservations(Solved);
+	CheckDelivery(1);
+	Publish(*Current);
+	CheckDelivery(2);
+	Current->OnQuestObjectiveComplete.Broadcast(Solved, NAME_None);
+	TestEqual(TEXT("A direct upstream completion reaches the manager"), State->GetResolutionCount(Native.Tag), 1);
+	Current->OnQuestObjectiveComplete.Broadcast(Solved, NAME_None);
+	TestEqual(TEXT("Repeating the broadcast cannot resolve twice"), State->GetResolutionCount(Native.Tag), 1);
+	TestEqual(TEXT("Only one completion hook"), Current->CompletionHooks, 1);
+	// Observers are optional. The normal helper must still work after public bindings are removed.
 	Objective->OnQuestObjectiveComplete.Clear();
 	CastChecked<UQuestStep>(Objective->GetOuter())->OnNodeCompleted.Unbind();
 	if (!CompleteInstance(Objective, Solved)) return false;

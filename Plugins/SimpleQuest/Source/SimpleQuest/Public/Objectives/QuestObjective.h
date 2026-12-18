@@ -50,8 +50,8 @@ public:
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnQuestObjectiveRefused, FGameplayTag, RefusalReason, FQuestObjectiveTriggerContext, TriggerContext);
 		
 	/**
-	 * Fired by RefuseTrigger when the objective sees a SendTriggerEvent fire but declines to act on it. Step subscribes
-	 * and forwards to the manager, which publishes FQuestTriggerResponseEvent(Refused) on the step's tag channel so
+	 * Fired by RefuseTrigger when the objective declines a SendTriggerEvent. The active step
+	 * forwards this to the manager, which publishes FQuestTriggerResponseEvent(Refused) on the step's tag channel so
 	 * adopters bound to UQuestTriggerComponent::OnQuestTriggerResponded receive the refusal with the originating
 	 * TriggerContext echoed back for own-fire filtering.
 	 */
@@ -61,7 +61,7 @@ public:
 	
 	/**
 	 * Fired by PublishTriggerDeactivation when the objective explicitly signals "I'm done consuming fires on this trigger"
-	 * without ending the step. Step subscribes and forwards to the manager, which publishes FQuestTriggerDeactivatedEvent
+	 * without ending the step. The active step forwards this to the manager, which publishes FQuestTriggerDeactivatedEvent
 	 * with EndReason = Manual. Distinct from the auto-publish path (Completed / Interrupted) that fires alongside the
 	 * step's lifecycle transitions.
 	 */
@@ -71,7 +71,7 @@ public:
 
 	/**
 	 * Fired by PublishTriggerSatisfied when the Objective marks a specific Trigger Component's actor as having
-	 * been consumed by a multi-target satisfaction list. Step subscribes and forwards to the manager, which
+	 * been consumed by a multi-target satisfaction list. The active step forwards this to the manager, which
 	 * publishes FQuestTriggerSatisfiedEvent on the step's tag channel. Trigger Components subscribe to that
 	 * event and filter by own-actor to react per-target.
 	 */
@@ -311,7 +311,7 @@ protected:
 	void CompleteObjectiveWithOutcome(FGameplayTag OutcomeTag, FName PathIdentity = NAME_None, const FQuestObjectiveTriggerContext& InCompletionContext = FQuestObjectiveTriggerContext(), const FQuestObjectiveActivationParams& InForwardParams = FQuestObjectiveActivationParams());
 	
 	/**
-	 * Broadcasts an objective-progress signal to the framework via OnQuestObjectiveProgress. Progress events
+	 * Reports progress to the active step and notifies OnQuestObjectiveProgress listeners. Progress events
 	 * are PURELY EXPLICIT - the framework never auto-fires Progress as part of completion or any other
 	 * implicit lifecycle path. Objectives that want a "final X/X tick" before completing call ReportProgress
 	 * with the final state, then CompleteObjectiveWithOutcome.
@@ -403,9 +403,25 @@ private:
 	};
 	FActivation Activation() const;
 
+	// Public multicast delegates have no sender parameter. Bind their source,
+	// so even a copied delegate can only address its own step activation.
+	void BindStepSignals();
+	void FinishObjective(FGameplayTag OutcomeTag, FName PathIdentity, const FQuestObjectiveTriggerContext& InCompletionContext,
+		const FQuestObjectiveActivationParams& InForwardParams, FName Forwarder);
+	UFUNCTION()
+	void ForwardComplete(FGameplayTag OutcomeTag, FName PathIdentity);
+	UFUNCTION()
+	void ForwardProgress(FQuestObjectiveTriggerContext Context);
+	UFUNCTION()
+	void ForwardRefused(FGameplayTag Reason, FQuestObjectiveTriggerContext Context);
+	UFUNCTION()
+	void ForwardTriggerDeactivation(FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext Context);
+	UFUNCTION()
+	void ForwardTriggerSatisfied(FQuestObjectiveTriggerContext Context);
+
 	// Only a live activation routes to the step. Direct subscribers observe this instance.
 	template <typename TOwnerHandler, typename TDelegate, typename... TArgs>
-	void PublishObservation(const TCHAR* EntryPoint, TOwnerHandler Handler, TDelegate& Direct, const TArgs&... Args);
+	void PublishObservation(const TCHAR* EntryPoint, TOwnerHandler Handler, FName Forwarder, TDelegate& Direct, const TArgs&... Args);
 
 	// An activated part belongs to its parent until release. Completion may
 	// revoke gameplay before the step's timer settles the remaining targets.

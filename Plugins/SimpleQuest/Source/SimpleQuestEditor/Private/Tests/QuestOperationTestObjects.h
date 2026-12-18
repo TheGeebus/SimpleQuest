@@ -26,6 +26,15 @@ class UQuestEditingProgressObserver : public UObject
 	GENERATED_BODY()
 public:
 	TFunction<void()> OnDirect;
+	int32 StepProgress = 0, StepRefusal = 0, StepDeactivation = 0, StepSatisfaction = 0;
+	UFUNCTION()
+	void OnStepProgress(UQuestStep* Step, FQuestObjectiveTriggerContext Context) { ++StepProgress; }
+	UFUNCTION()
+	void OnStepRefused(UQuestStep* Step, FGameplayTag Reason, FQuestObjectiveTriggerContext Context) { ++StepRefusal; }
+	UFUNCTION()
+	void OnStepDeactivated(UQuestStep* Step, FGameplayTag Outcome, FQuestObjectiveTriggerContext Context) { ++StepDeactivation; }
+	UFUNCTION()
+	void OnStepSatisfied(UQuestStep* Step, FQuestObjectiveTriggerContext Context) { ++StepSatisfaction; }
 	int32 DirectProgress = 0, Refusals = 0, Deactivations = 0, Satisfied = 0;
 	void Watch(UQuestObjective& Objective)
 	{

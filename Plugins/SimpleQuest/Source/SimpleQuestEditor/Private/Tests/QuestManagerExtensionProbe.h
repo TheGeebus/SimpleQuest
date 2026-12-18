@@ -64,6 +64,7 @@ public:
 	TFunction<void()> BeforeStash;
 	TFunction<void()> AfterStash;
 	mutable TFunction<void()> AfterDeferred;
+	TFunction<TMap<FGuid, FQuestObjectiveRuntimeContext>()> DeferredOverride;
 	TFunction<TMap<FGuid, FSimpleQuestObjectiveSaveState>()> ProgressOverride;
 protected:
 	void Initialize(FSubsystemCollectionBase& Collection) override { Super::Initialize(Collection); }
@@ -150,7 +151,7 @@ public:
 	TMap<FGuid, FQuestObjectiveRuntimeContext> CaptureDeferredActivations() const override
 	{
 		Calls.Add(TEXT("CaptureDeferredActivations"));
-		auto Pending = Super::CaptureDeferredActivations();
+		auto Pending = DeferredOverride ? DeferredOverride() : Super::CaptureDeferredActivations();
 		if (AfterDeferred) { auto Callback = MoveTemp(AfterDeferred); Callback(); }
 		return Pending;
 	}

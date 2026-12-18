@@ -12,11 +12,15 @@ import os
 import re
 import sys
 
-from _paths import LOG
+from _paths import LOG, PROJECT
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "baseline_resolver.txt")
 
 FIXTURES = ["PlanSplit_Control", "PlanSplit_MoveLegal", "PlanSplit_ClassChange"]
+
+# The log names the project by its absolute path, which differs from clone to clone. Recorded as-is, a baseline would
+# only compare clean in the folder it was recorded in. Case-insensitive because Windows paths are.
+PROJECT_IN_LOG = re.compile(re.escape(PROJECT.replace("\\", "/")), re.IGNORECASE)
 
 
 def strip_stamp(line):
@@ -40,7 +44,7 @@ def latest_block(text, fixture):
     for line in text[start:].splitlines():
         if out and "LogSimpleQuestResolver" not in line:
             break
-        out.append(strip_stamp(line))
+        out.append(PROJECT_IN_LOG.sub("<Project>", strip_stamp(line)))
     return out
 
 

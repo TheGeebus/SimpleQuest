@@ -1,13 +1,13 @@
 """Three fixtures for instanced-child topology, built from PlanSplit_Control (the pristine QL_SplitProbe export).
 
-Target: reward node 4B96... which owns three children across three tables —
-    Rewards[0] ScaledAmountReward   (scaled_amount_reward.tsv)
-    Rewards[1] CurrencyReward       (currency_reward.tsv)
-    Rewards[2] LootTableReward      (loot_table_reward.tsv)
+Target: reward node 4B96... which owns two children across two tables. Each child's key carries its reward's own GUID
+in the brackets, and its order comes from the index cell:
+    Rewards[CBA0...] CurrencyReward    (currency_reward.tsv, index 0)
+    Rewards[7E82...] LootTableReward   (loot_table_reward.tsv, index 1)
 
-PlanChild_Remove  - drops Rewards[2].            Expect: one ChildRemoved, and apply actually removes it.
-PlanChild_Add     - adds Rewards[3] (XPReward).  Expect: one ChildAdded, and apply actually creates it.
-PlanChild_Silent  - drops ALL THREE.             Expect: NO child change planned at all, and apply leaves them intact.
+PlanChild_Remove  - drops the loot table.          Expect: one ChildRemoved, and apply actually removes it.
+PlanChild_Add     - adds an XPReward at index 2.   Expect: one ChildAdded, and apply actually creates it.
+PlanChild_Silent  - drops BOTH.                    Expect: NO child change planned at all, and apply leaves them intact.
 
 The third is the one that matters most. ReattachInstanced replaces a property's contents wholesale when the source
 DESCRIBES them and leaves them alone when it does not - "silence is not an assertion of emptiness". If that guard ever
@@ -20,6 +20,11 @@ import shutil
 from _paths import EXPORT_ROOT as ROOT
 SRC = os.path.join(ROOT, "PlanSplit_Control")
 OWNER = "4B9676754FA53D95F804F48B1F9483F2"
+CURRENCY = f"{OWNER}/Rewards[CBA0E6924D973FB366F20BB4E79DF4B4]"
+LOOT = f"{OWNER}/Rewards[7E828A694F5B941CA30C43AF13E2394C]"
+# Invented, so GUID-shaped like every other synthetic key here (see the README). The import adopts it as the reward's
+# identity.
+NEW_XP_GUID = "FEEDFACE000040008000000000000002"
 
 
 def load(path):
@@ -93,17 +98,16 @@ def add_row(folder, filename, cells, owner, verb):
 
 print("PlanChild_Remove")
 d = fresh("PlanChild_Remove")
-drop_row(d, "loot_table_reward.tsv", f"{OWNER}/Rewards[2]")
+drop_row(d, "loot_table_reward.tsv", LOOT)
 
 print("PlanChild_Add")
 d = fresh("PlanChild_Add")
-add_row(d, "xpreward.tsv", {"key": f"{OWNER}/Rewards[3]", "class": "XPReward", "Amount": "42"},
-        OWNER, "contains(Rewards[3])")
+add_row(d, "xpreward.tsv", {"key": f"{OWNER}/Rewards[{NEW_XP_GUID}]", "class": "XPReward", "index": "2", "Amount": "42"},
+        OWNER, f"contains(Rewards[{NEW_XP_GUID}])")
 
 print("PlanChild_Silent")
 d = fresh("PlanChild_Silent")
-drop_row(d, "scaled_amount_reward.tsv", f"{OWNER}/Rewards[0]")
-drop_row(d, "currency_reward.tsv", f"{OWNER}/Rewards[1]")
-drop_row(d, "loot_table_reward.tsv", f"{OWNER}/Rewards[2]")
+drop_row(d, "currency_reward.tsv", CURRENCY)
+drop_row(d, "loot_table_reward.tsv", LOOT)
 
 print("\ndone")

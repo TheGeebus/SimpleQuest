@@ -200,7 +200,7 @@ bool QuestImport_CreateFromBundle(const FQuestDataBundle& Bundle,
 	TSet<FString> Consumed;
 
 	// Self-row properties onto the graph object (QuestlineID gets the suffix; instanced QuestlineRewards rebuilt).
-	RestoreQuestRowProperties(Graph, SelfRow);
+	RestoreQuestRowProperties(Graph, SelfRow, OutWarnings);
 	{
 		// QuestlineID handling. Two cases, because GetEffectiveID() falls back to the ASSET NAME when the field is empty:
 		//   - Source field NON-empty: set the field to <raw><suffix>, so a re-export's QuestlineID cell matches the

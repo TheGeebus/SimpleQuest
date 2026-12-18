@@ -119,12 +119,12 @@ bool FQuestHold_ComposesUntilLastRelease::RunTest(const FString& Parameters)
 	TestTrue(TEXT("STILL held after only the first released"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
 
 	FQuestAdvancementHoldTestAccess::Release(Fixture.Manager, Cutscene);
-	TestFalse(TEXT("released once the last hold cleared"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
+	TestFalse(TEXT("still held after the last hold released"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
 
 	// Releasing twice must be harmless: a holder that cannot tell whether it already released should be able to just
 	// call this rather than tracking state the manager already tracks.
 	FQuestAdvancementHoldTestAccess::Release(Fixture.Manager, Cutscene);
-	TestFalse(TEXT("double release left nothing held"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
+	TestFalse(TEXT("held after the same hold is released twice"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
 
 	return true;
 }
@@ -149,14 +149,14 @@ bool FQuestHold_ReachesDescendantsNotSiblings::RunTest(const FString& Parameters
 
 	TestTrue (TEXT("the held container itself is held"),      FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
 	TestTrue (TEXT("a node INSIDE the container is held"),    FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Inner));
-	TestFalse(TEXT("an unrelated questline is NOT held"),     FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Unrelated));
+	TestFalse(TEXT("an unrelated questline is held"),         FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Unrelated));
 
 	// Ancestry runs one way only. Holding the inner node must not pause the container above it - a beat after one step
 	// is not a reason to freeze the questline that contains it.
 	FQuestAdvancementHoldTestAccess::Release(Fixture.Manager, Held);
 	const FQuestAdvancementHold InnerHold = FQuestAdvancementHoldTestAccess::Hold(Fixture.Manager, TAG_HoldFixture_Inner, TEXT("Beat"));
 	TestTrue (TEXT("the inner node is held"),                          FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Inner));
-	TestFalse(TEXT("its CONTAINER is not held by an inner-node hold"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
+	TestFalse(TEXT("its CONTAINER is held by an inner-node hold"),     FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
 
 	return true;
 }
@@ -206,9 +206,9 @@ bool FQuestHold_ReleaseAllDropsEveryHold::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("drain reported every hold it dropped"), FQuestAdvancementHoldTestAccess::ReleaseAll(Fixture.Manager), 3);
 
-	TestFalse(TEXT("container no longer held"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
-	TestFalse(TEXT("inner node no longer held"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Inner));
-	TestFalse(TEXT("unrelated questline no longer held"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Unrelated));
+	TestFalse(TEXT("container still held after the drain"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Container));
+	TestFalse(TEXT("inner node still held after the drain"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Inner));
+	TestFalse(TEXT("unrelated questline still held after the drain"), FQuestAdvancementHoldTestAccess::IsHeld(Fixture.Manager, TAG_HoldFixture_Unrelated));
 
 	TestEqual(TEXT("draining again drops nothing"), FQuestAdvancementHoldTestAccess::ReleaseAll(Fixture.Manager), 0);
 
@@ -236,10 +236,10 @@ bool FQuestHold_GatesOnlyCascadeProvenance::RunTest(const FString& Parameters)
 	TestTrue (TEXT("ChainCascade is held"),        FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::ChainCascade, InnerName));
 	TestTrue (TEXT("DeactivationCascade is held by default"),
 	                                              FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::DeactivationCascade, InnerName));
-	TestFalse(TEXT("GiverGate is NOT held"),      FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::GiverGate, InnerName));
-	TestFalse(TEXT("ExternalAPI is NOT held"),    FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::ExternalAPI, InnerName));
-	TestFalse(TEXT("InitialEntry is NOT held"),   FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::InitialEntry, InnerName));
-	TestFalse(TEXT("Restored is NOT held"),       FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::Restored, InnerName));
+	TestFalse(TEXT("GiverGate is held"),          FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::GiverGate, InnerName));
+	TestFalse(TEXT("ExternalAPI is held"),        FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::ExternalAPI, InnerName));
+	TestFalse(TEXT("InitialEntry is held"),       FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::InitialEntry, InnerName));
+	TestFalse(TEXT("Restored is held"),           FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::Restored, InnerName));
 
 	// The deactivation opt-out. A caller whose deactivation routes are corrective cleanup can let them proceed while
 	// forward progress waits - so a hold placed with it off must gate the one and not the other.
@@ -248,7 +248,7 @@ bool FQuestHold_GatesOnlyCascadeProvenance::RunTest(const FString& Parameters)
 
 	TestTrue (TEXT("forward cascade still held with the opt-out set"),
 	          FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::ChainCascade, InnerName));
-	TestFalse(TEXT("deactivation cascade allowed through by the opt-out"),
+	TestFalse(TEXT("deactivation cascade still held with the opt-out set"),
 	          FQuestAdvancementHoldTestAccess::ShouldHold(Fixture.Manager, nullptr, InnerName, EProv::DeactivationCascade, InnerName));
 
 	return true;

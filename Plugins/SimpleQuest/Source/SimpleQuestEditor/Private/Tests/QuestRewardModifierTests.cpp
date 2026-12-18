@@ -170,7 +170,7 @@ bool FQuestRewardModifier_ScaleAmount::RunTest(const FString& Parameters)
 		FQuestRewardModifierTestAccess::Modifiers(*Reward).Add(FQuestRewardModifierTestAccess::MakeScale(Reward, 0.25f));
 
 		FQuestRewardContext Grant = MakeAmountGrant(1);
-		TestFalse(TEXT("1 x 0.25 rounds to zero and drops"), Reward->ApplyModifiers(Grant, Incoming));
+		TestFalse(TEXT("1 x 0.25 kept the grant"), Reward->ApplyModifiers(Grant, Incoming));
 	}
 
 	// Order matters, and the two arrangements have to land on DIFFERENT numbers or the run proves nothing.

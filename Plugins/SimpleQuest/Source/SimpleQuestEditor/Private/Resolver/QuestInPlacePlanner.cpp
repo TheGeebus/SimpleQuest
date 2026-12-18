@@ -291,7 +291,7 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 			if (!QuestGraphStaging::CanProjectPins(*NodeClass))
 			{
 				// Legacy extensions have no pure predictor. Do not guess the final
-				// layout from their current pins. Verify the actual edit on commit.
+				// layout from their current pins. Check pending connections below.
 				IncomingPinLayouts.Add(bCreate ? PlanEntry.Key : PlanEntry.Guid, nullptr);
 				continue;
 			}
@@ -301,6 +301,21 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 		}
 		CompareQuestEdges(Bundle.Edges, LiveEdges, GuidByKey, NodeByGuid, OutPlan.AddedEdges, OutPlan.RemovedEdges,
 			&IncomingPinLayouts, &OutPlan.Refusals);
+		// Only a connection we actually intend to make needs both future layouts.
+		// Extension callbacks are observable even if the transaction is rolled back.
+		for (const FQuestDataEdge& Edge : OutPlan.AddedEdges)
+		{
+			for (const FString* Endpoint : { &Edge.From, &Edge.To })
+			{
+				const auto* Layout = IncomingPinLayouts.Find(*Endpoint);
+				if (Layout && !*Layout)
+				{
+					OutPlan.Refusals.AddUnique(FString::Printf(TEXT("Cannot plan wire '%s' from '%s' to '%s'. "
+						"The new pins of '%s' are unknown. Provide QuestPreviewPins or edit properties separately."),
+						*Edge.Type, *Edge.From, *Edge.To, **Endpoint));
+				}
+			}
+		}
 	}
 
 	/**

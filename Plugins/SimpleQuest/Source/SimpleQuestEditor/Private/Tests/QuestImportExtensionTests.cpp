@@ -2,6 +2,9 @@
 #include "Tests/QuestImportExtensionFixture.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/QuestGraphFixture.h"
+#include "Engine/Blueprint.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Resolver/QuestGraphStaging.h"
 #include "Tests/QuestRuntimeFixture.h"
 #include "Utilities/QuestlineGraphCompiler.h"
 #include "Subsystems/WorldStateSubsystem.h"
@@ -23,14 +26,15 @@ namespace QuestImportExtension
 		TMap<FString,FString> Files;
 		FString Error;
 
-		FSource() : FCompileFixture(*(TEXT("/Temp/Import_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)))
+		explicit FSource(UClass* Receiver = nullptr) : FCompileFixture(*(TEXT("/Temp/Import_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)))
 		{
 			auto& Level = *Graph->QuestlineEdGraph;
 			Level.Schema = UQuestImportExtensionSchema::StaticClass();
 			Graph->SetQuestlineID(Package->GetName().RightChop(6));
 			for (int32 I = 0; I < 3; ++I)
 			{
-				auto* Node = NewObject<UQuestImportExtensionStep>(&Level, NAME_None, RF_Transactional);
+				auto* Node = NewObject<UQuestImportExtensionStep>(&Level,
+					I == 1 && Receiver ? Receiver : UQuestImportExtensionStep::StaticClass(), NAME_None, RF_Transactional);
 				Node->CreateNewGuid();
 				Node->NodeLabel = FText::FromString(FString::Printf(TEXT("Probe%d"),I));
 				Node->ObjectiveClass = UCountingQuestObjective::StaticClass();
@@ -203,6 +207,43 @@ bool FQuestImportExtensions::RunVariant(const FString& Case)
 		A->CreatePin(EGPD_Output,TEXT("ProjectFlow"),TEXT("Go"));
 		FQuestInPlacePlan Ambiguous;
 		TestTrue(TEXT("Ambiguous selector refused"), !F.Plan(Ambiguous) || !Ambiguous.Refusals.IsEmpty());
+		// An external generated class does not opt into running its pin builder during preview.
+		auto* Package = CreatePackage(*(TEXT("/Temp/ExternalPins_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+		UBlueprint* BP = FKismetEditorUtilities::CreateBlueprint(UQuestImportExtensionStep::StaticClass(), Package,
+			TEXT("BP_ExternalStep"), BPTYPE_Normal);
+		if (!BP || !BP->GeneratedClass || !TestFalse(TEXT("No external pin preview"),
+			QuestGraphStaging::CanProjectPins(*BP->GeneratedClass.Get()))) return false;
+		TGuardValue<bool> Two(UQuestImportExtensionStep::bTwoInputs, true);
+		FSource OtherGraph(BP->GeneratedClass);
+		auto* Destination = OtherGraph.Nodes[1];
+		auto* Output = OtherGraph.Nodes[0]->FindPinChecked(TEXT("Go"));
+		auto* Other = Destination->FindPinChecked(TEXT("Other"));
+		Destination->NumberOfElements = 3;
+		if (!OtherGraph.Export()) return false;
+		Destination->NumberOfElements = 1;
+		FQuestInPlacePlan PropertyOnly;
+		if (!TestTrue(TEXT("An extension can still change a property with no new wire"),
+			OtherGraph.Plan(PropertyOnly) && PropertyOnly.Refusals.IsEmpty())) return false;
+		OtherGraph.Files.Reset();
+		Destination->NumberOfElements = 3;
+		if (!Output->GetOwningNode()->GetSchema()->TryCreateConnection(Output, Other) || !OtherGraph.Export()) return false;
+		Output->BreakLinkTo(Other);
+		Destination->NumberOfElements = 1;
+		int32 Writes = 0;
+		UQuestImportExtensionStep::OnWrite = [&] { ++Writes; };
+		ON_SCOPE_EXIT { UQuestImportExtensionStep::OnWrite = nullptr; };
+		FQuestInPlacePlan Pending, Result;
+		const bool bPlanned = OtherGraph.Plan(Pending);
+		const bool bAllowed = bPlanned && Pending.Refusals.IsEmpty();
+		if (bAllowed) OtherGraph.Apply(Pending, Result);
+		TestFalse(TEXT("Unknown future input layout stops before Apply"), bAllowed);
+		TestTrue(TEXT("Refusal tells the extension author how to support projection"),
+			Pending.Refusals.ContainsByPredicate([](const FString& Error) { return Error.Contains(TEXT("QuestPreviewPins")); }));
+		TestEqual(TEXT("No property callback escaped"), Writes, 0);
+		TestTrue(TEXT("The destination property is unchanged"), Destination->NumberOfElements == 1);
+		TestTrue(TEXT("Both external inputs remain untouched"),
+			Destination->FindPinChecked(TEXT("Receive"))->LinkedTo.IsEmpty() &&
+			Destination->FindPinChecked(TEXT("Other"))->LinkedTo.IsEmpty());
 	}
 	else
 	{

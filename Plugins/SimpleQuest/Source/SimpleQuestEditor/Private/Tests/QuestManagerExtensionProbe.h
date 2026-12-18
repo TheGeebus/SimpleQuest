@@ -45,6 +45,7 @@ class UQuestManagerExtensionProbe : public UQuestManagerSubsystem
 {
 	GENERATED_BODY()
 public:
+	using UQuestManagerSubsystem::GetNodeSaveKey;
 	mutable TArray<FName> Calls;
 	bool bAdjustPolicy = false;
 	TOptional<EQuestActivationProvenance> OverrideProvenance;
@@ -63,6 +64,7 @@ public:
 	TFunction<void()> BeforeStash;
 	TFunction<void()> AfterStash;
 	mutable TFunction<void()> AfterDeferred;
+	TFunction<TMap<FGuid, FSimpleQuestObjectiveSaveState>()> ProgressOverride;
 protected:
 	void Initialize(FSubsystemCollectionBase& Collection) override { Super::Initialize(Collection); }
 	void Deinitialize() override { Super::Deinitialize(); }
@@ -155,7 +157,7 @@ public:
 	TMap<FGuid, FSimpleQuestObjectiveSaveState> CaptureObjectiveStates() const override
 	{
 		Calls.Add(TEXT("CaptureObjectiveStates"));
-		return Super::CaptureObjectiveStates();
+		return ProgressOverride ? ProgressOverride() : Super::CaptureObjectiveStates();
 	}
 protected:
 	void ResetQuestRunState(FGameplayTag QuestTag) override

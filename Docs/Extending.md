@@ -37,6 +37,10 @@ Subclass `UQuestManagerSubsystem` (C++ or Blueprint) and set it as the configure
 
 C++ subclasses can call `Super::CaptureObjectiveStates()` and `Super::CaptureDeferredActivations()` independently to inspect current work. Both read the same placements as full capture. These partial views do not authorize writing a save.
 
+When building either map in an override, use the protected `GetNodeSaveKey(*Node)` on the registered node (the owning step for objective progress). During capture, a legacy `GetQuestGuid()` key is accepted only for a single saved placement. Unknown keys, ambiguous keys and two records for the same placement reject the snapshot. This conversion never runs when loading a v3 file.
+
+In an objective subclass, call `ReportProgress`, `CompleteObjectiveWithOutcome` or `RefuseTrigger` to update the owning step and notify observers. Calling `Broadcast` on the public delegate alone only notifies its listeners.
+
 For a snapshot alone, check `TryCaptureWithoutAdvancing`. If player or world serializers can call back into the game after the quest read, use the manager's synchronous `TryPrepareSave` instead. The QuickStart adapter illustrates this sequence.
 
 1. Prepare the payload and serialize it to memory inside the callback. The callback receives the snapshot once. Return false on a failed preparation or an incompatible destination.

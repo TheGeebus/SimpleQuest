@@ -533,10 +533,14 @@ protected:
 		Destination.Objectives = ObjectiveStates;
 	}
 
-	/** The prereq-deferred activations currently armed on loaded nodes, keyed by contextual tag. Read by snapshot capture. */
+	/** Use the registered node's scoped key in capture overrides. A legacy QuestGuid is accepted
+	 * during capture only when it identifies a unique placement in the snapshot. */
+	FGuid GetNodeSaveKey(const UQuestNodeBase& Node) const;
+
+	/** Armed prerequisite waits, keyed by GetNodeSaveKey. */
 	virtual TMap<FGuid, FQuestObjectiveRuntimeContext> CaptureDeferredActivations() const;
 
-	/** Per-instance objective progress on live objectives, keyed by owning-Step QuestContentGuid. Read by snapshot capture. */
+	/** Progress on live objectives, keyed by GetNodeSaveKey of the owning step. */
 	virtual TMap<FGuid, FSimpleQuestObjectiveSaveState> CaptureObjectiveStates() const;
 
 	/**
@@ -822,7 +826,6 @@ private:
 	};
 
 	TMap<TWeakObjectPtr<const UQuestNodeBase>, FRegisteredNodeOwner> RegisteredNodeOwners;
-	FGuid GetNodeSaveKey(const UQuestNodeBase& Node) const;
 
 	// The existing virtual capture hooks share the same work set during a snapshot.
 	using FCaptureWork = TMap<FGuid, FQuestSavedPlacement>;

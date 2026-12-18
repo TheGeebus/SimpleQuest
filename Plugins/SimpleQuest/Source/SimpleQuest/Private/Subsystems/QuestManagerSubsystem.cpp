@@ -86,6 +86,39 @@ namespace
         return FGuid::NewDeterministicGuid(Key);
     }
 
+    // Adapt legacy overrides at capture only. On-disk v3 data must already have scoped keys.
+    template<class StateType>
+    bool ScopeCapturedKeys(TMap<FGuid, StateType>& States, const TMap<FGuid, FQuestSavedPlacement>& Work)
+    {
+        TMap<FGuid, FGuid> ByPlacement;
+        TArray<TPair<FGuid, FGuid>> Remap;
+        for (const auto& Record : States)
+        {
+            if (Work.Contains(Record.Key)) continue;
+            if (ByPlacement.IsEmpty())
+            {
+                for (const auto& [Scoped, Owner] : Work)
+                {
+                    if (FGuid* Existing = ByPlacement.Find(Owner.Placement)) Existing->Invalidate();
+                    else ByPlacement.Add(Owner.Placement, Scoped);
+                }
+            }
+            const FGuid* Scoped = ByPlacement.Find(Record.Key);
+            if (!Scoped || !Scoped->IsValid() || States.Contains(*Scoped))
+            {
+                UE_LOG(LogSimpleQuestActivation, Warning,
+                    TEXT("No unique capture owner for legacy placement %s."), *Record.Key.ToString());
+                return false;
+            }
+            Remap.Emplace(Record.Key, *Scoped);
+        }
+        for (const auto& [Placement, Scoped] : Remap)
+        {
+            States.Add(Scoped, States.FindAndRemoveChecked(Placement));
+        }
+        return true;
+    }
+
     template<class StateType>
     FGuid FindSavedNodeKey(const TMap<FGuid, StateType>& States, FGuid PlacementGuid, FGuid ScopedKey, bool bOwnsLegacyKey)
     {
@@ -842,10 +875,12 @@ EQuestSnapshotCaptureResult UQuestManagerSubsystem::ReadForSave(bool bAdvanceHel
         const TGuardValue<const FCaptureWork*> Scope(ActiveCaptureWork, &Candidate.RequiredPlacements);
         Candidate.DeferredActivations = CaptureDeferredActivations();
         if (const auto Status = CheckRead(); Status != EResult::Captured) return Status;
+        if (!ScopeCapturedKeys(Candidate.DeferredActivations, Candidate.RequiredPlacements)) return EResult::Unavailable;
         CaptureDeferredQuestState(Candidate);
         Candidate.ObjectiveStates = CaptureObjectiveStates();
     }
     if (const auto Status = CheckRead(); Status != EResult::Captured) return Status;
+    if (!ScopeCapturedKeys(Candidate.ObjectiveStates, Candidate.RequiredPlacements)) return EResult::Unavailable;
     if (!CheckEnvelope(Candidate).IsEmpty()) return EResult::Unavailable;
 
     // The callback owns its buffer, never the right to commit. Keep the revision

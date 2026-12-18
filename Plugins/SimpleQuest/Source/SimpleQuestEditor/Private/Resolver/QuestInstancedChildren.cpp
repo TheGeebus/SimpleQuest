@@ -68,7 +68,7 @@ static UObject* BuildChildObject(UObject* Owner, const FString& ChildKey, const 
 		}
 	}
 
-	RestoreQuestRowProperties(Sub, *Row);
+	RestoreQuestRowProperties(Sub, *Row, OutWarnings);
 	OutConsumed.Add(ChildKey);
 	ReattachQuestInstancedChildren(Sub, ChildKey, Bundle, OutConsumed, OutWarnings);   // a child could itself nest
 	return Sub;
@@ -105,7 +105,7 @@ static bool BuildChildStruct(FInstancedStruct& OutInstance, const FString& Child
 	}
 
 	OutInstance.InitializeAs(Type);
-	RestoreQuestRowProperties(Type, OutInstance.GetMutableMemory(), *Row);
+	RestoreQuestRowProperties(Type, OutInstance.GetMutableMemory(), *Row, OutWarnings);
 	OutConsumed.Add(ChildKey);
 	return true;
 }
@@ -271,7 +271,7 @@ void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObj
 					const FString RowStruct = EntryRow->Get(TEXT("struct"));
 					if (RowStruct == ValStruct->Struct->GetName())
 					{
-						RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow);
+						RestoreQuestRowProperties(ValStruct->Struct, EntryValue, *EntryRow, OutWarnings);
 						OutConsumed.Add(EntryKey);
 					}
 					else

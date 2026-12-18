@@ -301,7 +301,7 @@ bool FQuestFormatIO_LegacyStructLiteralStillImports::RunTest(const FString& Para
 	// The two passes, in the order the real import runs them.
 	TSet<FString> Consumed;
 	TArray<FString> Warnings;
-	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0]);
+	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0], Warnings);
 	ReattachQuestInstancedChildren(Target, RewardKey, Bundle, Consumed, Warnings);
 
 	if (TestTrue(TEXT("the legacy payload survived both passes"), TargetPayload.IsValid()))
@@ -363,7 +363,7 @@ bool FQuestFormatIO_UnsetPayloadImportsSilently::RunTest(const FString& Paramete
 
 	TSet<FString> Consumed;
 	TArray<FString> Warnings;
-	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0]);
+	RestoreQuestRowProperties(Target, Bundle.TablesByType[TEXT("generic_reward")].Rows[0], Warnings);
 	ReattachQuestInstancedChildren(Target, RewardKey, Bundle, Consumed, Warnings);
 
 	TestFalse(TEXT("an unset payload comes back set"), TargetPayload.IsValid());

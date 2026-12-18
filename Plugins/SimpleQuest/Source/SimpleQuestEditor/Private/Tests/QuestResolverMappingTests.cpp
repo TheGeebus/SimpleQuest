@@ -41,6 +41,9 @@
 #include "Rewards/AmountReward.h"
 #include "Tests/QuestResolverTestRow.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
+#include "Components/QuestGiverComponent.h"
+#include "Quests/Types/QuestOutcomeTags.h"
+
 
 
 // The mapping guard is the one place a drifted source is refused instead of silently dropping rows, so its REFUSALS are the
@@ -2641,6 +2644,124 @@ bool FQuestResolver_StructColumnIsStructural::RunTest(const FString& Parameters)
 	DiffQuestContainerAgainstRow(FQuestResolverTestRow::StaticStruct(), &Live, Row, FString(), Entry, Plan);
 
 	TestEqual(TEXT("Unmatched-column warnings for a struct row's type cell"), Plan.Warnings.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestResolver_UnregisteredTagKeepsItsName, "SimpleQuest.Resolver.Restore.UnregisteredTagKeepsItsName", TestFlags)
+bool FQuestResolver_UnregisteredTagKeepsItsName::RunTest(const FString& Parameters)
+{
+	// Loading an asset keeps a tag the project doesn't register, so the questline still names the tag its author picked.
+	// An import has to keep it too, whichever format wrote it: TSV writes a tag as (TagName="..."), JSON as the bare name
+	// and a container as an array of bare names. Only the TSV form kept the name; the JSON forms came back without it.
+	const FName Unregistered(TEXT("SimpleQuest.Test.NeverRegistered"));
+	if (!TestFalse(TEXT("The fixture's tag is registered"), FGameplayTag::RequestGameplayTag(Unregistered, false).IsValid()))
+	{
+		return false;
+	}
+	const FProperty* TagProp = FQuestResolverTestRow::StaticStruct()->FindPropertyByName(TEXT("outcome"));
+	// Any reflected FGameplayTagContainer will do. This one is exported from the runtime module and has no other duties.
+	const FProperty* ContainerProp = FGiveAvailabilityChange::StaticStruct()->FindPropertyByName(TEXT("NewlyEnabled"));
+	if (!TestNotNull(TEXT("The test row's tag field"), TagProp) || !TestNotNull(TEXT("FGiveAvailabilityChange's tag container"), ContainerProp))
+	{
+		return false;
+	}
+
+	FQuestResolverTestRow FromJson;
+	TestTrue(TEXT("The bare name is written"),
+		RestoreQuestCell(TagProp, TagProp->ContainerPtrToValuePtr<void>(&FromJson), FQuestDataValue::MakeString(Unregistered.ToString())));
+	TestEqual(TEXT("The tag a bare name writes"), FromJson.outcome.GetTagName(), Unregistered);
+
+	FQuestResolverTestRow FromTsv;
+	const FString TsvForm = FString::Printf(TEXT("(TagName=\"%s\")"), *Unregistered.ToString());
+	RestoreQuestCell(TagProp, TagProp->ContainerPtrToValuePtr<void>(&FromTsv), FQuestDataValue::MakeString(TsvForm));
+	TestEqual(TEXT("The tag the (TagName=...) form writes"), FromTsv.outcome.GetTagName(), Unregistered);
+
+	// A registered tag beside the unregistered one, so a count of one shows the name dropped rather than the array skipped.
+	FQuestDataValue JsonContainer;
+	JsonContainer.Kind = EQuestDataValueKind::Array;
+	JsonContainer.Elements.Add(FQuestDataValue::MakeString(TAG_Outcome_AnyOutcome.GetTag().ToString()));
+	JsonContainer.Elements.Add(FQuestDataValue::MakeString(Unregistered.ToString()));
+	FGiveAvailabilityChange Change;
+	RestoreQuestCell(ContainerProp, ContainerProp->ContainerPtrToValuePtr<void>(&Change), JsonContainer);
+	TestEqual(TEXT("Tags a JSON array of one registered and one unregistered name writes"), Change.NewlyEnabled.Num(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestResolver_PlanSaysWhatItSkipsOrKeeps, "SimpleQuest.Resolver.Plan.SaysWhatItSkipsOrKeeps", TestFlags)
+bool FQuestResolver_PlanSaysWhatItSkipsOrKeeps::RunTest(const FString& Parameters)
+{
+	// A re-import plan compares each cell by writing it into a scratch copy of the live value. A cell that didn't read left
+	// the copy as it was, so the plan showed no change and said nothing. It has to name a value it can't read and a tag the
+	// project doesn't register, and plan the kept tag as the change it is. The first test checks the tag is unregistered.
+	const FString Unregistered = TEXT("SimpleQuest.Test.NeverRegistered");
+	FQuestResolverTestRow Live;
+	FQuestDataRow Row;
+	Row.Key = TEXT("NodeA");
+	Row.Cells.Add(TEXT("outcome"), FQuestDataValue::MakeString(Unregistered));
+	Row.Cells.Add(TEXT("amount"), FQuestDataValue::MakeString(TEXT("not a number")));
+
+	FQuestNodePlanEntry Entry;
+	FQuestInPlacePlan Plan;
+	DiffQuestContainerAgainstRow(FQuestResolverTestRow::StaticStruct(), &Live, Row, FString(), Entry, Plan);
+
+	TestEqual(TEXT("Changes planned for an unregistered tag and an unreadable number"), Entry.Changes.Num(), 1);
+	TestEqual(TEXT("Warnings for an unregistered tag and an unreadable number"), Plan.Warnings.Num(), 2);
+	TestTrue(TEXT("A warning names the unregistered tag"),
+		Plan.Warnings.ContainsByPredicate([&Unregistered](const FString& Warning) { return Warning.Contains(Unregistered); }));
+	TestTrue(TEXT("A warning names the unreadable column"),
+		Plan.Warnings.ContainsByPredicate([](const FString& Warning) { return Warning.Contains(TEXT("'amount'")); }));
+
+	// The control: a registered tag plans its change without a word, so the warning above isn't one every tag draws.
+	FQuestDataRow RegisteredRow;
+	RegisteredRow.Key = TEXT("NodeB");
+	RegisteredRow.Cells.Add(TEXT("outcome"), FQuestDataValue::MakeString(TAG_Outcome_AnyOutcome.GetTag().ToString()));
+	FQuestNodePlanEntry RegisteredEntry;
+	FQuestInPlacePlan RegisteredPlan;
+	DiffQuestContainerAgainstRow(FQuestResolverTestRow::StaticStruct(), &Live, RegisteredRow, FString(), RegisteredEntry, RegisteredPlan);
+	TestEqual(TEXT("Changes planned for a registered tag"), RegisteredEntry.Changes.Num(), 1);
+	TestEqual(TEXT("Warnings for a registered tag"), RegisteredPlan.Warnings.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestResolver_RestoreSaysWhatItSkipsOrKeeps, "SimpleQuest.Resolver.Restore.SaysWhatItSkipsOrKeeps", TestFlags)
+bool FQuestResolver_RestoreSaysWhatItSkipsOrKeeps::RunTest(const FString& Parameters)
+{
+	// Creating a questline writes every row through RestoreQuestRowProperties, which used to ignore whether each cell
+	// landed, so a round trip could report "0 warning(s)" over tags it had dropped. The row the plan test reads has to draw
+	// the same two warnings here, while a plain string beside them lands without one.
+	const FString Unregistered = TEXT("SimpleQuest.Test.NeverRegistered");
+	FQuestResolverTestRow Live;
+	FQuestDataRow Row;
+	Row.Key = TEXT("NodeA");
+	Row.Cells.Add(TEXT("outcome"), FQuestDataValue::MakeString(Unregistered));
+	Row.Cells.Add(TEXT("amount"), FQuestDataValue::MakeString(TEXT("not a number")));
+	Row.Cells.Add(TEXT("label"), FQuestDataValue::MakeString(TEXT("plain")));
+
+	TArray<FString> Warnings;
+	RestoreQuestRowProperties(FQuestResolverTestRow::StaticStruct(), &Live, Row, Warnings);
+
+	TestEqual(TEXT("Warnings for an unregistered tag and an unreadable number"), Warnings.Num(), 2);
+	TestTrue(TEXT("A warning names the unregistered tag"),
+		Warnings.ContainsByPredicate([&Unregistered](const FString& Warning) { return Warning.Contains(Unregistered); }));
+	TestTrue(TEXT("A warning names the unreadable column"),
+		Warnings.ContainsByPredicate([](const FString& Warning) { return Warning.Contains(TEXT("'amount'")); }));
+	TestEqual(TEXT("The plain string's value"), Live.label, FString(TEXT("plain")));
+
+	// A tag container reports each unregistered tag it kept, and not the registered one beside it.
+	const FProperty* ContainerProp = FGiveAvailabilityChange::StaticStruct()->FindPropertyByName(TEXT("NewlyEnabled"));
+	if (!TestNotNull(TEXT("FGiveAvailabilityChange's tag container"), ContainerProp))
+	{
+		return false;
+	}
+	FQuestDataValue JsonContainer;
+	JsonContainer.Kind = EQuestDataValueKind::Array;
+	JsonContainer.Elements.Add(FQuestDataValue::MakeString(TAG_Outcome_AnyOutcome.GetTag().ToString()));
+	JsonContainer.Elements.Add(FQuestDataValue::MakeString(Unregistered));
+	FGiveAvailabilityChange Change;
+	TArray<FString> ContainerWarnings;
+	RestoreQuestCellForImport(ContainerProp, ContainerProp->ContainerPtrToValuePtr<void>(&Change), JsonContainer, TEXT("NodeC"),
+		TEXT("NewlyEnabled"), ContainerWarnings);
+	TestEqual(TEXT("Warnings for a container of one registered and one unregistered tag"), ContainerWarnings.Num(), 1);
 	return true;
 }
 

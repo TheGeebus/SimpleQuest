@@ -105,7 +105,10 @@ void DiffQuestContainerAgainstRow(const UStruct* Layout, const void* Container, 
 		void* Scratch = FMemory::Malloc(Prop->GetSize(), Prop->GetMinAlignment());
 		Prop->InitializeValue(Scratch);
 		Prop->CopyCompleteValue(Scratch, SeedPtr);
-		RestoreQuestCell(Prop, Scratch, Cell.Value);
+		// Written the way creating the questline writes it, so the plan names the same cells: a value that doesn't read
+		// (which leaves Scratch at the seed, so it would otherwise show as no change and say nothing), and a tag the
+		// project doesn't register.
+		RestoreQuestCellForImport(Prop, Scratch, Cell.Value, Row.Key, Column, OutPlan.Warnings);
 		const bool bIdentical = Prop->Identical(Scratch, LivePtr, PPF_None);
 		const FQuestDataValue Incoming = BuildQuestDataValue(Prop, Scratch, nullptr);
 		Prop->DestroyValue(Scratch);

@@ -683,6 +683,15 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
     TestEqual(TEXT("The extension owns its foreign definition exactly once"), Unique->Jumps, 1);
     TestTrue(TEXT("Foreign graph stays in its original editor"),
         SGraphEditor::FindGraphEditorForGraph(GraphB) == Other);
+    // Returning a target is not consent to substitute the toolkit's navigation for the node's.
+    Unique->ExternalTarget = Second.Graph;
+    FocusView(*View);
+    TestTrue(TEXT("Execute Go To Definition with an asset target"), External.Commands && External.Commands->TryExecuteAction(Definition));
+    TestEqual(TEXT("The extension owns its asset definition exactly once"), Unique->Jumps, 2);
+    Unique->ExternalTarget = Graph;
+    FocusView(*View);
+    TestTrue(TEXT("Execute Go To Definition with a local graph target"), External.Commands && External.Commands->TryExecuteAction(Definition));
+    TestEqual(TEXT("A local target alone does not override the extension"), Unique->Jumps, 3);
     // The same target already reachable by double-click must be reachable by the native navigation command.
 	FGraphNodeCreator<UQuestlineNode_Quest> InnerCreator(*Graph);
 	auto* Nested = InnerCreator.CreateNode();

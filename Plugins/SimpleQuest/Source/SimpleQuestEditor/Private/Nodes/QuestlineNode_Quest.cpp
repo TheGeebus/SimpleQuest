@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Toolkit/QuestlineGraphEditor.h"
 
 #include "SimpleQuestLog.h"
 #include "Graph/QuestlineGraphSchema.h"
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 
+
+void UQuestlineNode_Quest::JumpToDefinition() const
+{
+	FQuestlineGraphEditor::OpenNodeDefinition(*this, GetJumpTargetForDoubleClick());
+}
 
 UObject* UQuestlineNode_Quest::GetJumpTargetForDoubleClick() const
 {

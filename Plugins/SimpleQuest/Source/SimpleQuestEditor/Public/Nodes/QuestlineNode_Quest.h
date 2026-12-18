@@ -58,6 +58,7 @@ private:
 public:
 	FORCEINLINE UEdGraph* GetInnerGraph() const { return InnerGraph; }
 	virtual UObject* GetJumpTargetForDoubleClick() const override;
+	virtual void JumpToDefinition() const override;
 
 	/**
 	 * Walks Graph and regenerates identity on every inner content node (UEdGraphNode::NodeGuid +

@@ -7,7 +7,7 @@
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Editor.h"
 #include "SimpleQuestLog.h"
-#include "Subsystems/AssetEditorSubsystem.h"
+#include "Toolkit/QuestlineGraphEditor.h"
 
 #define LOCTEXT_NAMESPACE "SimpleQuestEditor"
 
@@ -61,7 +61,7 @@ void UQuestlineNode_LinkedQuestline::JumpToDefinition() const
 		return;
 	}
 	UE_LOG(LogSimpleQuest, Verbose, TEXT("Go To Definition: '%s' opened its linked questline '%s'."), *GetName(), *Linked->GetName());
-	GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Linked);
+	FQuestlineGraphEditor::OpenNodeDefinition(*this, Linked);
 }
 
 TArray<FName> UQuestlineNode_LinkedQuestline::CollectLinkedOutcomes() const

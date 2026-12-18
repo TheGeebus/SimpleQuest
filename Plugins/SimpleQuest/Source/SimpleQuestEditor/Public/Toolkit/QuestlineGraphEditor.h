@@ -303,6 +303,9 @@ private:
 public:
 	void NavigateTo(UEdGraph* Graph);
 
+	/** Standard inner/linked navigation for nodes that choose it in JumpToDefinition. */
+	static void OpenNodeDefinition(const UEdGraphNode& Source, UObject* Target);
+
 	/** Navigate to and select the editor node matching ContentGuid within this editor's asset. */
 	void NavigateToContentNode(const FGuid& ContentGuid);
 

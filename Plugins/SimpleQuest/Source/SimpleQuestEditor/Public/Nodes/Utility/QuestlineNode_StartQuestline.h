@@ -33,6 +33,7 @@ public:
 	TSoftObjectPtr<UQuestlineGraph> Graph;
 	virtual bool CanJumpToDefinition() const override { return !Graph.IsNull(); }
 	virtual UObject* GetJumpTargetForDoubleClick() const override;
+	virtual void JumpToDefinition() const override;
 
 	/**
 	 * Optional activation context applied to the questline's entry. Empty default activates with no extra context;

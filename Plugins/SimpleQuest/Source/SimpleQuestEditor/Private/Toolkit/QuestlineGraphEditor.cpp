@@ -2100,13 +2100,26 @@ void FQuestlineGraphEditor::NavigateForward()
 
 void FQuestlineGraphEditor::OnNodeDoubleClicked(UEdGraphNode* Node)
 {
-    if (!Node || !Node->CanJumpToDefinition()) return;
-    UObject* Target = Node->GetJumpTargetForDoubleClick();
-    if (auto* Graph = Cast<UEdGraph>(Target); Graph && TryNavigateToGraph(Graph)) return;
-    if (auto* Asset = Cast<UQuestlineGraph>(Target); Asset && TryNavigateToLinkedAsset(Asset, nullptr, Node)) return;
+    if (Node && Node->CanJumpToDefinition()) Node->JumpToDefinition();
+}
 
-    // A definition outside this toolkit belongs to the node, including foreign UEdGraphs.
-    Node->JumpToDefinition();
-    if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
-        RememberLinkedLocation(Linked->LinkedGraph.Get(), nullptr, Node);
+void FQuestlineGraphEditor::OpenNodeDefinition(const UEdGraphNode& Source, UObject* Target)
+{
+    // Only nodes opting into quest navigation call this. A jump target by itself
+    // says nothing about what a third-party node wants its command to do.
+    auto* Editors = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+    if (!Editors || !Target) return;
+    auto* Root = Source.GetTypedOuter<UQuestlineGraph>();
+    auto* Instance = Root ? Editors->FindEditorForAsset(Root, false) : nullptr;
+    auto* Editor = Instance && Instance->GetEditorName() == TEXT("QuestlineGraphEditor")
+        ? static_cast<FQuestlineGraphEditor*>(Instance) : nullptr;
+    if (auto* Inner = Cast<UEdGraph>(Target))
+    {
+        if (Editor) Editor->NavigateTo(Inner);
+    }
+    else if (auto* Asset = Cast<UQuestlineGraph>(Target))
+    {
+        if (Editor) Editor->TryNavigateToLinkedAsset(Asset, nullptr, const_cast<UEdGraphNode*>(&Source));
+        else Editors->OpenEditorForAsset(Asset);
+    }
 }

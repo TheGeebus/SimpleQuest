@@ -11,15 +11,20 @@
 #include "Resolver/QuestInPlacePlan.h"
 
 class UDataTable;
-struct FQuestDataRow;
 
 /**
  * Write the plan's rows into Destination: creates seeded from the struct's defaults, updates writing only the cells the
- * plan named. Rows the plan does not mention are never touched - the claim set decided that at planning time, and this
- * step does not revisit it.
+ * plan named. A structural batch replaces the table in one change notification and retains the values
+ * of unrelated rows. As with any table rebuild, callers must re-fetch row addresses. Update-only batches keep the existing
+ * row storage and write just the approved fields.
  *
- * RowsByKey supplies the incoming row for each Create, which carries no changes of its own for the same reason an
- * inbound Create does: there is nothing to diff against yet, so the whole row is written.
+ * Every change carries its normalized value. Applying never consults a second copy of the source.
  */
-void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan, const TMap<FString, const FQuestDataRow*>& RowsByKey, FQuestApplyResult& OutResult);
+void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan, FQuestApplyResult& OutResult);
 
+// The reviewed plan now owns its input. Keep callers of the original helper source-compatible.
+inline void ApplyQuestRowPlan(UDataTable& Destination, const FQuestInPlacePlan& Plan,
+	const TMap<FString, const FQuestDataRow*>&, FQuestApplyResult& OutResult)
+{
+	ApplyQuestRowPlan(Destination, Plan, OutResult);
+}

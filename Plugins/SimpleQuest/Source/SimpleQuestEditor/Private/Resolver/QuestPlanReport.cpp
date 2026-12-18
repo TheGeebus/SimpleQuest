@@ -22,6 +22,12 @@ namespace
 	}
 }
 
+FText QuestImportInterruptedMessage()
+{
+	return NSLOCTEXT("SimpleQuestEditor", "ImportStoppedDuringEdit",
+		"Import stopped during editing. Compilation skipped. Undo the edit and review a new plan.");
+}
+
 FString BuildQuestPlanSummary(const FQuestInPlacePlan& Plan, EQuestPlanSubject Subject)
 {
 	if (Subject == EQuestPlanSubject::Row)
@@ -38,6 +44,11 @@ FString BuildQuestPlanSummary(const FQuestInPlacePlan& Plan, EQuestPlanSubject S
 			Plan.ChangedNodeCount(),
 			Plan.Refusals.Num(),
 			Plan.UnclaimedRowCount);
+	}
+
+	if (Plan.Execution.IsSet() && Plan.Execution->RefusedDuringEdit())
+	{
+		return QuestImportInterruptedMessage().ToString();
 	}
 
 	return FString::Printf(TEXT("%d update(s) (%d with changes), %d create(s), %d orphan(s), %d node(s) outside the "
@@ -163,6 +174,8 @@ namespace
 		{
 			case EQuestPropertyChangeKind::ChildAdded:   return TEXT("childAdded");
 			case EQuestPropertyChangeKind::ChildRemoved: return TEXT("childRemoved");
+			case EQuestPropertyChangeKind::ChildReplaced: return TEXT("childReplaced");
+			case EQuestPropertyChangeKind::ChildReordered: return TEXT("childReordered");
 			default:                                     return TEXT("edit");
 		}
 	}
@@ -196,7 +209,8 @@ namespace
 		{
 			if (A.From != B.From) return A.From < B.From;
 			if (A.Type != B.Type) return A.Type < B.Type;
-			return A.To < B.To;
+			if (A.To != B.To) return A.To < B.To;
+			return A.EntrySignalGuid < B.EntrySignalGuid;
 		});
 		Writer.WriteArrayStart(Field);
 		for (const FQuestDataEdge& Edge : Sorted)
@@ -205,6 +219,7 @@ namespace
 			Writer.WriteValue(TEXT("from"), Edge.From);
 			Writer.WriteValue(TEXT("type"), Edge.Type);
 			Writer.WriteValue(TEXT("to"),   Edge.To);
+			if (Edge.EntrySignalGuid.IsValid()) Writer.WriteValue(TEXT("entrySignal"), Edge.EntrySignalGuid.ToString(EGuidFormats::Digits));
 			Writer.WriteObjectEnd();
 		}
 		Writer.WriteArrayEnd();

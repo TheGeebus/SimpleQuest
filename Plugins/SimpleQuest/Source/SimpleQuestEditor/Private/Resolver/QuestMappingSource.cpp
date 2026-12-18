@@ -316,10 +316,10 @@ TUniquePtr<ISimpleQuestDataFormat> MakeQuestDataFormat(const TArray<FString>& Ar
 
 namespace
 {
-	// A DataTable maps onto the bundle convention exactly: the ROW NAME is Row.Key, each row-struct property is a value
+	// Use the semantic key selected by the recipe (by default the row name). Each row-struct property is a value
 	// column. Unlike a text provider, this source has the FProperty in hand - so cells are built TYPED (Tag/Enum/Reference/
 	// Array/StructLiteral) through the same builder the graph export uses, never degraded to strings.
-	void BuildDataTableContent(const UDataTable& Table, const UScriptStruct& RowStruct, FQuestDataTable& OutContent)
+	void BuildDataTableContent(const UDataTable& Table, const UScriptStruct& RowStruct, const FQuestTableKeys& Keys, FQuestDataTable& OutContent)
 	{
 		for (TFieldIterator<FProperty> It(&RowStruct); It; ++It)
 		{
@@ -338,7 +338,8 @@ namespace
 			if (!RowPair.Value) continue;
 
 			FQuestDataRow Row;
-			Row.Key = RowPair.Key.ToString();
+			Row.Key = *Keys.KeyFor(RowPair.Key);
+			Row.bSemanticKey = !OutContent.KeyColumn.IsEmpty();
 			for (TFieldIterator<FProperty> It(&RowStruct); It; ++It)
 			{
 				const void* ValuePtr   = It->ContainerPtrToValuePtr<void>(RowPair.Value);
@@ -399,7 +400,51 @@ FQuestDataEndpoint QuestEndpointFromPlanSource(const FQuestPlanEndpoint& Source)
 	return Endpoint;
 }
 
-bool ReadEndpointBundle(const FQuestDataEndpoint& Endpoint, FQuestDataBundle& OutBundle, FString& OutError)
+bool FQuestTableKeys::Index(const UDataTable& Table, FName Column, FString& Error, FString& Ambiguous)
+{
+	const auto* Struct = Table.GetRowStruct();
+	const FProperty* Field = nullptr;
+	if (!Column.IsNone())
+	{
+		for (TFieldIterator<FProperty> It(Struct); It; ++It)
+		{
+			if (FName(*Struct->GetAuthoredNameForField(*It)) == Column) { Field = *It; break; }
+		}
+		if (!Field)
+		{
+			Error = FString::Printf(TEXT("The Mapping's key column '%s' is not a field on '%s'."), *Column.ToString(), *Struct->GetName());
+			return false;
+		}
+	}
+	bNameKey = !Field || Field->IsA<FNameProperty>();
+	for (const auto& [Row, Memory] : Table.GetRowMap())
+	{
+		if (!Memory) continue;
+		FString Key;
+		if (!Field) Key = Row.ToString();
+		else if (const auto* Name = CastField<FNameProperty>(Field))
+		{
+			const auto Value = Name->GetPropertyValue_InContainer(Memory);
+			if (!Value.IsNone()) Key = Value.ToString();
+		}
+		else if (const auto* String = CastField<FStrProperty>(Field)) Key = String->GetPropertyValue_InContainer(Memory);
+		else Field->ExportTextItem_Direct(Key, Field->ContainerPtrToValuePtr<void>(Memory), nullptr, nullptr, PPF_None);
+		// An unkeyed destination row may belong to another graph. It cannot be an import source.
+		if (Key.IsEmpty()) continue;
+		if (const auto* Other = RowFor(Key))
+		{
+			Ambiguous = Key;
+			Error = FString::Printf(TEXT("Destination key '%s' belongs to rows '%s' and '%s'."), *Key, *Other->ToString(), *Row.ToString());
+			return false;
+		}
+		if (bNameKey) ByName.Add(FName(*Key), Row);
+		else ByString.Add(Key, Row);
+		ByRow.Add(Row, MoveTemp(Key));
+	}
+	return true;
+}
+
+bool ReadEndpointBundle(const FQuestDataEndpoint& Endpoint, FQuestDataBundle& OutBundle, FString& OutError, FName KeyColumn)
 {
 	if (Endpoint.Kind == EQuestEndpointKind::ForeignFile)
 	{
@@ -445,7 +490,27 @@ bool ReadEndpointBundle(const FQuestDataEndpoint& Endpoint, FQuestDataBundle& Ou
 	}
 
 	FQuestDataTable Content;
-	BuildDataTableContent(*Table, *RowStruct, Content);
+	FQuestTableKeys Keys;
+	FString Ambiguous;
+	if (!Keys.Index(*Table, KeyColumn, OutError, Ambiguous)) return false;
+	for (const auto& [Row, Data] : Table->GetRowMap())
+	{
+		if (!Data) continue;
+		const FString* Key = Keys.KeyFor(Row);
+		if (!Key)
+		{
+			OutError = FString::Printf(TEXT("Row '%s' has no value for key '%s'."), *Row.ToString(), *KeyColumn.ToString());
+			return false;
+		}
+		// Slash denotes a nested object in a bundle. Every physical row here is a node.
+		if (Key->Contains(TEXT("/")))
+		{
+			OutError = FString::Printf(TEXT("Row '%s' uses key '%s'. Choose a node key without the reserved child separator '/'."), *Row.ToString(), **Key);
+			return false;
+		}
+	}
+	if (!KeyColumn.IsNone()) Content.KeyColumn = KeyColumn.ToString();
+	BuildDataTableContent(*Table, *RowStruct, Keys, Content);
 	if (Content.Rows.Num() == 0)
 	{
 		OutError = FString::Printf(TEXT("Data Table '%s' has no rows"), *Table->GetName());

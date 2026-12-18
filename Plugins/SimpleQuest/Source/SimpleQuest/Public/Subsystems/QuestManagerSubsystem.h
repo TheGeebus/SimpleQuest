@@ -730,6 +730,9 @@ private:
 	 */
 	void UnwireStepTriggerSubscriptions(FGameplayTag StepTag);
 
+	struct FContinuation;
+	FContinuation* ActiveDispatch = nullptr;
+
 	/** What one run teardown did, for its summary log line and for tests. */
 	struct FQuestRunTeardownTally
 	{
@@ -748,7 +751,7 @@ private:
 	 * (a snapshot is about to replace the facts wholesale) touches no fact and publishes nothing. Both modes release
 	 * objectives (their deactivation hook fires), disarm every armed node, and drop the run's parked activations and holds.
 	 */
-	FQuestRunTeardownTally TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish);
+	FQuestRunTeardownTally TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish, UQuestlineGraph* Root = nullptr);
 
 	/** Writes Deactivated, then publishes FQuestDeactivatedEvent (plus the trigger-side wrap for a Step). Shared by SetQuestDeactivated and TearDownRun. */
 	void MarkQuestDeactivated(FGameplayTag QuestTag, UQuestNodeBase* Node, EDeactivationSource Source, const FQuestEventPayload& Context);

@@ -3,6 +3,9 @@
 
 #include "Resolver/QuestRowRestore.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Blueprint/BlueprintSupport.h"
+#include "Engine/Blueprint.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Internationalization/Text.h"
@@ -11,13 +14,14 @@
 #include "Resolver/QuestDataValueBuilder.h"
 #include "SimpleQuestLog.h"
 #include "UObject/TextProperty.h"
+#include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 #include "Utilities/QuestTagComposer.h"
 
 // Declared ahead of RestoreQuestCell because the two are mutually recursive: a cell whose Kind is Array dispatches here,
 // and each element goes back through the public entry point so container elements get the identical typed-write treatment
 // as a top-level cell.
-static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value);
+static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error);
 
 /**
  * Returns whether it actually WROTE. Void was the bug: ApplyQuestChangesToObject did Modify() -> RestoreQuestCell() ->
@@ -26,8 +30,44 @@ static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuest
  * The Array arm reports through RestoreArrayCell, which fails the whole call if any element declined - a container
  * rebuilt into something other than what the source asked for is not a clean write.
  */
-bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value)
+bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error)
 {
+	if (Value.Kind == EQuestDataValueKind::Invalid) return false;
+	if (Value.Kind == EQuestDataValueKind::Null)
+	{
+		if (!CastField<FSoftObjectProperty>(Prop)) return false;
+		Prop->ClearValue(ValuePtr);
+		return true;
+	}
+	if (const auto* Numeric = CastField<FNumericProperty>(Prop); Numeric && Numeric->IsInteger() && !Numeric->IsEnum())
+	{
+		if (Value.Kind != EQuestDataValueKind::Number && Value.Kind != EQuestDataValueKind::String) return false;
+		const auto Input = Value.StringForm.TrimStartAndEnd();
+		const bool Negative = Input.StartsWith(TEXT("-"));
+		int32 Index = (Negative || Input.StartsWith(TEXT("+"))) ? 1 : 0;
+		if (Index == Input.Len()) return false;
+		uint64 Magnitude = 0;
+		for (; Index < Input.Len(); ++Index)
+		{
+			const uint64 Digit = Input[Index] - TEXT('0');
+			if (Digit > 9 || Magnitude > (MAX_uint64 - Digit) / 10) return false;
+			Magnitude = Magnitude * 10 + Digit;
+		}
+		if (Negative)
+		{
+			constexpr uint64 Limit = uint64(MAX_int64) + 1;
+			if (Magnitude > Limit) return false;
+			const int64 Signed = Magnitude == Limit ? MIN_int64 : -int64(Magnitude);
+			if (!Numeric->CanHoldValue(Signed)) return false;
+			Numeric->SetIntPropertyValue(ValuePtr, Signed);
+		}
+		else
+		{
+			if (!Numeric->CanHoldValue(Magnitude)) return false;
+			Numeric->SetIntPropertyValue(ValuePtr, Magnitude);
+		}
+		return true;
+	}
 	switch (Value.Kind)
 	{
 	case EQuestDataValueKind::Empty:
@@ -92,7 +132,7 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
 	case EQuestDataValueKind::Array:
 		{
 			// container-type branch handled inside (array/set); recurses, and reports a partial element write as failure
-			return RestoreArrayCell(Prop, ValuePtr, Value);
+			return RestoreArrayCell(Prop, ValuePtr, Value, Error);
 		}
 
 	case EQuestDataValueKind::Number:
@@ -102,18 +142,27 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
 	case EQuestDataValueKind::StructLiteral:
 	default:
 		{
-			// String-carrying Kinds - all route through StringForm -> ImportText, which types against the property (a
-			// numeric property parses "3" fine; the Number/String distinction is a provider-render concern, not a
-			// restore concern). Value.StringForm holds the cell string (== today's CellText for the TSV path). The FText
-			// special-case is PRESERVED here because TSV delivers FText cells as Kind=Scalar (a Scalar holding NSLOCTEXT);
-			// routing them to ImportText instead of ReadFromBuffer would regress TSV. JSON never lands here for FText (it
-			// uses Kind=Text above), so this branch only ever sees TSV's FText-as-Scalar - exactly the old behavior.
-			if (Value.StringForm.IsEmpty()) return false;
+			// TSV can carry localized text literals. The remaining properties must
+			// consume the complete value, including any structured delimiters.
+			if (Value.StringForm.IsEmpty())
+			{
+				// An explicit null (including a normalized class default) is distinct from an absent cell.
+				if (Value.Kind == EQuestDataValueKind::String && CastField<FStrProperty>(Prop))
+				{
+					Prop->ClearValue(ValuePtr);
+					return true;
+				}
+				if (Value.Kind != EQuestDataValueKind::Reference || !CastField<FSoftObjectProperty>(Prop)) return false;
+				Prop->ClearValue(ValuePtr);
+				return true;
+			}
 			if (const FTextProperty* TextProp = CastField<FTextProperty>(Prop))
 			{
 				FText Parsed;
 				const TCHAR* Buffer = *Value.StringForm;
-				if (FTextStringHelper::ReadFromBuffer(Buffer, Parsed))
+				// The TSV exporter writes full UE text literals. Hand-authored cells can still carry bare text.
+				const TCHAR* End = FTextStringHelper::ReadFromBuffer(Buffer, Parsed, nullptr, nullptr, true);
+				if ((End && *End == 0) || FTextStringHelper::ReadFromBuffer(Buffer, Parsed))
 				{
 					TextProp->SetPropertyValue(ValuePtr, Parsed);
 					return true;
@@ -125,7 +174,10 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
 			// what a source cell is: import text saved to disk. The engine passes the same flag when it reads a config
 			// file. It keeps the name of a tag the project doesn't register, as loading an asset does, where PPF_None
 			// refused the bare name a JSON source writes; it also lets an object reference follow a redirector.
-			return Prop->ImportText_Direct(*Value.StringForm, ValuePtr, /*OwnerObject*/ nullptr, PPF_SerializedAsImportText) != nullptr;
+			const TCHAR* End = Prop->ImportText_Direct(*Value.StringForm, ValuePtr, nullptr, PPF_SerializedAsImportText);
+			if (!End) return false;
+			while (FChar::IsWhitespace(*End)) ++End;
+			return *End == 0;
 		}
 	}
 }
@@ -136,7 +188,7 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
  * a clean write would be reporting a value it does not hold. Over-reporting failure is the safe direction for a
  * signal whose entire job is to stop silent partial success.
  */
-static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value)
+static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error)
 {
 	// A structured provider (JSON) delivers an FGameplayTagContainer as a Kind=Array of tag-string elements. The
 	// destination property's type decides: a container gets the elements imported as tags + assigned directly (the
@@ -146,13 +198,25 @@ static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuest
 		if (StructProp->Struct == TBaseStructure<FGameplayTagContainer>::Get())
 		{
 			FGameplayTagContainer Container;
-			for (const FQuestDataValue& Elem : Value.Elements)
+			for (int32 Index = 0; Index < Value.Elements.Num(); ++Index)
 			{
-				// Imported the way loading an asset imports a tag: a redirect is followed, and an unregistered name is kept
-				// rather than dropped. RestoreQuestCellForImport then names it.
+				const auto& Elem = Value.Elements[Index];
 				FGameplayTag Tag;
-				UGameplayTagsManager::Get().ImportSingleGameplayTag(Tag, FName(*Elem.StringForm), /*bImportFromSerialize*/ true);
-				if (Tag.IsValid()) Container.AddTag(Tag);
+				if (Elem.Kind == EQuestDataValueKind::Tag)
+				{
+					Tag = Elem.Tag;
+				}
+				else if (Elem.Kind == EQuestDataValueKind::String)
+				{
+					// Honor redirects and retain unregistered names just as for a single serialized tag.
+					UGameplayTagsManager::Get().ImportSingleGameplayTag(Tag, FName(*Elem.StringForm), /*bImportFromSerialize*/ true);
+				}
+				if (!Tag.IsValid())
+				{
+					if (Error) *Error = FString::Printf(TEXT("invalid gameplay tag at [%d]"), Index);
+					return false;
+				}
+				Container.AddTag(Tag);
 			}
 			*static_cast<FGameplayTagContainer*>(ValuePtr) = Container;
 			return true;
@@ -237,6 +301,19 @@ static void CollectUnregisteredTags(const FProperty* Prop, const void* ValuePtr,
 	}
 }
 
+bool RestoreQuestCellForTable(const FProperty* Prop, void* Scratch, const FQuestDataValue& Value, FString* Error)
+{
+	if (!RestoreQuestCell(Prop, Scratch, Value, Error)) return false;
+
+	// A questline keeps names it may register later. Exporting to an external table requires resolved tags.
+	TArray<FGameplayTag> Unregistered;
+	CollectUnregisteredTags(Prop, Scratch, Unregistered);
+	if (Unregistered.IsEmpty()) return true;
+
+	if (Error) *Error = FString::Printf(TEXT("unregistered gameplay tag '%s'"), *Unregistered[0].ToString());
+	return false;
+}
+
 // The cell as its author wrote it, for a warning that has to show them. A JSON array has no text of its own, so its
 // elements are joined the way a TSV cell would show them.
 static FString QuestCellText(const FQuestDataValue& Value)
@@ -249,9 +326,9 @@ static FString QuestCellText(const FQuestDataValue& Value)
 }
 
 bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, const FString& RowKey,
-	const FString& Column, TArray<FString>& OutWarnings)
+	const FString& Column, TArray<FString>& OutWarnings, FString* Error)
 {
-	if (!RestoreQuestCell(Prop, ValuePtr, Value))
+	if (!RestoreQuestCell(Prop, ValuePtr, Value, Error))
 	{
 		// A cell with no text said nothing, and RestoreQuestCell leaves the destination alone for it by design. Only a value
 		// the import had and could not use is worth a warning.
@@ -260,7 +337,7 @@ bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQue
 		{
 			FString ExtendedType;
 			const FString Type = Prop->GetCPPType(&ExtendedType) + ExtendedType;
-			OutWarnings.Add(FString::Printf(TEXT("row '%s' column '%s': '%s' does not read as %s - the import skips what it can't read"),
+			OutWarnings.AddUnique(FString::Printf(TEXT("row '%s' column '%s': '%s' does not read as %s - the import skips what it can't read"),
 				*RowKey, *Column, *Written, *Type));
 		}
 		return false;
@@ -270,7 +347,7 @@ bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQue
 	CollectUnregisteredTags(Prop, ValuePtr, Unregistered);
 	for (const FGameplayTag& Tag : Unregistered)
 	{
-		OutWarnings.Add(FString::Printf(TEXT("row '%s' column '%s': '%s' is not a registered tag - kept as written"),
+		OutWarnings.AddUnique(FString::Printf(TEXT("row '%s' column '%s': '%s' is not a registered tag - kept as written"),
 			*RowKey, *Column, *Tag.ToString()));
 	}
 	return true;
@@ -307,12 +384,37 @@ void RestoreQuestRowProperties(UObject* Target, const FQuestDataRow& Row, TArray
 	RestoreQuestRowProperties(Target->GetClass(), Target, Row, OutWarnings);
 }
 
-// Resolve a class named by a bundle cell. The file carries SHORT names deliberately - they are what a studio reads and
-// diffs, and qualifying them would trade the format's legibility for the reader's convenience. But UClass::TryFindTypeSlow
-// captures AND SYMBOLICATES a ten-frame stack walk for every short name it is handed (CoreUObject's deprecation nudge),
-// which on a corpus import is a per-row cost rather than a one-off. Try the qualified form against the packages our own
-// types live in first; anything else - an adopter's module, a Blueprint-generated "<Name>_C", a full /Game/... path -
-// falls through to exactly the behaviour that was there before.
+FString GetQuestBundleClassName(const UClass& Class)
+{
+	return Class.HasAnyClassFlags(CLASS_CompiledFromBlueprint) ? Class.GetPathName() : Class.GetName();
+}
+
+// Old Blueprint exports identified classes by their generated name alone. Include unloaded assets in the
+// unambiguity check, so opening a different Blueprint does not change which class an old row imports.
+static UClass* ResolveLegacyBlueprintClass(const FString& ClassName)
+{
+	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+	if (Registry.IsLoadingAssets()) return nullptr;
+
+	TSet<FString> Candidates;
+	TArray<FAssetData> Blueprints;
+	Registry.GetAssetsByClass(UBlueprint::StaticClass()->GetClassPathName(), Blueprints, true);
+	for (const auto& Blueprint : Blueprints)
+	{
+		FString GeneratedPath;
+		if (!Blueprint.GetTagValue(FBlueprintTags::GeneratedClassPath, GeneratedPath)) continue;
+		const FString ObjectPath = FPackageName::ExportTextPathToObjectPath(GeneratedPath);
+		if (FPackageName::ObjectPathToObjectName(ObjectPath) == ClassName) Candidates.Add(ObjectPath);
+	}
+	for (TObjectIterator<UClass> It; It; ++It)
+	{
+		if (It->GetName() == ClassName && It->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+			Candidates.Add(It->GetPathName());
+	}
+	if (Candidates.Num() != 1) return nullptr;
+	return FSoftClassPath(*Candidates.CreateConstIterator()).TryLoadClass<UObject>();
+}
+
 UClass* ResolveQuestBundleClass(const FString& ClassName)
 {
 	if (ClassName.IsEmpty()) return nullptr;
@@ -329,6 +431,7 @@ UClass* ResolveQuestBundleClass(const FString& ClassName)
 		if (UClass* Found = FindObject<UClass>(nullptr, *FString::Printf(TEXT("%s.%s"), Package, *ClassName))) return Found;
 	}
 
+	if (ClassName.EndsWith(TEXT("_C"))) return ResolveLegacyBlueprintClass(ClassName);
 	if (UClass* Found = UClass::TryFindTypeSlow<UClass>(ClassName, EFindFirstObjectOptions::EnsureIfAmbiguous)) return Found;
 	return LoadObject<UClass>(nullptr, *ClassName);
 }

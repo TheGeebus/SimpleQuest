@@ -31,6 +31,8 @@ enum class EQuestPlanSubject : uint8
 	Row,
 };
 
+FText QuestImportInterruptedMessage();
+
 /**
  * The headline counts, in the subject's own vocabulary and with no verb of its own - the CALLER supplies that, because
  * the caller is the only thing that knows whether it is planning, applying, importing or exporting. Separating the two

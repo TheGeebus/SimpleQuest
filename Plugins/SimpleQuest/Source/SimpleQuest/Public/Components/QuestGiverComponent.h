@@ -259,6 +259,20 @@ public:
 	UFUNCTION(BlueprintCallable)
 	const FGameplayTagContainer& GetQuestTagsToGive() const { return QuestTagsToGive; }
 
+	/** The same runtime sequence that GiveAllQuests reads, including edits made by native subclasses. */
+	UFUNCTION(BlueprintPure, Category="QuestGiver")
+	const TArray<FGameplayTag>& GetOfferOrder() const { return QuestTagsToGive.GetGameplayTagArray(); }
+
+	/** Compatibility with Blueprint assignments to QuestTagsToGive. */
+	UFUNCTION(BlueprintSetter)
+	void SetQuestTagsToGive(FGameplayTagContainer InTags);
+
+#if WITH_EDITOR
+	/** Commit an ordered replacement made by reflected tag editing tools. */
+	void CommitOfferIndexEdit();
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& Change) override;
+#endif
+
 	/**
 	 * Registration-filtered view of QuestTagsToGive. Stale (unregistered) entries are dropped
 	 * with a warning log; the authored container is unchanged. Safe to pass into
@@ -266,6 +280,8 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable)
 	FGameplayTagContainer GetRegisteredQuestTagsToGive() const;
+
+	virtual void Serialize(FArchive& Ar) override;
 
 protected:
 	virtual void PerformDeferredRegistration() override;
@@ -292,8 +308,8 @@ protected:
 	 */
 	void PublishGiverRegistration(FGameplayTag QuestTag);
 
-	/** Quest tags this giver offers. Designer-authored on the placed component instance. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest", meta=(Categories="SimpleQuest.Questline"))
+	/** Original property name and type for serialized Blueprints and existing variable nodes. */
+	UPROPERTY(BlueprintSetter=SetQuestTagsToGive, Category="Quest", meta=(Categories="SimpleQuest.Questline"))
 	FGameplayTagContainer QuestTagsToGive;
 
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="QuestGiver", meta=(AllowPrivateAccess=true))
@@ -313,6 +329,14 @@ protected:
 	virtual int32 RemoveTags(const TArray<FGameplayTag>& TagsToRemove) override;
 
 private:
+	friend class UQuestManagerSubsystem;
+
+	/** Explicit order for editor changes and Blueprint deltas. Mirrored to the runtime tag container on load. */
+	UPROPERTY(EditAnywhere, Category="Quest", meta=(DisplayName="Quest Tags To Give", Categories="SimpleQuest.Questline"))
+	TArray<FGameplayTag> SerializedOfferOrder;
+
+	void RebuildOfferIndex();
+
 	/**
 	 * Every one of these is the Giver's OWN subscription on a tag in QuestTagsToGive, so no handler needs to ask
 	 * whether the tag is one this component offers - the subscription set already answers that. The Giver owning

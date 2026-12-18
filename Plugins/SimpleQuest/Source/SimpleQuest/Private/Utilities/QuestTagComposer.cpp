@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Utilities/QuestTagComposer.h"
+#include "Algo/AnyOf.h"
 
 #include "GameplayTagsManager.h"
 #include "SimpleQuestLog.h"
@@ -96,6 +97,37 @@ FGameplayTag FQuestTagComposer::ResolveStateFactTag(FGameplayTag IdentityTag, EQ
 	const FName FactName = MakeStateFact(IdentityTag, Leaf);
 	if (FactName.IsNone()) return FGameplayTag();
 	return UGameplayTagsManager::Get().RequestGameplayTag(FactName, false);
+}
+
+FGameplayTag FQuestTagComposer::ResolveStateFactRedirect(FGameplayTag Fact)
+{
+	if (!IsStateTag(Fact.GetTagName())) return Fact;
+	const FString Name = Fact.ToString();
+	static const FString PathSuffixes[] = {TEXT(".") + PathSubSuffix + TEXT("."), TEXT(".") + EntryPathSubSuffix + TEXT(".")};
+	UGameplayTagsManager& Tags = UGameplayTagsManager::Get();
+
+	int32 LeafStart = INDEX_NONE;
+	Name.FindLastChar(TEXT('.'), LeafStart);
+	for (int32 OwnerEnd = LeafStart; OwnerEnd > StateNamespace.Len(); --OwnerEnd)
+	{
+		if (Name[OwnerEnd] != TEXT('.')) continue;
+		const FStringView Suffix = FStringView(Name).Mid(OwnerEnd);
+		const bool bStateLeaf = OwnerEnd == LeafStart && Algo::AnyOf(AllStateLeaves,
+			[Suffix](EQuestStateLeaf Leaf) { return Suffix.Mid(1) == LeafToString(Leaf); });
+		const bool bPath = Algo::AnyOf(PathSuffixes, [Suffix](FStringView Prefix) { return Suffix.StartsWith(Prefix); });
+		if (!bStateLeaf && !bPath) continue;
+
+		// Path is also a legal asset or node name. Only a real redirect with a registered target can establish
+		// the boundary between its owner and suffix. Consider the longest possible owner first.
+		const FName OldOwner(*(IdentityNamespace + Name.Mid(StateNamespace.Len(), OwnerEnd - StateNamespace.Len())));
+		FGameplayTag NewOwner;
+		if (!Tags.ImportSingleGameplayTag(NewOwner, OldOwner) || NewOwner.GetTagName() == OldOwner
+			|| !IsIdentityTag(NewOwner.GetTagName())) continue;
+		const FName NewStateOwner = SwapNamespacePrefix(NewOwner.GetTagName(), IdentityNamespace, StateNamespace);
+		const FGameplayTag Current = Tags.RequestGameplayTag(FName(*(NewStateOwner.ToString() + Name.Mid(OwnerEnd))), false);
+		if (Current.IsValid()) return Current;
+	}
+	return Fact;
 }
 
 FGameplayTag FQuestTagComposer::ResolvePathFactTag(FGameplayTag IdentityTag, FName PathIdentity)

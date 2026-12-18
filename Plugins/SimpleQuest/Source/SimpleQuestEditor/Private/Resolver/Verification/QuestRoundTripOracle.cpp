@@ -66,14 +66,20 @@ static TMap<FString, TArray<FString>> LoadFolderFiles(const FString& Folder, con
 }
 
 /**
- * Normalize the _RT round-trip marker out of a line. The import appends _RT to BOTH the sanitized identity (asset
- * name / tag namespace) and the raw authored QuestlineID field, so we strip the literal token "_RT" wherever it
- * directly follows an identifier character run. _RT is our reserved marker (never authored), so this is safe.
+ * Legacy artifacts only. The current verifier keeps the original ID in a transient package.
  */
-static FString StripRTSuffix(const FString& Line, const FString& /*OriginalID*/)
+static FString StripRTSuffix(const FString& Line, const FString& OriginalID)
 {
-	// Replace "_RT" occurrences. Broad but safe: _RT is reserved and appears only where the import added it.
-	return Line.Replace(TEXT("_RT"), TEXT(""));
+	if (OriginalID.IsEmpty()) return Line;
+	const FString Key = OriginalID + TEXT("_RT");
+	FString Result = Line;
+	for (int32 At = Result.Len() - Key.Len(); At >= 0; --At)
+	{
+		auto IsPart = [](TCHAR C){ return FChar::IsAlnum(C) || C == TEXT('_'); };
+		if ((At && IsPart(Result[At-1])) || (At + Key.Len() < Result.Len() && IsPart(Result[At + Key.Len()]))) continue;
+		if (Result.Mid(At, Key.Len()) == Key) Result.RemoveAt(At + OriginalID.Len(), 3);
+	}
+	return Result;
 }
 
 /**

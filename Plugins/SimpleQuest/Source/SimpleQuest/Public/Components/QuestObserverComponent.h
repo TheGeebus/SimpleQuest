@@ -290,7 +290,7 @@ protected:
 	 */
 	void BroadcastAnyQuestEvent(FGameplayTag QuestTag, FGameplayTag MatchedChannel, EQuestLifecycleEventType EventType, const FQuestEventPayload& Payload, FGameplayTag OutcomeTag = FGameplayTag(), AActor* GiverActor = nullptr);
 
-	virtual int32 ApplyTagRenames(const TMap<FName, FName>& Renames) override;
+	virtual int32 ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified) override;
 	virtual int32 RemoveTags(const TArray<FGameplayTag>& TagsToRemove) override;
 
 	UFUNCTION(BlueprintCallable)
@@ -353,4 +353,5 @@ public:
 	void RemoveObservedTag(FGameplayTag QuestTag);
 	
 	const TMap<FGameplayTag, FObservedQuestEventSettings>& GetObservedTags() const { return ObservedTags; }
+	virtual bool FindTagRenameConflict(const TMap<FName, FName>& Renames, FObservedTagRenameConflict& OutConflict) const override;
 };

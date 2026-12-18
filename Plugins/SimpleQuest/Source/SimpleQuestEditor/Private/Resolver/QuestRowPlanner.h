@@ -28,3 +28,7 @@ struct FQuestInPlacePlan;
  */
 void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& Destination, const UQuestImportMapping& Mapping, FQuestInPlacePlan& OutPlan);
 
+
+/** Exact, case-sensitive equivalence. Unclaimed rows and unrelated cells are deliberately excluded. */
+bool QuestRowsMatchReview(const FQuestInPlacePlan& Reviewed, const FQuestInPlacePlan& Current);
+bool QuestRowTargetUnchanged(const UDataTable& Destination, const FQuestInPlacePlan& Reviewed);

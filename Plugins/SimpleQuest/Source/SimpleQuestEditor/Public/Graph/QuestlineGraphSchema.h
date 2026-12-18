@@ -124,7 +124,7 @@ private:
 	static int32 CurrentCacheRefreshID;
 
 private:
-	TUniquePtr<FQuestlineGraphTraversalPolicy> TraversalPolicy;
+	// Resolved through ISimpleQuestEditorModule, also for already open graphs.
 
 	/*------------------------------------------------------------------------------------------*
 	 * Connection rule static helper functions

@@ -134,9 +134,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Row Kind")
 	TArray<FQuestDiscriminatorClass> DiscriminatorClasses;
 
-	// The source column holding each row's semantic key (the studio's "id"/"quest_key" column). Optional. On import the key
-	// is read from column 0 by the provider regardless; this records WHICH column that is so reverse-export writes the
-	// preserved source key back into the studio's own key column. Empty -> reverse-export keys default to the exported GUID.
+	// Files supply their own key column. DataTables use this property on both import and export
+	// (by default the physical row name). FName keys use FName equality, FString keys use exact spelling.
 	UPROPERTY(EditAnywhere, Category = "Row Kind")
 	FName KeyColumn;
 

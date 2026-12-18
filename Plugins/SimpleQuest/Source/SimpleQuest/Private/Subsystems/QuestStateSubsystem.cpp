@@ -251,6 +251,16 @@ bool UQuestStateSubsystem::HasEnteredWith(FGameplayTag QuestTag, FGameplayTag In
 	return false;
 }
 
+bool UQuestStateSubsystem::HasEnteredFrom(FGameplayTag QuestTag, FName EntrySource, FGameplayTag IncomingOutcomeTag) const
+{
+	if (EntrySource.IsNone()) return false;
+	const FQuestEntryRecord* Record = QuestEntries.Find(QuestTag);
+	return Record && Record->History.ContainsByPredicate([EntrySource, IncomingOutcomeTag](const FQuestEntryArrival& Entry)
+	{
+		return Entry.PathIdentity == EntrySource && (!IncomingOutcomeTag.IsValid() || Entry.IncomingOutcomeTag == IncomingOutcomeTag);
+	});
+}
+
 int32 UQuestStateSubsystem::GetEntryCount(FGameplayTag QuestTag) const
 {
 	int32 Total = 0;

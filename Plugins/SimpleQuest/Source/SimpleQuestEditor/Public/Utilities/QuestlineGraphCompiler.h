@@ -74,9 +74,13 @@ public:
 
     /**
      * Entry point. Validates the asset, then kicks off recursive graph compilation. Collects and registers all nested and
-     * linked quest Gameplay Tags. Returns true if there were no errors.
+     * linked quest Gameplay Tags. Replaces the asset's compiled model only on success.
      */
 	virtual bool Compile(UQuestlineGraph* InGraph);
+
+	/** Run normal diagnostics on a transient reconstruction without claiming the author's identity. */
+	bool CompileForVerification(UQuestlineGraph& Copy, const UQuestlineGraph& Author);
+	bool VerifiedByNameOnly() const { return bVerifiedByNameOnly; }
 
 protected:
 	/**
@@ -161,6 +165,10 @@ protected:
 	TUniquePtr<FQuestlineGraphTraversalPolicy> TraversalPolicy;
 	
 	virtual void RegisterCompiledTags(UQuestlineGraph* InGraph);
+
+	bool bVerifiedByNameOnly = false;
+	FGameplayTag BindCompiledName(FName Name, bool bRequired = true);
+	void ResolvePrerequisiteTags(const UQuestlineGraph& Graph);
 	
 private:
 	/**
@@ -200,7 +208,40 @@ private:
 	 * recursion (containers don't change the asset). Read by the Exit-visit branch of ResolvePinToTags to
 	 * attribute root-scope Exit reaches to the right asset for graph-resolution publishing.
 	 */
-	FGameplayTag CurrentAssetIdentityTag;
+	FName CurrentAssetIdentityName;
+
+	struct FNamedGraphResolution
+	{
+		FName Identity;
+		FGameplayTag Outcome;
+		FName PlacementTagName;
+		bool operator==(const FNamedGraphResolution&) const = default;
+	};
+
+	struct FGraphExitRoutes
+	{
+		TArray<FNamedGraphResolution> AnyOutcome;
+		TArray<FNamedGraphResolution> Forward;
+		TMap<FName, TArray<FNamedGraphResolution>> ByPath;
+	};
+
+	TMap<FName, FGraphExitRoutes> GraphExitRoutes;
+	TMap<FString, TArray<FName>> EntryDeactivationsByScope;
+	TMap<UQuest*, FName> LinkedAssetIdentities;
+	const UQuestlineGraph* VerificationCopy = nullptr;
+	TSet<FName> PlannedNames;
+	const UQuestlineGraph* VerificationAuthor = nullptr;
+	TMap<FName, FSoftObjectPath> CompileIdentityOwners;
+	bool ValidateIdentityOwner(const UQuestlineGraph& Source, const FString& Prefix, const UEdGraphNode* Placement = nullptr);
+
+	TArray<FNamedGraphResolution> ResolveCompilePin(
+		UEdGraphPin* Pin, const FString& TagPrefix,
+		const TMap<FName, TArray<FQuestBoundaryCompletion>>& BoundaryCompletionsByPath,
+		TArray<FString>& VisitedAssetPaths,
+		TArray<FName>& OutTags, TArray<FQuestBoundaryCompletion>& OutBoundaries,
+		TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* OutVisitedExits,
+		TArray<FName>& OutDeactivations);
+	bool MaterializeGraphIdentities(UQuestlineGraph& Pending, bool bMaterialize);
 
 	/**
 	 * Per-compile accumulators for ActivationGroup signal-side dependencies. Populated during CompileNode-
@@ -265,6 +306,7 @@ private:
 	 * SourceFilter on entry destinations so runtime routing can discriminate per-source. Returns NAME_None when the source
 	 * cannot be located (unresolvable asset, missing node, etc.) - caller emits a warning and skips the spec.
 	 */
+	TMap<const UQuestlineGraph*, FString> ActivePlacementPrefixes;
 	FName ResolveSourceFilterTag(const FIncomingSignalPinSpec& Spec, const UQuestlineGraph* ChildAsset) const;
 
 	/**
@@ -322,12 +364,8 @@ private:
 	 */
 	TMap<FName, TArray<FName>> CompiledAliasFNamesByContextualTag;
 	
-	/**
-	 * Maps utility editor nodes to their compile-time FName keys. Keyed by editor node pointer; values are GUID-derived FNames
-	 * (Util_<NodeGuid>) used as AllCompiledNodes lookup keys. Not gameplay tags - utility nodes are internal routing only,
-	 * not tracked quest states.
-	 */
-	TMap<UEdGraphNode*, FName> UtilityNodeKeyMap;
+	static FName MakeUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix, EFindName FindType = FNAME_Add);
+	FName FindCompiledUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix) const;
 	
 	/** Renames detected during the most recent Compile(), keyed as FName (old → new). */
 	TMap<FName, FName> DetectedTagRenames;
@@ -452,7 +490,14 @@ private:
 		TArray<FString>& VisitedAssetPaths,
 		TMap<FName, TArray<FQuestBoundaryCompletion>>& OutBoundaryCompletionsByPath);
 	
+	/** Authoring root, used for asset identity and diagnostics while building into PendingGraph. */
 	UQuestlineGraph* RootGraph = nullptr;
+	UQuestlineGraph* PendingGraph = nullptr;
+
+	bool PublishCompiledGraph(UQuestlineGraph& Asset, UQuestlineGraph& Pending);
+	static FSoftObjectPath FindLegacyPlacementSource(const UQuestlineGraph& Parent,
+		const FSoftObjectPath& ParentPath, const UQuestNodeBase& Placement,
+		TFunctionRef<const UQuestlineGraph*(const UQuestlineGraph*)> ReadSavedGraph);
 
 	/**
 	 * Accumulates linked-placement GUIDs as compilation recurses through LinkedQuestline nodes. Combined with each content

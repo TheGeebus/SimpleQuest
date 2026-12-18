@@ -55,6 +55,11 @@ bool FQuestFormatIO_FingerprintDistinguishesContent::RunTest(const FString& Para
 	TestEqual(TEXT("insertion order does not change the fingerprint"), FingerprintFiles(Reordered), FingerprintFiles(Base));
 
 	// CONTENT SENSITIVITY - the case the guard exists for. One edited cell must not fingerprint the same.
+	// HQ-PLAN. A reviewed, case-sensitive text change must invalidate the preview.
+	auto CaseEdit = Base;
+	CaseEdit[TEXT("content.tsv")].ReplaceInline(TEXT("root"), TEXT("ROOT"), ESearchCase::CaseSensitive);
+	TestNotEqual(TEXT("Case-only edit changes preview"), FingerprintFiles(CaseEdit), FingerprintFiles(Base));
+
 	TMap<FString, FString> EditedCell = Base;
 	EditedCell[TEXT("content.tsv")] = TEXT("key\tgraph\nn_a\tOTHER\n");
 	TestNotEqual(TEXT("an edited cell changes the fingerprint"), FingerprintFiles(EditedCell), FingerprintFiles(Base));

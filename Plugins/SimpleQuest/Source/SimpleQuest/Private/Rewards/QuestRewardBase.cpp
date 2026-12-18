@@ -90,7 +90,9 @@ void UQuestRewardBase::PostLoad()
 	// guard, on the assumption that objects being deserialized carry that flag; they do not when the property system
 	// constructs them while reading an instanced array, so the mint ran during load, the value looked already-set by
 	// the time this ran, and the backfill never fired.
-	if (!HasAnyFlags(RF_ClassDefaultObject) && !RewardGuid.IsValid())
+	// An in-memory simulation also runs PostLoad to bind graph callbacks. Only a
+	// deserialized legacy reward needs migration. PreSave handles newly authored rewards.
+	if (HasAnyFlags(RF_WasLoaded) && !HasAnyFlags(RF_ClassDefaultObject) && !RewardGuid.IsValid())
 	{
 		RewardGuid = FGuid::NewGuid();
 		if (UPackage* Package = GetPackage())

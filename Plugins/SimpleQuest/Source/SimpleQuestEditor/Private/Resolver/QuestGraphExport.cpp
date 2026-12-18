@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestGraphExport.h"
+#include "Resolver/QuestRowRestore.h"
 
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
@@ -16,8 +17,8 @@
 
 /**
  * Table file stem for a class or script struct: strip the QuestlineNode_ prefix, snake_case the remainder. Underscores
- * insert only on a lower→upper boundary so acronym runs stay together. Derived display, not identity - collisions can't
- * occur because class names are unique and the transform is injective enough for this corpus.
+ * insert only on a lower→upper boundary so acronym runs stay together. Blueprint classes with the same name in
+ * different packages intentionally share a table stem. Each row retains its qualified class identity.
  */
 static FString TypeStem(const UStruct* Type)
 {
@@ -73,25 +74,20 @@ static void RecurseInstanced(const FProperty* Prop, const void* ValuePtr, const 
 void CollectQuestEntityRow(const UObject* Entity, const FString& Key, const TMap<FString, FString>& ExtraCells, FQuestDataBundle& Bundle)
 {
 	const UClass* Class = Entity->GetClass();
-	FQuestDataTable& Table = Bundle.TablesByType.FindOrAdd(TypeStem(Class));
+	const FString Stem = TypeStem(Class);
+	FQuestDataTable& Table = Bundle.TablesByType.FindOrAdd(Stem);
 
-	// First row of this type: capture columns from class reflection - "class" leads (a row stays self-describing when
-	// copied out of its file), then injected structural columns, then EditAnywhere non-Transient properties in
-	// reflection order. Every column always written; instanced-bearing properties are child rows, not columns.
-	if (Table.Columns.IsEmpty())
+	// Keep the existing table name and append the authored columns contributed by each concrete class.
+	Table.Columns.AddUnique(TEXT("class"));
+	for (const TPair<FString, FString>& Extra : ExtraCells)
 	{
-		Table.Columns.Add(TEXT("class"));
-		for (const TPair<FString, FString>& Extra : ExtraCells)
+		Table.Columns.AddUnique(Extra.Key);
+	}
+	for (TFieldIterator<FProperty> It(Class); It; ++It)
+	{
+		if (IsAuthoredConfigProperty(*It) && !IsQuestInstancedBearing(*It))
 		{
-			Table.Columns.Add(Extra.Key);
-		}
-		for (TFieldIterator<FProperty> It(Class); It; ++It)
-		{
-			if (!IsAuthoredConfigProperty(*It) || IsQuestInstancedBearing(*It))
-			{
-				continue;
-			}
-			Table.Columns.Add(It->GetName());
+			Table.Columns.AddUnique(It->GetName());
 		}
 	}
 
@@ -105,7 +101,7 @@ void CollectQuestEntityRow(const UObject* Entity, const FString& Key, const TMap
 	{
 		FQuestDataValue ClassCell;
 		ClassCell.Kind = EQuestDataValueKind::String;
-		ClassCell.StringForm = Class->GetName();
+		ClassCell.StringForm = GetQuestBundleClassName(*Class);
 		Row.Cells.Add(TEXT("class"), ClassCell);
 	}
 	for (const TPair<FString, FString>& Extra : ExtraCells)
@@ -131,13 +127,13 @@ void CollectQuestEntityRow(const UObject* Entity, const FString& Key, const TMap
 		const void* DefaultPtr = DefaultObject ? Prop->ContainerPtrToValuePtr<void>(DefaultObject) : nullptr;
 		Row.Cells.Add(Prop->GetName(), BuildQuestDataValue(Prop, ValuePtr, DefaultPtr));
 	}
-	Table.Rows.Add(MoveTemp(Row));
+	// A child can add another table, invalidating the map's earlier reference.
+	Bundle.TablesByType.FindChecked(Stem).Rows.Add(MoveTemp(Row));
 }
 
 /**
- * The struct sibling of CollectQuestEntityRow. Same row shape, same column-capture rule, same default-elision - the only
- * differences are that the type cell is named "struct" rather than "class", and that the defaults come from a
- * zero-initialized instance of the script struct rather than a CDO.
+ * The struct sibling of CollectQuestEntityRow. A struct table uses a "struct" type cell and compares values
+ * against defaults initialized by the script struct.
  *
  * A SEPARATE CELL FROM "class" ON PURPOSE: the two resolve through different lookups, and one cell serving both would
  * let a malformed row resolve as the wrong kind of thing rather than refusing.
@@ -146,7 +142,8 @@ void CollectQuestStructRow(const UScriptStruct* Type, const void* Memory, const 
 {
 	if (!Type || !Memory) return;
 
-	FQuestDataTable& Table = Bundle.TablesByType.FindOrAdd(TypeStem(Type));
+	const FString Stem = TypeStem(Type);
+	FQuestDataTable& Table = Bundle.TablesByType.FindOrAdd(Stem);
 
 	if (Table.Columns.IsEmpty())
 	{
@@ -197,7 +194,7 @@ void CollectQuestStructRow(const UScriptStruct* Type, const void* Memory, const 
 		}
 		Row.Cells.Add(Prop->GetName(), BuildQuestDataValue(Prop, ValuePtr, Prop->ContainerPtrToValuePtr<void>(DefaultMemory.GetData())));
 	}
-	Table.Rows.Add(MoveTemp(Row));
+	Bundle.TablesByType.FindChecked(Stem).Rows.Add(MoveTemp(Row));
 }
 
 void CollectQuestGraphBundle(const UEdGraph* Graph, const FString& GraphCell, const FQuestlineGraphTraversalPolicy& Policy, FQuestDataBundle& Bundle)

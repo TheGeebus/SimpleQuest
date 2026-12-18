@@ -23,9 +23,8 @@ public:
 	virtual bool CanDuplicateNode() const override { return false; }
 
 	/**
-	 * Source-qualified incoming signal specs. Each spec with bExposed=true generates an output pin whose name is
-	 * disambiguated against sibling specs. Session 20: raw EditAnywhere array for interim editing; Session 20b
-	 * replaces with a custom details panel tree grouped by source.
+	 * Incoming signals own their output pins by parent asset, source node GUID and outcome. Exposure controls
+	 * whether the pin can route, while its display name may change as other pins are shown or hidden.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Quest")
 	TArray<FIncomingSignalPinSpec> IncomingSignals;
@@ -40,10 +39,19 @@ public:
 	void RefreshOutcomePins();
 	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPin(); RefreshOutcomePins(); }
 
-	/**
-	 * Computes the disambiguated output pin name for an exposed spec given all exposed specs on this Entry. Public so the compiler
-	 * can resolve pins deterministically. See implementation for the graded disambiguation rules.
-	 */
+	/** The active outcome output for a spec. Execution and stale outputs are ignored. */
+	UEdGraphPin* FindActiveOutcomePin(const FIncomingSignalPinSpec& Spec) const;
+	const FIncomingSignalPinSpec* FindExposedSignal(const UEdGraphPin& Pin) const;
+
+	/** Reject two sources claiming the same persistent pin, including pins inherited from a live layout. */
+	bool HasConsistentSignalPinOwners(const UQuestlineNode_Entry* Previous = nullptr) const;
+
+	/** Rebind copied pins and specs together when Unreal pastes a local source alongside this Entry. */
+	void RemapLocalIncomingSources(const TMap<FGuid, FGuid>& SourceRemap);
+
+	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
+
+	/** Computes the display and graph-exchange name. Wiring is resolved by persistent identity. */
 	static FName BuildDisambiguatedPinName(const FIncomingSignalPinSpec& Spec, const TArray<FIncomingSignalPinSpec>& AllSpecs);
 
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -59,6 +67,9 @@ public:
 private:
 	/** Makes the Deactivated pin follow bShowDeactivationPins; turned off, it's removed if unwired and kept as a stale pin if wired. */
 	void SyncDeactivationPin();
+
+	static FGuid GetSignalPinGuid(const FIncomingSignalPinSpec& Spec);
+	void BindLegacyOutcomePins();
 	
 	/**
 	 * True if this pin is a spec-generated incoming signal pin on the Entry node. Spec pins are the QuestOutcome category outputs;
@@ -67,12 +78,7 @@ private:
 	 */
 	static bool IsIncomingSignalPin(const UEdGraphPin* Pin);
 	
-	/**
-	 * Context-menu handler for "Remove Incoming Pin" on a specific spec pin. Finds the matching IncomingSignals entry by recomputing
-	 * the disambiguated pin name and flips bExposed to false; the spec entry persists so future Import recognizes it. Orphaned
-	 * pins (no matching spec) are removed directly. No-op if PinName doesn't match any spec or orphan pin.
-	 */
-	void RemoveIncomingPinByName(FName PinName);
+	void RemoveIncomingPin(UEdGraphPin* Pin);
 
 	/**
 	 * Context-menu handler for "Clear Unused Incoming Pins" on the Entry node body. Sweeps every exposed spec whose generated pin

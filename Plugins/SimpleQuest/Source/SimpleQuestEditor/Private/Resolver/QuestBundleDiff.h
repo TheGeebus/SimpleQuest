@@ -75,3 +75,6 @@ void DiffQuestInstancedChildren(
 	FQuestInPlacePlan& OutPlan,
 	const FQuestAbsentPolicyResolver& Policies = FQuestAbsentPolicyResolver());
 
+/** Validate the typed payloads below graph and node rows, including additions and replacements. */
+void ValidateQuestChildRows(const FQuestDataBundle& Bundle, const TMap<FString, const FQuestDataRow*>& NodeRows,
+	FQuestInPlacePlan& Plan, const FQuestAbsentPolicyResolver& Policies = FQuestAbsentPolicyResolver());

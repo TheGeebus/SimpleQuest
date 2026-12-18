@@ -85,6 +85,22 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   keeps the chosen folder or Data Table and the last plan for when it
   reopens.
 
+- **A failed compile keeps the last usable nodes and tags together.**
+  A missing Objective class or overlapping exits can now fail compilation.
+  Correct the reported route or class and compile again before relying on
+  your edit. Reused questlines keep Entry signals scoped to the correct
+  source and placement. Ending the run cancels pending Entry transitions.
+  Undoing a tag rename preserves unrelated edits to references.
+
+- **Re-import checks proposed connections before applying changes.**
+  If an edit changes a custom node's pins and adds a connection, the
+  planner needs the future layout at both ends. Extensions that can build
+  pins without side effects can opt in with `UCLASS(meta=(QuestPreviewPins))`.
+  Otherwise apply the properties first and preview the connections again.
+  Graph imports still keep unknown tag names with a warning. A typed Data
+  Table write validates the batch before publishing it to listeners.
+  Refresh a stale plan before applying it. See [Data Resolver](Docs/DataResolver.md).
+
 - **A re-import plan that finds nothing to change says so.** Planning a
   re-import onto an existing questline from the console, with
   `SimpleQuest.ImportQuestline --in-place` and no `--apply`, now ends with

@@ -68,6 +68,10 @@ public:
 	TSharedPtr<SGraphEditor> GetCurrentGraphEditor() const;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FQuestResolver_ApplyReviewedBlueprintReward;
+	friend class FQuestResolver_ApplyReviewedRootReward;
+#endif
 	TSharedRef<SDockTab> SpawnGraphViewportTab(const FSpawnTabArgs& Args);
 	SGraphEditor::FGraphEditorEvents MakeGraphEvents();
 	TSharedRef<SQuestlineGraphPanel> CreateGraphEditorWidget();
@@ -100,6 +104,7 @@ private:
 
 	// Compile and save graph data layer
 	void CompileQuestlineGraph();
+	void CompileQuestlineGraphForEdit(bool bDeferTagRenamesUntilSave);
 	void ValidatePrereqTags();
 	void ExtendToolbar();
 	void FillToolbar(FToolBarBuilder& ToolbarBuilder);
@@ -256,14 +261,14 @@ private:
 	 * different ones: Build Plan reads the current selection, Apply re-runs what the reviewed plan came from and must
 	 * not overwrite a field the designer has edited since. Assign-then-run is how a table provenance got dropped once.
 	 */
-	bool RunImport(const FQuestPlanEndpoint& Source, bool bApply);
+	bool RunImport(const FQuestPlanEndpoint& Source, const FQuestInPlacePlan* ReviewedPlan = nullptr);
 
 	/**
 	 * Apply an OUTBOUND plan: re-run the export the record came from, this time writing. Mirrors RunImport's contract -
 	 * what runs is what you reviewed, so it re-runs the RECORD's source rather than the current selection, and the two
 	 * can legitimately differ once a designer edits a field after building a plan.
 	 */
-	void ApplyRowPlan(const FQuestPlanEndpoint& Source);
+	void ApplyRowPlan(FQuestPlanEndpoint Source, FQuestInPlacePlan Reviewed);
 	
 	/**
 	 * Per-user, per-project memory of this questline's source, so a session resumes where the last one ended. Restored

@@ -31,8 +31,12 @@ struct SIMPLEQUEST_API FQuestGraphResolution
 	UPROPERTY(VisibleDefaultsOnly)
 	FGameplayTag OutcomeTag;
 
+	/** Compiled scope of the Exit, which distinguishes linked placements of the same graph. */
+	UPROPERTY(VisibleDefaultsOnly)
+	FName PlacementTagName;
+
 	bool operator==(const FQuestGraphResolution& Other) const
 	{
-		return GraphTag == Other.GraphTag && OutcomeTag == Other.OutcomeTag;
+		return GraphTag == Other.GraphTag && OutcomeTag == Other.OutcomeTag && PlacementTagName == Other.PlacementTagName;
 	}
 };

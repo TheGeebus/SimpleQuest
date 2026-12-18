@@ -232,40 +232,17 @@ void UQuestObserverComponent::BroadcastAnyQuestEvent(FGameplayTag QuestTag, FGam
 	OnAnyQuestEvent.Broadcast(Report);
 }
 
-int32 UQuestObserverComponent::ApplyTagRenames(const TMap<FName, FName>& Renames)
+bool UQuestObserverComponent::FindTagRenameConflict(const TMap<FName, FName>& Renames,
+	FObservedTagRenameConflict& OutConflict) const
 {
-	// Chain FIRST - the base heals its own fact map, which this class knows nothing about. Skipping it would leave
-	// a renamed fact tag stranded on any component that watches both.
-	int32 Count = Super::ApplyTagRenames(Renames);
+	return Super::FindTagRenameConflict(Renames, OutConflict) || FindTagRenameConflictIn(ObservedTags, Renames,
+		GET_MEMBER_NAME_CHECKED(UQuestObserverComponent, ObservedTags), OutConflict);
+}
 
-	// Specialty handling for ObservedTags. This TMap has FGameplayTag KEYS, which the editor-side reflection sweep
-	// cannot address - TMap does not permit in-place key mutation, so the rewrite is remove-then-readd. Plain
-	// FGameplayTagContainer fields are handled by the reflection sweep in the loader; this override adds only what
-	// reflection cannot reach.
-	for (const auto& [OldName, NewName] : Renames)
-	{
-		FGameplayTag FoundMapKey;
-		for (const auto& [Key, Value] : ObservedTags)
-		{
-			if (Key.GetTagName() == OldName)
-			{
-				FoundMapKey = Key;
-				break;
-			}
-		}
-		if (FoundMapKey.IsValid())
-		{
-			FGameplayTag NewTag = FGameplayTag::RequestGameplayTag(NewName, false);
-			if (NewTag.IsValid())
-			{
-				FObservedQuestEventSettings Moved = MoveTemp(ObservedTags[FoundMapKey]);
-				ObservedTags.Remove(FoundMapKey);
-				ObservedTags.Add(NewTag, MoveTemp(Moved));
-				Count++;
-			}
-		}
-	}
-	return Count;
+int32 UQuestObserverComponent::ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified)
+{
+	const int32 BaseCount = Super::ApplyValidatedTagRenames(Renames, bModified);
+	return BaseCount + RekeyObservedTags(ObservedTags, Renames, bModified);
 }
 
 int32 UQuestObserverComponent::RemoveTags(const TArray<FGameplayTag>& TagsToRemove)

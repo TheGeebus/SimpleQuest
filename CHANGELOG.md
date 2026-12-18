@@ -7,6 +7,101 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The questline editor has the Blueprint editor's node layout commands.**
+  Right-click a node for Organization › Alignment, which lines up, spaces
+  out, or stacks the selected nodes: Align Top, Middle, Bottom, Left, Center,
+  and Right, Straighten Connection(s), Distribute Horizontally and
+  Vertically, and Stack Horizontally and Vertically. Each is one undo step.
+  The align shortcuts work too: Shift+W, Shift+S, Shift+A, and Shift+D align
+  top, bottom, left, and right, and Alt+Shift+W and Alt+Shift+S align middle
+  and center.
+
+- **Ctrl+A selects every node, and F2 renames the selected one.** Ctrl+A
+  selects every node in the graph on screen; inside a Quest node's graph,
+  that is only that graph's nodes. F2 opens the title of the selected node
+  for renaming, on any node with an editable title, such as a Quest, Step,
+  Linked Questline, or comment. If the whole node is in view, the title opens
+  where it is. If any part of it is off screen, the view first centers on the
+  node and returns to 1:1 zoom.
+
+- **Go To Definition opens what a node stands for.** Alt+G, or Goto
+  Definition on a node's right-click menu, opens a Quest node's graph or a
+  Linked Questline node's questline, the same as double-clicking the node.
+  Double-clicking a Linked Questline node now opens the questline it links to
+  in its own editor tab; it used to do nothing. Nodes with nothing to open
+  don't show the entry.
+
+- **Comment entries on the node right-click menu.** With several nodes
+  selected, right-click one of them for Create Comment from Selection, which
+  wraps them in a comment. With one node selected, the menu has a Node
+  Comment box: type a note and press Enter, and it shows in a bubble above
+  the node. Both are one undo step.
+
+- **Refresh Nodes rebuilds a node's pins from its settings.** Right-click a
+  node, or several selected nodes, for Refresh Nodes. Each node's pins are
+  rebuilt to match its current settings, and a Linked Questline node's to
+  match the questline it links to, so an outcome added or removed there
+  shows up without compiling first. A pin the node no longer needs is
+  removed if nothing is wired to it. If something is, the pin stays, marked
+  stale, with its wires, so no wire disappears without you seeing it; Remove
+  Stale Pins clears those. Blueprint's Refresh Nodes drops such a pin and its
+  wires. The refresh is one undo step.
+
+- **Delete, Cut, Copy, Duplicate, and Break Node Links are on the node
+  right-click menu.** They sit under Node Actions with Refresh Nodes and
+  Goto Definition, as on a Blueprint node. Delete, Cut, Copy, and Duplicate
+  already worked from the keyboard.
+
+- **A, S, and D place AND, OR, and NOT nodes.** Hold the key and click the
+  graph, as with Q, W, E, R, and X. Press it while dragging a wire from a pin
+  and the node arrives already wired: drag from a Step's Prerequisites pin and
+  press A for an AND feeding it. Like the other placement keys, they count
+  only when pressed on their own. Shift+A, S, and D still align, Ctrl+A
+  selects all, Ctrl+S saves, and Ctrl+D duplicates, and a click with Shift,
+  Ctrl, or Alt held never places a node, even while a placement key is held.
+
+### Changed
+
+- **Add Comment wraps the selected nodes.** Add Comment on the graph's
+  right-click menu now puts the comment around the selected nodes, as the C
+  key does. Only with nothing selected does it place the comment where you
+  clicked. It used to place an empty comment at the click either way.
+
+- **Pasted and duplicated nodes have their pins refreshed.** Each pasted
+  node gets the same pin refresh as Refresh Nodes. A stale pin whose wires
+  didn't come along with the copy is left behind.
+
+- **A node placed with a hotkey lands with its first input pin under the
+  cursor.** It used to land at an estimate that only suited nodes with a
+  title bar. Now the node settles with that pin exactly under the cursor, as
+  it already did when placed while dragging a wire. A knot is still centered
+  on the cursor.
+
+- **The Source Data button shows and hides the panel.** It is highlighted
+  while the panel is showing, and a click closes it. If the panel is open
+  but behind another tab, a click brings it to the front instead. Closing it
+  keeps the chosen folder or Data Table and the last plan for when it
+  reopens.
+
+- **A re-import plan that finds nothing to change says so.** Planning a
+  re-import onto an existing questline from the console, with
+  `SimpleQuest.ImportQuestline --in-place` and no `--apply`, now ends with
+  "the asset already matches the source - a re-import would change
+  nothing." when there is nothing to do. Before, only the zero counts in the
+  plan's summary line said so. Applying already printed its own version of
+  the line.
+
+- **An import warns about what it skips and about unregistered tags it
+  keeps.** Creating a questline from a source, and planning a re-import onto
+  one, now warn about any value that doesn't fit its field, such as the text
+  `abc` in a number field, naming the row, the column, the value, and the
+  type the field expected. They also warn about each tag the project doesn't
+  register, which the import now keeps (see Fixes). The warnings count in the
+  import's summary. Before, creating a questline skipped such a value without
+  a word, and a re-import plan showed it as no change.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the
@@ -41,6 +136,68 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   reward or a Reward Set. And an entry whose outcome was set to (none) is now
   flagged even while the questline has an Exit with no outcome chosen yet; the
   compile already refused one that held rewards.
+
+- **Adding or removing a condition pin on an AND or OR node can now be
+  undone.** Neither edit was recorded for undo, so Ctrl+Z skipped it and undid
+  the edit before it instead. Each is now one undo step, whether it was made
+  from the right-click menu or the node's + button. Undoing a removal brings
+  the pin back and returns the wires on the pins after it, which the removal
+  had renumbered, to where they were.
+
+- **The AND and OR right-click menu shows one Prerequisite heading.** It
+  showed two: one over Examine Prerequisite Expression, and a second over Add
+  Condition Pin and Remove Condition Pin. All three entries are now under one
+  heading.
+
+- **Back and Forward in the questline editor no longer open a deleted Quest
+  node's graph.** The history kept the graph inside a Quest node after the
+  node was deleted, so Back or Forward could open a graph that was no longer
+  part of the questline. Both now skip it, along with any graph nested inside
+  it, and are greyed out when nothing is left to go to. Undoing the delete
+  brings those graphs back within reach.
+
+- **Undoing a Quest node's placement while inside it no longer crashes the
+  editor.** Placing a Quest node, opening it, and pressing Ctrl+Z crashed the
+  editor. The editor now steps back to the graph you were in before. Redo
+  puts the node back, and Forward opens it again.
+
+- **Nodes placed with a hotkey now open their title for renaming.** A Quest,
+  Step, or Linked Questline node placed from the right-click menu opens its
+  title with the name selected, ready to type over, but one placed with Q, W,
+  or E didn't. It now does too, once you let go of the key, so a held key
+  can't type its letter into the title. Knots and Exits have no title and are
+  placed as before. To place several nodes in a row, press Enter or Escape
+  between them; Escape keeps the default name.
+
+- **A quick Q-click places a Quest.** Q is also the graph's Straighten
+  Connections key, and that command took the first press, so a Quest
+  appeared only if Q was held past the key-repeat delay. Q now does both: it
+  straightens the wires between the selected nodes, and a click while it is
+  held places a Quest. Typing in a text box, such as a title being renamed,
+  never counts as holding a placement key.
+
+- **Switching apps while holding a placement hotkey no longer leaves it
+  held.** If you held a placement key, switched to another app, and let go
+  there, the questline editor still treated the key as held when you came
+  back, so a plain click on the graph placed a node. The key now counts as
+  released as soon as the editor loses the keyboard to another app.
+
+- **Re-import plans no longer warn about a `struct` column.** Since 0.8.0,
+  planning an in-place re-import warned that column 'struct' matches no
+  property and would be ignored, once for each questline-level reward entry
+  and each reward holding structured settings, such as a Generic reward's
+  amount. That column names the type of value a row holds, the way the
+  `class` column names a node's class, so nothing was being ignored, and
+  applying the re-import was never affected.
+
+- **Importing from JSON keeps a tag the project doesn't register.** JSON,
+  the default import format, writes a tag as its bare name, and the import
+  dropped any name the project hadn't registered, in a single tag field and
+  in a tag container alike, without a warning. A questline restored from a
+  JSON export could lose a prerequisite's tag this way, and a re-import plan
+  showed a change to such a tag as no change. The import now keeps the name,
+  as opening a saved questline does, and warns that the tag isn't
+  registered. TSV imports always kept it.
 
 ### Documentation
 

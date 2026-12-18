@@ -19,6 +19,7 @@ public:
 	virtual void AllocateOutcomePins() override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	void RefreshOutcomePins();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); RefreshOutcomePins(); }
 
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
 	virtual FLinearColor GetNodeTitleColor() const override;
@@ -58,3 +59,4 @@ public:
 	UPROPERTY(Transient)
 	bool bTargetClassesExpanded = false;
 };
+

@@ -6,13 +6,8 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
-#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
-#include "Nodes/QuestlineNode_ContentBase.h"
-#include "Nodes/QuestlineNode_Entry.h"
-#include "Nodes/QuestlineNode_LinkedQuestline.h"
+#include "Nodes/QuestlineNodeBase.h"
 #include "Nodes/QuestlineNode_Quest.h"
-#include "Nodes/QuestlineNode_Step.h"
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestInstancedChildren.h"
 #include "Resolver/QuestRowRestore.h"
@@ -56,7 +51,7 @@ UEdGraphNode* SpawnQuestNodeFromRow(UEdGraph* TargetGraph, const FQuestDataRow& 
 			QNode->ImportSourceKey = Row.Key;
 		}
 	}
-	RestoreQuestRowProperties(Node, Row);
+	RestoreQuestRowProperties(Node, Row, Warnings);
 
 	TSet<FString> LocalConsumed;
 	ReattachQuestInstancedChildren(Node, Row.Key, Bundle, LocalConsumed, Warnings);
@@ -143,52 +138,12 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 
 	for (const FString& Key : Keys)
 	{
-		UEdGraphNode* Node = NodeByKey[Key];
-
-		// Optional deactivation pins. AllocateDefaultPins (at spawn) creates the "Deactivated" output only when
-		// bShowDeactivationPins is true - but that ran BEFORE the property restore, so it was skipped. Both content
-		// nodes AND Entry nodes carry this flag (on different classes) and both create the pin the same way. Create
-		// it here for any node whose restored flag is true but lacks the pin. Content nodes ALSO get the paired
-		// "Deactivate" INPUT (via EnsureDeactivationPinsForAutowire, which handles both); Entry has only the output.
-		if (UQuestlineNode_ContentBase* Content = Cast<UQuestlineNode_ContentBase>(Node))
+		// Each node type rebuilds its own pins from its restored data: outcome pins, AND/OR condition pins, and the optional
+		// deactivation pins, which AllocateDefaultPins skipped because it ran BEFORE the property restore. The editor's
+		// Refresh Nodes runs the same hook. Deeper-first order still matters: a Quest reads its inner graph's Exits.
+		if (UQuestlineNodeBase* QuestNode = Cast<UQuestlineNodeBase>(NodeByKey[Key]))
 		{
-			if (Content->bShowDeactivationPins && !Content->FindPin(TEXT("Deactivated")))
-			{
-				Content->bShowDeactivationPins = false;       // satisfy the method's already-shown guard
-				Content->EnsureDeactivationPinsForAutowire(); // creates Deactivate input + Deactivated output, re-sets flag
-			}
-		}
-		else if (UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(Node))
-		{
-			if (EntryNode->bShowDeactivationPins && !EntryNode->FindPin(TEXT("Deactivated")))
-			{
-				EntryNode->CreatePin(EGPD_Output, TEXT("QuestDeactivated"), TEXT("Deactivated"));
-			}
-		}
-
-		if (UQuestlineNode_Step* Step = Cast<UQuestlineNode_Step>(Node))
-		{
-			Step->RefreshOutcomePins();   // <- DiscoverObjectivePaths(ObjectiveClass), restored from the row
-		}
-		else if (UQuestlineNode_LinkedQuestline* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
-		{
-			Linked->RebuildOutcomePinsFromLinkedGraph();   // <- linked asset on disk (LinkedGraph restored)
-		}
-		else if (UQuestlineNode_Quest* Quest = Cast<UQuestlineNode_Quest>(Node))
-		{
-			Quest->RebuildOutcomePinsFromInnerGraph();   // <- inner Exits; inner graph already refreshed (deeper-first)
-		}
-		else if (UQuestlineNode_Entry* Entry = Cast<UQuestlineNode_Entry>(Node))
-		{
-			Entry->RefreshOutcomePins();   // <- restored IncomingSignals; BuildDisambiguatedPinName regenerates names
-		}
-		else if (UQuestlineNode_PrerequisiteAnd* And = Cast<UQuestlineNode_PrerequisiteAnd>(Node))
-		{
-			And->SyncConditionPins();   // rebuild Condition_N pins to the restored ConditionPinCount
-		}
-		else if (UQuestlineNode_PrerequisiteOr* Or = Cast<UQuestlineNode_PrerequisiteOr>(Node))
-		{
-			Or->SyncConditionPins();
+			QuestNode->RefreshPinsFromData();
 		}
 	}
 }

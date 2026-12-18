@@ -18,11 +18,14 @@ Python 3, no dependencies. Four commands in the editor console, then one in a te
 the first one is not optional, for two reasons given below.
 
 ```
-SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_Control      --in-place=/Game/SplitTest/QL_SplitProbe --apply --delete-orphans
-SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_Control      --in-place=/Game/SplitTest/QL_SplitProbe
-SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_MoveLegal    --in-place=/Game/SplitTest/QL_SplitProbe
-SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_ClassChange  --in-place=/Game/SplitTest/QL_SplitProbe
+SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_Control      --in-place=/Game/SplitTest/QL_SplitProbe --format=TSV --apply --delete-orphans
+SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_Control      --in-place=/Game/SplitTest/QL_SplitProbe --format=TSV
+SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_MoveLegal    --in-place=/Game/SplitTest/QL_SplitProbe --format=TSV
+SimpleQuest.ImportQuestline <ExportDir>/PlanSplit_ClassChange  --in-place=/Game/SplitTest/QL_SplitProbe --format=TSV
 ```
+
+`<ExportDir>` is the absolute path of the project's `Saved/QuestExport` folder. The fixtures are TSV files and this
+project's default import format is JSON, hence `--format=TSV`.
 
 ```
 python capture_resolver_baseline.py compare   # diff against the recording  (exit 0 = IDENTICAL)
@@ -50,17 +53,17 @@ banking a bad recording. Both refusals name the fix.
 
 ## Regenerating the fixtures
 
-`Saved/` is gitignored, so the fixture folders are **not** in the repository — the generators are, and the fixtures come
-back from them. The chain runs:
+`Saved/` is gitignored, so the fixture folders are **not** in the repository. What is tracked is the root they grow from,
+the probe's own export in `QL_SplitProbe/` beside these scripts, and the generators that turn it into fixtures under
+`Saved/QuestExport/`. Run them in this order, from any folder:
 
 ```
-Content/SplitTest/QL_SplitProbe.uasset
-  -> SimpleQuest.ExportQuestline    -> Saved/QuestExport/QL_SplitProbe
-     -> make_split_fixtures.py      -> PlanSplit_Control          (unmodified; the baseline's clean case)
+QL_SplitProbe/                      (tracked: the probe's definition)
+  -> make_split_fixtures.py         -> PlanSplit_Control          (unmodified; the baseline's clean case)
                                        PlanSplit_ClassChange      (a row names a different real node class)
                                        PlanSplit_Move             (relocation leaving links across the boundary)
-        -> make_legal_move_fixture.py  -> PlanSplit_MoveLegal     (same relocation, wiring restated)
-        -> make_child_fixtures.py      -> PlanChild_Add / _Remove / _Silent
+     -> make_legal_move_fixture.py  -> PlanSplit_MoveLegal        (same relocation, wiring restated)
+     -> make_child_fixtures.py      -> PlanChild_Add / _Remove / _Silent
 ```
 
 The baseline records the first, second and fourth of those. `PlanSplit_Move` is the known-bad counterpart the
@@ -70,6 +73,32 @@ export to probe plan ordering.
 Each generator's docstring says what its fixture proves. The child fixtures are worth reading before editing any of
 them — `PlanChild_Silent` exists to prove a **negative**, that a source which simply omits a property does not delete
 authored content, and a fixture set covering only add and remove would never notice if that guard broke.
+
+### Restoring the probe
+
+`/Content/` is gitignored as well, so a fresh clone has the probe's export but not the probe. Rebuild it from the export:
+
+```
+SimpleQuest.ImportQuestline <Project>/Scripts/ResolverVerification/QL_SplitProbe /Game/SplitTest --format=TSV
+```
+
+The console's create form always adds `_RT` to the new asset's name, so this makes `/Game/SplitTest/QL_SplitProbe_RT`.
+Rename it to `QL_SplitProbe`. The probe has no Questline ID, so the rename is the only fix-up. Delete any other
+`QL_SplitProbe_RT` first, such as one an earlier `SimpleQuest.RoundTrip` left behind, wherever it is in the project. A
+questline with no ID takes its name as its ID, so two assets with that name fail to compile, and in the same folder the
+create refuses outright.
+
+### Changing the probe
+
+Reset the probe with the first harness command, make the change, then export it over its tracked folder:
+
+```
+SimpleQuest.ExportQuestline /Game/SplitTest/QL_SplitProbe <Project>/Scripts/ResolverVerification/QL_SplitProbe --format=TSV
+```
+
+`<Project>` is the project folder's absolute path; the console accepts the spaces in it. Then regenerate the fixtures,
+record a new baseline, and commit the export and the baseline together. An export of an unchanged probe rewrites the
+folder byte for byte, so `git status` showing nothing changed there confirms the asset still matches its definition.
 
 ### Synthetic node keys
 
@@ -83,6 +112,7 @@ real exported GUIDs:
 
 ```
 FEEDFACE000040008000000000000001    make_legal_move_fixture.py - the invented exit
+FEEDFACE000040008000000000000002    make_child_fixtures.py - the added XP reward
 ```
 
 Increment the last digit for the next one. Only the 32-hex-character shape is required — `FGuid` is four `uint32`s and
@@ -95,11 +125,11 @@ derived from a re-export of it.
 
 Worth knowing before trusting a green run:
 
-- **Three fixtures, 33 lines.** It is a tripwire, not a proof.
+- **Three fixtures.** It is a tripwire, not a proof.
 - **Only `SimpleQuest.ImportQuestline`.** Export, `DumpCompiled` and the round-trip harness are not observed. In
   particular `DumpCompiled` reports its node count only in its log line and never in the file it writes, so a change
   there is invisible to any file comparison.
 - **Nothing that fails silently.** `GEngine->Exec` on an unregistered console command returns without complaint, so a
   change that drops a command registration passes both this harness and the automation tests.
-- **The probe asset is not in the repository.** `/Content/` is gitignored, so `QL_SplitProbe` — the root of the chain
-  above — travels with the working copy, not the clone.
+- **The probe asset is not in the repository, only its export.** A fresh clone rebuilds the asset first, as described
+  under "Restoring the probe".

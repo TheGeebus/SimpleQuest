@@ -95,7 +95,7 @@ bool FQuestCompile_RecompileDoesNotDirty::RunTest(const FString& Parameters)
 	Fixture.Package->SetDirtyFlag(false);
 
 	TestTrue(TEXT("Second compile succeeds"), Compile(Fixture.Graph));
-	TestFalse(TEXT("Recompiling an unchanged graph leaves the package clean"), Fixture.Package->IsDirty());
+	TestFalse(TEXT("Recompiling an unchanged graph dirties the package"), Fixture.Package->IsDirty());
 
 	return true;
 }

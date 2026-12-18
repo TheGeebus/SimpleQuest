@@ -27,17 +27,34 @@ UClass* ResolveQuestBundleClass(const FString& ClassName);
 bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value);
 
 /**
+ * RestoreQuestCell for an import, which also has to SAY what became of the cell. Adds a warning to OutWarnings for a value
+ * that didn't read as its property's type, and one for each tag the written value holds that the project doesn't
+ * register - kept, the way loading an asset keeps one. Creating a questline and planning a re-import both write through
+ * here, so the two report the same cells in the same words.
+ */
+bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, const FString& RowKey,
+	const FString& Column, TArray<FString>& OutWarnings);
+
+/**
+ * Whether a bundle column describes the ROW rather than a property on it: "class" and "struct" name the type the row
+ * rebuilds as, "graph" places a node, and "index" orders a child in its owner's array. Writing a row and comparing one
+ * must skip the same set, so both ask here - a column one skips and the other doesn't gets reported as matching nothing.
+ */
+bool IsQuestStructuralColumn(const FString& Column);
+
+/**
  * Restore a row's cells onto any reflected layout - a UObject's class or a script struct's contents. The UObject
  * overload forwards here; the split exists because an FInstancedStruct's contents are a child row exactly as a
- * subobject's are, and only the container type differs.
+ * subobject's are, and only the container type differs. OutWarnings gets what RestoreQuestCellForImport reports, and is
+ * required so that no caller can write a row without hearing what didn't land.
  */
-void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuestDataRow& Row);
+void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuestDataRow& Row, TArray<FString>& OutWarnings);
 
 /**
  * Apply every cell in Row to Target's matching UPROPERTY by column name. Skips structural columns and any column with no
  * matching property, so a stale table column cannot abort an import.
  */
-void RestoreQuestRowProperties(UObject* Target, const FQuestDataRow& Row);
+void RestoreQuestRowProperties(UObject* Target, const FQuestDataRow& Row, TArray<FString>& OutWarnings);
 
 /**
  * Re-express an incoming cell in the SAME typed form a live property produces, so the two can be compared meaningfully.

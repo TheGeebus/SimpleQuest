@@ -38,6 +38,7 @@ public:
 	 * existing wiring.
 	 */
 	void RefreshOutcomePins();
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPin(); RefreshOutcomePins(); }
 
 	/**
 	 * Computes the disambiguated output pin name for an exposed spec given all exposed specs on this Entry. Public so the compiler
@@ -56,6 +57,8 @@ public:
 	void ImportOutcomePinsFromParent();
 
 private:
+	/** Makes the Deactivated pin follow bShowDeactivationPins; turned off, it's removed if unwired and kept as a stale pin if wired. */
+	void SyncDeactivationPin();
 	
 	/**
 	 * True if this pin is a spec-generated incoming signal pin on the Entry node. Spec pins are the QuestOutcome category outputs;

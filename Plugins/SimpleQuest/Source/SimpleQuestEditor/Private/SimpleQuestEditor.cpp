@@ -4,6 +4,7 @@
 #include "SimpleQuestEditor.h"
 #include "AssetTypes/QuestlineGraphAssetTypeActions.h"
 #include "AssetToolsModule.h"
+#include "Toolkit/QuestGraphEditing.h"
 #include "Modules/ModuleManager.h"
 #include "EdGraphUtilities.h"
 #include "GameplayTagRedirectors.h"
@@ -302,6 +303,7 @@ void FSimpleQuestEditor::StartupModule()
 	FAssetRegistryModule& ARModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 	IAssetRegistry& AR = ARModule.Get();
 	
+	AssetDuplicateHandle = UQuestlineGraph::OnAuthoredGraphDuplicated.AddStatic(&FQuestGraphEditing::RemapDuplicatedAsset);
 	// Always subscribe - OnFilesLoaded fires when async loading finishes, whenever that is. If the AR is already done loading
 	// when we subscribe, the delegate will not fire, so we also call immediately as a fallback for that case.
 	AR.OnFilesLoaded().AddRaw(this, &FSimpleQuestEditor::RegisterTagsFromAssetRegistry);
@@ -681,6 +683,7 @@ void FSimpleQuestEditor::ShutdownModule()
 {
 	FEditorDelegates::MapChange.RemoveAll(this);
 
+	UQuestlineGraph::OnAuthoredGraphDuplicated.Remove(AssetDuplicateHandle);
 	FQuestDataFormatRegistry::Get().Reset();
 
 	if (PIEDebugChannel.IsValid())

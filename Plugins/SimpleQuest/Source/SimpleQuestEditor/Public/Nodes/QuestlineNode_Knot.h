@@ -19,6 +19,7 @@ public:
 	virtual bool CanDuplicateNode() const override { return true; }
 	virtual void AutowireNewNode(UEdGraphPin* FromPin) override;
 	FName GetEffectiveCategory() const;
+	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncPinCategoryFromLinks(); }
 	virtual void NodeConnectionListChanged() override;
 	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
 

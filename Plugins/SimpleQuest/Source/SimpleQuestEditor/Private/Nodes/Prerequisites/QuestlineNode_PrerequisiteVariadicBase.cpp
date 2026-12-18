@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 Greg Bussell
+// Copyright (c) 2026 Greg Bussell
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
@@ -30,6 +30,7 @@ void UQuestlineNode_PrerequisiteVariadicBase::AllocateDefaultPins()
 void UQuestlineNode_PrerequisiteVariadicBase::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
 	Super::GetNodeContextMenuActions(Menu, Context);
+	if (!CanEditInGraph(this) || Context->bIsDebugging) return;
 
 	// The tooltip names the node by its title ("this AND node"), so one set of entries serves both leaves.
 	const FString NodeTitle = GetNodeTitle(ENodeTitleType::MenuTitle).ToString();
@@ -62,6 +63,7 @@ void UQuestlineNode_PrerequisiteVariadicBase::GetNodeContextMenuActions(UToolMen
 
 void UQuestlineNode_PrerequisiteVariadicBase::AddConditionPin()
 {
+	if (!CanEditInGraph(this)) return;
 	// One undo step for every caller (the menu entry, the + button). Modify() comes before the count changes, because undo
 	// restores the node as it stood at its first Modify() in the transaction; the pin sync's own Modify() would capture the
 	// new count alongside the old pins.
@@ -82,7 +84,7 @@ void UQuestlineNode_PrerequisiteVariadicBase::SyncConditionPins()
 
 void UQuestlineNode_PrerequisiteVariadicBase::RemoveConditionPin(UEdGraphPin* PinToRemove)
 {
-	if (ConditionPinCount <= MinConditionPins || !PinToRemove) return;
+	if (!CanEditInGraph(this) || ConditionPinCount <= MinConditionPins || !PinToRemove) return;
 
 	const TArray<FName> OldNames = MakeConditionPinNames(ConditionPinCount);
 

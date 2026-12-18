@@ -27,6 +27,13 @@ UClass* ResolveQuestBundleClass(const FString& ClassName);
 bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value);
 
 /**
+ * Whether a bundle column describes the ROW rather than a property on it: "class" and "struct" name the type the row
+ * rebuilds as, "graph" places a node, and "index" orders a child in its owner's array. Writing a row and comparing one
+ * must skip the same set, so both ask here - a column one skips and the other doesn't gets reported as matching nothing.
+ */
+bool IsQuestStructuralColumn(const FString& Column);
+
+/**
  * Restore a row's cells onto any reflected layout - a UObject's class or a script struct's contents. The UObject
  * overload forwards here; the split exists because an FInstancedStruct's contents are a child row exactly as a
  * subobject's are, and only the container type differs.

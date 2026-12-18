@@ -179,8 +179,14 @@ static bool RestoreArrayCell(const FProperty* Prop, void* ValuePtr, const FQuest
 	return false;
 }
 
-// Apply every cell in Row to Target's matching UPROPERTY by column name. Skips structural columns (key/class/graph)
-// and any column with no matching property (defensive - a stale table column shouldn't abort the import).
+bool IsQuestStructuralColumn(const FString& Column)
+{
+	return Column == TEXT("class") || Column == TEXT("struct") || Column == TEXT("graph") || Column == TEXT("index");
+}
+
+// Apply every cell in Row to Target's matching UPROPERTY by column name. Skips structural columns (see
+// IsQuestStructuralColumn) and any column with no matching property (defensive - a stale table column shouldn't abort
+// the import).
 void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuestDataRow& Row)
 {
 	if (!Layout || !Memory) return;
@@ -188,9 +194,8 @@ void RestoreQuestRowProperties(const UStruct* Layout, void* Memory, const FQuest
 	for (const TPair<FString, FQuestDataValue>& Cell : Row.Cells)
 	{
 		const FString& Col = Cell.Key;
-		// Structural cells, never properties: "class"/"struct" name the type the row reconstructs as, "graph" and
-		// "index" place it. All are read by the caller before it ever gets here.
-		if (Col == TEXT("class") || Col == TEXT("struct") || Col == TEXT("graph") || Col == TEXT("index")) continue;
+		// Structural cells, never properties. All are read by the caller before it ever gets here.
+		if (IsQuestStructuralColumn(Col)) continue;
 		FProperty* Prop = Layout->FindPropertyByName(FName(*Col));
 		if (!Prop) continue;
 		// RestoreQuestCell types the value against the property (structured providers write typed fields directly; string-

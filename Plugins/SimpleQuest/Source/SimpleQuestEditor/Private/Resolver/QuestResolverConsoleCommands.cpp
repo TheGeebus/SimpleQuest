@@ -235,6 +235,12 @@ static void ImportQuestlineCmd(const TArray<FString>& Args)
 
 		if (!bApply)
 		{
+			// Said in words when there is nothing to do, as the apply branch below says it. The summary's zero counts carry
+			// the same fact, but this is the line a designer acts on by stopping, and Scripts/ResolverVerification checks for it.
+			if (Outcome.Plan.IsNoOp())
+			{
+				UE_LOG(LogSimpleQuestResolver, Log, TEXT("ImportQuestline: the asset already matches the source - a re-import would change nothing."));
+			}
 			return;   // planning is the default; mutating is opted into
 		}
 

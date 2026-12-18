@@ -47,7 +47,7 @@ void DiffQuestContainerAgainstRow(const UStruct* Layout, const void* Container, 
 		const FString& Column = Cell.Key;
 		// Structural - describes the row, not a property. "index" is the child's position in its owner's array: real
 		// meaning, but not a property OF the child, and diffing it as one would report a reorder as a value edit.
-		if (Column == TEXT("class") || Column == TEXT("graph") || Column == TEXT("index")) continue;
+		if (IsQuestStructuralColumn(Column)) continue;
 
 		FProperty* Prop = PropByAuthoredName.FindRef(Column);
 		if (!Prop)

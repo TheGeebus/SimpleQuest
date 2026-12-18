@@ -2624,4 +2624,24 @@ bool FQuestResolver_EnumeratedColumnsUseAuthoredNames::RunTest(const FString& Pa
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestResolver_StructColumnIsStructural, "SimpleQuest.Resolver.Plan.StructColumnIsStructural", TestFlags)
+bool FQuestResolver_StructColumnIsStructural::RunTest(const FString& Parameters)
+{
+	// A decomposed struct's row names its type in a "struct" cell, the way an object's row names its class in "class".
+	// Both describe the row, not a property on it, so comparing the row against a live struct must not report the cell
+	// as a column that matches nothing. Writing a row always skipped it; comparing one did not, and warned once per
+	// struct row on every in-place plan. Any layout shows it, so the test uses this file's own row struct.
+	FQuestResolverTestRow Live;
+	FQuestDataRow Row;
+	Row.Key = TEXT("Owner/Rewards[0]/Payload");
+	Row.Cells.Add(TEXT("struct"), FQuestDataValue::MakeString(TEXT("QuestResolverTestRow")));
+
+	FQuestNodePlanEntry Entry;
+	FQuestInPlacePlan Plan;
+	DiffQuestContainerAgainstRow(FQuestResolverTestRow::StaticStruct(), &Live, Row, FString(), Entry, Plan);
+
+	TestEqual(TEXT("Unmatched-column warnings for a struct row's type cell"), Plan.Warnings.Num(), 0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

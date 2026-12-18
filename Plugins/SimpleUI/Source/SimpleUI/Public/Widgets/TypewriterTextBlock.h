@@ -141,9 +141,9 @@ public:
     float GetCurrentDisplayProgress() const;
 
     /**
-     * Insert text at a specific position in the queue. Clamps Index to [0, Num()]. If the widget is idle and
-     * the new text lands at index 0, starts displaying. Existing in-flight display is unaffected unless Index
-     * is 0 AND the widget is idle — explicit interrupt is still QueueText(..., bInterruptQueue=true).
+     * Insert text at a position in the queue. While a line is playing, it keeps index 0
+     * and the insertion index is clamped to [1, Num()]. When idle the range is [0, Num()].
+     * Inserting at 0 while idle starts playback. Use QueueText with bInterruptQueue to interrupt.
      *
      * Empty InText is a no-op (matches QueueText / QueueTexts contract).
      */

@@ -64,6 +64,24 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Quest work now follows the placement and run that started it.**
+  Ending or restarting a run inside a callback cancels its remaining work.
+  A retired Objective cannot advance its replacement. The current
+  Objective's native delegates still reach the Step. Reacquire the live
+  Objective after a load. Give All preserves the configured order, and
+  resetting one placement leaves other contributions to a fact intact.
+  For a new game, `ResetQuestState` clears shared facts too. For a
+  quest-only reset, C++ callers can use `ResetQuestsOnly`.
+
+- **Save format v3 records the owner of quest progress and pending work.**
+  Custom capture hooks should use `GetNodeSaveKey` on the registered node.
+  Old GUID keys are accepted during capture only when unambiguous.
+  Check `TryCaptureWithoutAdvancing` or use `TryPrepareSave` when other
+  serializers can change quest state. Write only on `Captured`. Discard
+  the buffer on `Busy` or `Unavailable`. A rejected restore at the manager
+  prevents writes across slots until a successful restore or explicit reset.
+  See [Extending SimpleQuest](Docs/Extending.md) for adapter guidance.
+
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
   right-click menu now puts the comment around the selected nodes, as the C
   key does. Only with nothing selected does it place the comment where you

@@ -730,6 +730,9 @@ private:
 	 */
 	void UnwireStepTriggerSubscriptions(FGameplayTag StepTag);
 
+	struct FContinuation;
+	FContinuation* ActiveStart = nullptr;
+
 	/** What one run teardown did, for its summary log line and for tests. */
 	struct FQuestRunTeardownTally
 	{

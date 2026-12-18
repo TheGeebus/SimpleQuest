@@ -429,21 +429,38 @@ struct FEditorScenario : FEntryGraph
 					}
 					if (!bOutcomeToDeactivate) return true;
 
-					return WithEntryTestWorld(Verify, [&](UGameInstance&, UWorld& World)
+					const auto Play = [&](bool bCancel)
 					{
-						const auto Active = [&](const TCHAR* Path)
+						return WithEntryTestWorld(Verify, [&](UGameInstance& Game, UWorld& World)
 						{
-							const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(
-								FName(Imported->GetCompiledIdentityTag().ToString() + TEXT(".") + Path), false);
-							return USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(&World, Tag);
-						};
-						USimpleQuestBlueprintLibrary::StartQuestline(&World, Imported.Get());
-						if (!Verify.TestTrue(TEXT("B starts the imported objective"), CompleteInstance(Active(TEXT("SecondSource.Work")), Solved)
-							&& Active(TEXT("Receiver.StopOnOutcome")))) return false;
-						return Verify.TestTrue(TEXT("A stops the objective and still starts its ordinary target"),
-							CompleteInstance(Active(TEXT("FirstSource.Work")), Solved) && !Active(TEXT("Receiver.StopOnOutcome"))
-							&& Active(TEXT("Receiver.Target")));
-					});
+							using API = USimpleQuestBlueprintLibrary;
+							const auto Tag = [&](const TCHAR* Path)
+							{
+								return FGameplayTag::RequestGameplayTag(
+									FName(Imported->GetCompiledIdentityTag().ToString() + TEXT(".") + Path), false);
+							};
+							const auto Active = [&](const TCHAR* Path) { return API::GetActiveObjectiveForTag(&World, Tag(Path)); };
+							API::StartQuestline(&World, Imported.Get());
+							if (!Verify.TestTrue(TEXT("B starts the imported objective"), CompleteInstance(Active(TEXT("SecondSource.Work")), Solved)
+								&& Active(TEXT("Receiver.StopOnOutcome")))) return false;
+							if (!bCancel)
+								return Verify.TestTrue(TEXT("A stops the objective and still starts its ordinary target"),
+									CompleteInstance(Active(TEXT("FirstSource.Work")), Solved) && !Active(TEXT("Receiver.StopOnOutcome"))
+									&& Active(TEXT("Receiver.Target")));
+
+							auto* Bus = Game.GetSubsystem<USignalSubsystem>();
+							TStrongObjectPtr<UQuestEditingStartObserver> Stop(NewObject<UQuestEditingStartObserver>());
+							TStrongObjectPtr<UQuestEditingStartObserver> Next(NewObject<UQuestEditingStartObserver>());
+							bool bStopped = false;
+							Stop->FirstStart = [&] { bStopped = true; API::EndQuestlineRun(&World, Imported.Get()); };
+							Bus->SubscribeMessage(Tag(TEXT("Receiver.StopOnOutcome")), Stop.Get(), &UQuestEditingStartObserver::CancelAtDeactivation);
+							Bus->SubscribeMessage(Tag(TEXT("Receiver.Target")), Next.Get(), &UQuestEditingStartObserver::Observe);
+							CompleteInstance(Active(TEXT("FirstSource.Work")), Solved);
+							return Verify.TestTrue(TEXT("Stopping the named route suppresses its next target and Started"),
+								bStopped && !Active(TEXT("Receiver.Target")) && Next->Starts == 0);
+						});
+					};
+					return Play(false) && Play(true);
 				}
 
 				const bool bA = PlaysEntryRoute(Verify, *Imported, Solved, true, true, FString(), nullptr, true);

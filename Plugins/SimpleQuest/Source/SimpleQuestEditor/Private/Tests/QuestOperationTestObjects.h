@@ -99,6 +99,7 @@ public:
 	UFUNCTION()
 	void OnFactRemoved(FGameplayTag Fact) { RemovedFacts.Add(Fact); }
 
+	void CancelAtDeactivation(FGameplayTag, const FQuestDeactivatedEvent&) { RunOnce(); }
 	FQuestDeactivatedEvent LastDeactivation;
 	void ObserveDeactivation(FGameplayTag, const FQuestDeactivatedEvent& Event) { LastDeactivation = Event; }
 

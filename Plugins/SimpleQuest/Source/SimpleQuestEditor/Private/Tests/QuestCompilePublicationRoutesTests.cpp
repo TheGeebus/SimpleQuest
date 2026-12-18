@@ -4,6 +4,7 @@
 
 #include "Tests/QuestGraphFixture.h"
 #include "Tests/QuestOperationTestObjects.h"
+#include "Tests/QuestPlacementFixture.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
@@ -297,6 +298,12 @@ struct FEditorScenario : FEntryGraph
 
 		if (bOutcomeToDeactivate)
 		{
+			QuestCompilePublicationTests::SetReplay(*Fixture.Graph, true);
+			auto* Tail = AddNode<UQuestlineNode_Step>(*Root);
+			Tail->ObjectiveClass = UCountingQuestObjective::StaticClass();
+			Tail->NodeLabel = FText::FromString(TEXT("Tail"));
+			if (!Verify.TestTrue(TEXT("The same source has a later Any Outcome branch"),
+				Wire(First, TEXT("Any Outcome"), Tail))) return false;
 			auto* Stop = AddNode<UQuestlineNode_Step>(*Inner);
 			Stop->ObjectiveClass = UCountingQuestObjective::StaticClass();
 			Stop->NodeLabel = FText::FromString(TEXT("StopOnOutcome"));
@@ -446,18 +453,30 @@ struct FEditorScenario : FEntryGraph
 							if (!bCancel)
 								return Verify.TestTrue(TEXT("A stops the objective and still starts its ordinary target"),
 									CompleteInstance(Active(TEXT("FirstSource.Work")), Solved) && !Active(TEXT("Receiver.StopOnOutcome"))
-									&& Active(TEXT("Receiver.Target")));
+									&& Active(TEXT("Receiver.Target")) && Active(TEXT("Tail")));
 
 							auto* Bus = Game.GetSubsystem<USignalSubsystem>();
 							TStrongObjectPtr<UQuestEditingStartObserver> Stop(NewObject<UQuestEditingStartObserver>());
 							TStrongObjectPtr<UQuestEditingStartObserver> Next(NewObject<UQuestEditingStartObserver>());
+							TStrongObjectPtr<UQuestEditingStartObserver> Later(NewObject<UQuestEditingStartObserver>());
+							Bus->SubscribeMessage(Tag(TEXT("Tail")), Later.Get(), &UQuestEditingStartObserver::Observe);
 							bool bStopped = false;
 							Stop->FirstStart = [&] { bStopped = true; API::EndQuestlineRun(&World, Imported.Get()); };
 							Bus->SubscribeMessage(Tag(TEXT("Receiver.StopOnOutcome")), Stop.Get(), &UQuestEditingStartObserver::CancelAtDeactivation);
 							Bus->SubscribeMessage(Tag(TEXT("Receiver.Target")), Next.Get(), &UQuestEditingStartObserver::Observe);
 							CompleteInstance(Active(TEXT("FirstSource.Work")), Solved);
-							return Verify.TestTrue(TEXT("Stopping the named route suppresses its next target and Started"),
+							Verify.TestTrue(TEXT("Stopping a nested Entry also stops the outer Any Outcome branch"),
+								!Active(TEXT("Tail")) && Later->Starts == 0);
+							Verify.TestTrue(TEXT("Stopping the named route suppresses its next target and Started"),
 								bStopped && !Active(TEXT("Receiver.Target")) && Next->Starts == 0);
+
+							API::StartQuestline(&World, Imported.Get());
+							return Verify.TestTrue(TEXT("A fresh run in the same world resumes both routes once"),
+								CompleteInstance(Active(TEXT("SecondSource.Work")), Solved)
+								&& Active(TEXT("Receiver.StopOnOutcome"))
+								&& CompleteInstance(Active(TEXT("FirstSource.Work")), Solved)
+								&& !Active(TEXT("Receiver.StopOnOutcome")) && Active(TEXT("Receiver.Target"))
+								&& Active(TEXT("Tail")) && Next->Starts == 1 && Later->Starts == 1);
 						});
 					};
 					return Play(false) && Play(true);

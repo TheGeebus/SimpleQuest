@@ -10,5 +10,11 @@ class UQuestEditingTestNode : public UQuestlineNode_Step
 {
 	GENERATED_BODY()
 public:
+    TWeakObjectPtr<UObject> ExternalTarget;
+    mutable int32 Jumps = 0;
+    bool CanJumpToDefinition() const override { return ExternalTarget.IsValid(); }
+    UObject* GetJumpTargetForDoubleClick() const override { return ExternalTarget.Get(); }
+    void JumpToDefinition() const override { ++Jumps; }
+
 	virtual bool CanDuplicateNode() const override { return false; }
 };

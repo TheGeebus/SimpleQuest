@@ -276,6 +276,7 @@ private:
 	bool CanNavigateForward() const;
 
 	/** True when a history entry can still be shown: see FSimpleQuestEditorUtilities::IsGraphReachableFromRoot. */
+	bool TryNavigateToGraph(UEdGraph* Graph);
 	bool CanShowHistoryEntry(const TWeakObjectPtr<UEdGraph>& Entry) const;
 
 	/** Logs, at Verbose, a history entry that Back or Forward passed over because it can't be shown. */
@@ -291,7 +292,7 @@ private:
 	TWeakObjectPtr<UEdGraphNode> CrossAssetBackNode;
 	int32 CrossAssetArrivalDepth = 0;
 	void RememberLinkedLocation(UQuestlineGraph* Target, UEdGraphNode* TargetNode, UEdGraphNode* CallSite);
-	void NavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode = nullptr, UEdGraphNode* CallSite = nullptr);
+	bool TryNavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode = nullptr, UEdGraphNode* CallSite = nullptr);
 	bool bIsNavigatingHistory = false;
 
 	bool bSuppressDirtyOnGraphChange = false;					// set true across RefreshAllNodeWidgets — a compile-triggered

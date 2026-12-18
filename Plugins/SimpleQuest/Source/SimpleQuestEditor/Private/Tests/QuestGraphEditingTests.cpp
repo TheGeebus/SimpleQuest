@@ -670,7 +670,20 @@ bool FQuestGraphMixedEditing::RunTest(const FString& Parameters)
 	TestFalse(TEXT("A dropped wire cannot change the other asset"), Schema->TryCreateConnection(Here, There));
 	TestFalse(TEXT("Target pin in other asset retains its state"), There->LinkedTo.Contains(Here));
 	if (There->LinkedTo.Contains(Here)) Here->BreakLinkTo(There);
-	// The same target already reachable by double-click must be reachable by the native navigation command.
+	// A definition in another asset belongs to the extension. The toolkit must not swallow the command.
+    Unique->ExternalTarget = GraphB;
+    FocusView(*View);
+    View->ClearSelectionSet();
+    View->SetNodeSelection(Unique, true);
+    FMenuSnapshot External;
+    if (!TestTrue(TEXT("Read external definition menu"), External.Read(*View, Unique))) return false;
+    const auto Definition = FGraphEditorCommands::Get().GoToDefinition.ToSharedRef();
+    TestTrue(TEXT("Execute Go To Definition on the extension"),
+        External.Commands && External.Commands->TryExecuteAction(Definition));
+    TestEqual(TEXT("The extension owns its foreign definition exactly once"), Unique->Jumps, 1);
+    TestTrue(TEXT("Foreign graph stays in its original editor"),
+        SGraphEditor::FindGraphEditorForGraph(GraphB) == Other);
+    // The same target already reachable by double-click must be reachable by the native navigation command.
 	FGraphNodeCreator<UQuestlineNode_Quest> InnerCreator(*Graph);
 	auto* Nested = InnerCreator.CreateNode();
 	InnerCreator.Finalize();

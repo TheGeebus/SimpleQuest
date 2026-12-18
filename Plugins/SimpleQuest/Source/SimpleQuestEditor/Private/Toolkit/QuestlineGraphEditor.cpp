@@ -1862,7 +1862,7 @@ void FQuestlineGraphEditor::OnOutlinerItemNavigate(TSharedPtr<FQuestlineOutliner
     if (!Item->Node)
     {
         if (Item->ItemType != EOutlinerItemType::LinkedGraph || !Item->SourceGraph) return;
-        NavigateToLinkedAsset(Item->SourceGraph);
+        TryNavigateToLinkedAsset(Item->SourceGraph);
         return;
     }
 
@@ -1890,14 +1890,15 @@ void FQuestlineGraphEditor::OnOutlinerItemNavigate(TSharedPtr<FQuestlineOutliner
         return;
     }
 
-    NavigateToLinkedAsset(HostAsset, Location.EdNode);
+    TryNavigateToLinkedAsset(HostAsset, Location.EdNode);
 }
 
-void FQuestlineGraphEditor::NavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode, UEdGraphNode* CallSite)
+bool FQuestlineGraphEditor::TryNavigateToLinkedAsset(UQuestlineGraph* Target, UEdGraphNode* TargetNode, UEdGraphNode* CallSite)
 {
     UAssetEditorSubsystem* Editors = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
-    if (!Editors || !Target || Target == QuestlineGraph || !Editors->OpenEditorForAsset(Target)) return;
+    if (!Editors || !Target || Target == QuestlineGraph || !Editors->OpenEditorForAsset(Target)) return false;
     RememberLinkedLocation(Target, TargetNode, CallSite);
+    return true;
 }
 
 void FQuestlineGraphEditor::RememberLinkedLocation(UQuestlineGraph* Target, UEdGraphNode* TargetNode, UEdGraphNode* CallSite)
@@ -1932,7 +1933,12 @@ void FQuestlineGraphEditor::AddGraphEditorPinActionsToContextMenu(FToolMenuSecti
 
 void FQuestlineGraphEditor::NavigateTo(UEdGraph* Graph)
 {
-    if (!CanShowHistoryEntry(Graph)) return;
+    TryNavigateToGraph(Graph);
+}
+
+bool FQuestlineGraphEditor::TryNavigateToGraph(UEdGraph* Graph)
+{
+    if (!CanShowHistoryEntry(Graph)) return false;
     const bool bAlreadyCurrent = !GraphBackwardStack.IsEmpty() && GraphBackwardStack.Last().Get() == Graph;
     if (!bAlreadyCurrent)
     {
@@ -1947,6 +1953,7 @@ void FQuestlineGraphEditor::NavigateTo(UEdGraph* Graph)
     {
         Tabs->TryInvokeTab(GraphViewportTabId);
     }
+    return true;
 }
 
 void FQuestlineGraphEditor::ShowGraph(UEdGraph* Graph)
@@ -2095,14 +2102,11 @@ void FQuestlineGraphEditor::OnNodeDoubleClicked(UEdGraphNode* Node)
 {
     if (!Node || !Node->CanJumpToDefinition()) return;
     UObject* Target = Node->GetJumpTargetForDoubleClick();
-    if (auto* Graph = Cast<UEdGraph>(Target)) NavigateTo(Graph);
-    else if (auto* Asset = Cast<UQuestlineGraph>(Target)) NavigateToLinkedAsset(Asset, nullptr, Node);
-    else
-    {
-        // The node owns its definition action. Only remember a return path if
-        // that action actually opened the linked questline in its own editor.
-        Node->JumpToDefinition();
-        if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
-            RememberLinkedLocation(Linked->LinkedGraph.Get(), nullptr, Node);
-    }
+    if (auto* Graph = Cast<UEdGraph>(Target); Graph && TryNavigateToGraph(Graph)) return;
+    if (auto* Asset = Cast<UQuestlineGraph>(Target); Asset && TryNavigateToLinkedAsset(Asset, nullptr, Node)) return;
+
+    // A definition outside this toolkit belongs to the node, including foreign UEdGraphs.
+    Node->JumpToDefinition();
+    if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
+        RememberLinkedLocation(Linked->LinkedGraph.Get(), nullptr, Node);
 }

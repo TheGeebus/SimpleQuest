@@ -1,4 +1,4 @@
-# Contributing to SimpleQuest
+[# Contributing to SimpleQuest
 
 Thanks for considering it. SimpleQuest is a solo-maintained project, and contributions are genuinely welcome - with the caveat that a small project has a small review budget, so the most useful thing you can do before writing code is talk to me about it.
 
@@ -142,3 +142,4 @@ If you're using SimpleQuest in a project, I'd like to hear about it even if you 
 Thanks again for considering a contribution and honestly just for building with it. I hope it helps to bring your visions to life.
 
 *- TheGeebus*
+](https://redratinhat.com/)

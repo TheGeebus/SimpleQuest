@@ -1024,10 +1024,10 @@ class FQuestGiveKeepsItsSession : public FAutomationTestBase
 {
 public:
 	using FAutomationTestBase::FAutomationTestBase;
-	bool RunVariant(const FString& Scenario);
+	bool RunVariant(const FString& Scenario, bool bReplay = false);
 };
 
-bool FQuestGiveKeepsItsSession::RunVariant(const FString& Scenario)
+bool FQuestGiveKeepsItsSession::RunVariant(const FString& Scenario, bool bReplay)
 {
 	using namespace QuestCompilePublicationTests;
 	const bool bCancelOther = Scenario == TEXT("CancelOtherPlacement");
@@ -1047,6 +1047,7 @@ bool FQuestGiveKeepsItsSession::RunVariant(const FString& Scenario)
 		for (UQuestlineGraph* Parent : {A.Graph, B.Graph})
 		{
 			Parent->SetQuestlineID(UniqueName());
+			if (bReplay) SetReplay(*Parent, true);
 			auto& Root = *Parent->QuestlineEdGraph;
 			auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(Root);
 			Placement->NodeLabel = INVTEXT("Placement");
@@ -1150,6 +1151,68 @@ bool FQuestGiveKeepsItsSession::RunVariant(const FString& Scenario)
 			TestEqual(TEXT("The captured placement contains exactly the accepted lifecycle facts"), Snapshot.WorldFacts.FindRef(Fact), Expected);
 		}
 	}
+	if (Scenario != TEXT("EndFirstPlacement") || !First) return !HasAnyErrors();
+
+	using API = USimpleQuestBlueprintLibrary;
+	auto Live = [](FGameplayTag Tag) { return FQuestTagComposer::ResolveStateFactTag(Tag, EQuestStateLeaf::Live); };
+	auto CheckRun = [&](UQuestlineGraph* Graph, int32 Active, const TCHAR* Phase)
+	{
+		for (const auto Tag : {Graph->GetIdentityTag(), StepTag(*Graph, TEXT("Placement")), StepTag(*Graph, TEXT("Placement.First"))})
+		{
+			const FString Label = FString::Printf(TEXT("%s / %s"), Phase, *Tag.ToString());
+			TestEqual(Label + TEXT(" in world"), WorldState->GetFactValue(Live(Tag)), Active);
+			TestEqual(Label + TEXT(" in snapshot"), Snapshot.WorldFacts.FindRef(Live(Tag)), Active);
+		}
+	};
+	UQuestlineGraph* Other = First == A.Graph ? B.Graph : A.Graph;
+	CheckRun(First, 0, TEXT("Stopped during give"));
+	CheckRun(Other, 1, TEXT("Independent placement"));
+	if (!bReplay) return !HasAnyErrors();
+
+	auto Capture = [&]()
+	{
+		return TestEqual(TEXT("Capture after transition"), API::TryCaptureQuestState(Game.World, Snapshot),
+			EQuestSnapshotCaptureResult::Captured);
+	};
+	auto Restore = [&](const FSimpleQuestSaveSnapshot& Saved)
+	{
+		API::ResetQuestState(Game.World);
+		if (!TestTrue(TEXT("Apply snapshot"), API::TryApplyQuestSnapshot(Game.World, Saved, false))) return false;
+		API::RestoreQuestGraphs(Game.World);
+		FString Failure;
+		return TestTrue(TEXT("Restore completed"), API::IsQuestRestoreComplete(Game.World, Failure)) && Capture();
+	};
+	const FSimpleQuestSaveSnapshot Original = Snapshot;
+	if (!Restore(Original)) return false;
+	CheckRun(First, 0, TEXT("Restored stopped run"));
+	CheckRun(Other, 1, TEXT("Restored other run"));
+
+	// Older snapshots could retain this derived contribution on both the wrapper and its linked identity.
+	FSimpleQuestSaveSnapshot Stale = Original;
+	const auto Shared = Live(Child.Graph->GetIdentityTag());
+	Stale.WorldFacts.Add(Live(StepTag(*First, TEXT("Placement"))), 1);
+	Stale.WorldFacts.Add(Shared, 2);
+	if (!Restore(Stale)) return false;
+	CheckRun(First, 0, TEXT("Recovered stopped run"));
+	CheckRun(Other, 1, TEXT("Recovered other run"));
+	TestEqual(TEXT("Only the surviving placement contributes to the shared identity"), WorldState->GetFactValue(Shared), 1);
+
+	// A second give by the shared name is only possible once the other copy has stopped.
+	API::EndQuestlineRun(Game.World, Other);
+	TestEqual(TEXT("Shared identity released"), WorldState->GetFactValue(Shared), 0);
+	API::StartQuestline(Game.World, First);
+	const auto Step = StepTag(*First, TEXT("Placement.First"));
+	TestTrue(TEXT("Replay offers the step again"), WorldState->HasFact(FQuestTagComposer::ResolveStateFactTag(Step, EQuestStateLeaf::PendingGiver)));
+	API::GiveQuest(Game.World, Offered, Params);
+	if (!Capture()) return false;
+	CheckRun(First, 1, TEXT("Replay owns one contribution"));
+	CheckRun(Other, 0, TEXT("Sibling stays stopped"));
+	TestEqual(TEXT("One accepted entry after replay"), QuestState->GetEntryCount(Step), 1);
+	API::EndQuestlineRun(Game.World, First);
+	if (!Capture()) return false;
+	CheckRun(First, 0, TEXT("Replay stopped normally"));
+	TestEqual(TEXT("No orphaned shared contribution"), Snapshot.WorldFacts.FindRef(Shared), 0);
+	TestTrue(TEXT("Stopping preserves history"), WorldState->HasFact(FQuestTagComposer::ResolveStateFactTag(First->GetIdentityTag(), EQuestStateLeaf::Started)));
 	return !HasAnyErrors();
 }
 
@@ -1174,7 +1237,8 @@ bool FQuestGiveKeepsItsSession_CancelOtherPlacement::RunTest(const FString&)
 IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FQuestGiveKeepsItsSession_EndFirstPlacement, FQuestGiveKeepsItsSession, "SimpleQuest.Runtime.GiveKeepsItsSession.EndFirstPlacement", QuestCompilePublicationTests::Flags)
 bool FQuestGiveKeepsItsSession_EndFirstPlacement::RunTest(const FString&)
 {
-	return RunVariant(TEXT("EndFirstPlacement"));
+	const bool bDefault = RunVariant(TEXT("EndFirstPlacement"));
+	return RunVariant(TEXT("EndFirstPlacement"), true) && bDefault;
 }
 
 IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FQuestGiveKeepsItsSession_Ordinary, FQuestGiveKeepsItsSession, "SimpleQuest.Runtime.GiveKeepsItsSession.Ordinary", QuestCompilePublicationTests::Flags)

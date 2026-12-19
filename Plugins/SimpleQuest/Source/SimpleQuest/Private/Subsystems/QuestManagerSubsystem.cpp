@@ -554,13 +554,17 @@ namespace
         TMap<FGuid, FName> Names;
         TMap<FName, TArray<FGameplayTag>> Aliases;
 
-        FPlacementView View(const FGuid& Key) const
+        FPlacementView View(FName Name, const UQuestNodeBase& Node) const
         {
-            const FName Name = Names.FindChecked(Key);
             const auto* List = Aliases.Find(Name);
             return {FGameplayTag::RequestGameplayTag(Name, false),
                 List ? TConstArrayView<FGameplayTag>(*List) : TConstArrayView<FGameplayTag>(),
-                Nodes.FindChecked(Key)->GetLinkedInnerIdentityTag()};
+                Node.GetLinkedInnerIdentityTag()};
+        }
+
+        FPlacementView View(const FGuid& Key) const
+        {
+            return View(Names.FindChecked(Key), *Nodes.FindChecked(Key));
         }
 
         FString Check(const UQuestlineGraph& Definition, const FSoftObjectPath& Path,
@@ -604,20 +608,66 @@ namespace
         }
     };
 
-    // The aggregate Live count contains one contribution per live linked placement,
-    // plus at most one for a standalone run (including a wait before its first step).
-    // Partition it from the saved input, before any root can run a callback.
+    // A wrapper's Live flag is a projection, not saved work. Account for all owners
+    // first: a contextual address can also be an alias of a different live placement.
+    struct FContainerProjection
+    {
+        struct FClaim
+        {
+            FGameplayTag Address;
+            TArray<FGameplayTag> Facts;
+        };
+
+        TMap<FGameplayTag, int32> Owned;
+        TArray<FClaim> Published;
+        TSet<FGameplayTag> Identities;
+
+        void Add(const FPlacementView& View, bool bActive, const TMap<FGameplayTag, int32>& Facts)
+        {
+            const auto Address = FQuestTagComposer::ResolveStateFactTag(View.Address, EQuestStateLeaf::Live);
+            if (!Address.IsValid() || (!bActive && !Facts.Contains(Address))) return;
+            auto Tags = View.Facts(EQuestStateLeaf::Live);
+            if (bActive)
+                for (const auto Fact : Tags) ++Owned.FindOrAdd(Fact);
+            if (View.Inner.IsValid()) Identities.Add(View.Inner);
+            Published.Add({Address, MoveTemp(Tags)});
+        }
+
+        void Reconcile(FQuestRestoreBindings& Bindings)
+        {
+            auto& Facts = Bindings.SavedFacts;
+            // Each linked level adds a perspective. Resolve the most specific address
+            // first, so an alias that is itself a wrapper cannot retire the same claim twice.
+            Published.Sort([](const FClaim& A, const FClaim& B) { return A.Facts.Num() > B.Facts.Num(); });
+            // Retire only a surplus proven at a wrapper's own address. Never infer
+            // a stale placement merely from a shared graph or clear a sibling's share.
+            for (const FClaim& Claim : Published)
+            {
+                const int32 Excess = Facts.FindRef(Claim.Address) - Owned.FindRef(Claim.Address);
+                if (Excess <= 0) continue;
+                for (const auto Fact : Claim.Facts)
+                {
+                    int32* Count = Facts.Find(Fact);
+                    const int32 Reserved = Owned.FindRef(Fact);
+                    if (!Count || *Count <= Reserved) continue;
+                    *Count = FMath::Max(Reserved, *Count - Excess);
+                    if (!*Count) Facts.Remove(Fact);
+                }
+            }
+            // The balance belongs to a standalone run, which can be waiting before its first step.
+            for (const auto Identity : Identities)
+            {
+                const auto Fact = FQuestTagComposer::ResolveStateFactTag(Identity, EQuestStateLeaf::Live);
+                Bindings.StandaloneLive.Add(Identity, Facts.FindRef(Fact) - Owned.FindRef(Fact));
+            }
+        }
+    };
+
     void IndexLiveOwners(const UQuestlineGraph& Graph, const FQuestDefinitionIndex& Index,
                          const TMap<FGuid, FQuestSavedPlacement>& Required, const TMap<FGameplayTag, int32>& Facts,
-                         FQuestRestoreBindings& Bindings)
+                         FContainerProjection& Projection)
     {
-        auto Remaining = [&](FGameplayTag Identity) -> int32&
-        {
-            const auto Fact = FQuestTagComposer::ResolveStateFactTag(Identity, EQuestStateLeaf::Live);
-            return Bindings.StandaloneLive.FindOrAdd(Identity, Facts.FindRef(Fact));
-        };
-        if (const auto Identity = Graph.GetIdentityTag(); Identity.IsValid()) Remaining(Identity);
-
+        if (const auto Identity = Graph.GetIdentityTag(); Identity.IsValid()) Projection.Identities.Add(Identity);
         TSet<FGameplayTag> ActiveSteps;
         for (const auto& [Key, Node] : Index.Nodes)
         {
@@ -625,26 +675,58 @@ namespace
             const auto* Work = Required.Find(Key);
             if (Work && (Work->bLive || Work->bOffered)) ActiveSteps.Add(Index.View(Key).Address);
         }
-        if (ActiveSteps.IsEmpty()) return;
         for (const auto& Pair : Graph.GetCompiledNodes())
         {
             const auto* Container = Cast<UQuest>(Pair.Value);
-            if (!Container || !Container->GetLinkedInnerIdentityTag().IsValid()) continue;
-            if (Algo::AnyOf(Container->GetInnerStepTags(), [&](FGameplayTag Tag) { return ActiveSteps.Contains(Tag); }))
-                --Remaining(Container->GetLinkedInnerIdentityTag());
+            if (!Container) continue;
+            Projection.Add(Index.View(Pair.Key, *Container), Algo::AnyOf(Container->GetInnerStepTags(),
+                [&](FGameplayTag Tag) { return ActiveSteps.Contains(Tag); }), Facts);
         }
     }
 
-    // The public apply operation is synchronous. Only definitions that own saved work
-    // need to be resident before commit. World-dependent bindings stay in the attach phase.
+    // An interrupted hand-off may leave a root with a nested Live fact but no saved
+    // step. Use the published identity to avoid loading unrelated passive listeners.
+    void IncludeRootsWithLiveChildren(const FSimpleQuestSaveSnapshot& Data, const TMap<FGameplayTag, int32>& Facts,
+                                     TSet<FSoftObjectPath>& Paths)
+    {
+        FGameplayTagContainer Parents;
+        const FName Live(*FQuestTagComposer::LeafToString(EQuestStateLeaf::Live));
+        for (const auto& Pair : Facts)
+        {
+            if (Pair.Key.GetTagLeafName() != Live || !FQuestTagComposer::IsStateTag(Pair.Key.GetTagName())) continue;
+            // State.Root.Wrapper.Live contributes to State.Root. State.Root.Live does not.
+            Parents.AddTag(Pair.Key.RequestDirectParent().RequestDirectParent());
+        }
+        if (Parents.IsEmpty()) return;
+        for (const auto& Path : Data.ActiveGraphs)
+        {
+            if (Path.IsNull() || Paths.Contains(Path)) continue;
+            FGameplayTag Identity;
+            if (const auto* Graph = Cast<UQuestlineGraph>(Path.ResolveObject())) Identity = Graph->GetIdentityTag();
+            else
+            {
+                FString Name;
+                auto& Registry = FAssetRegistryModule::GetRegistry();
+                const auto Asset = Registry.GetAssetByObjectPath(Registry.GetRedirectedObjectPath(Path));
+                if (Asset.GetTagValue(TEXT("CompiledIdentityTag"), Name))
+                    Identity = FGameplayTag::RequestGameplayTag(FName(*Name), false);
+            }
+            if (!Identity.IsValid()) continue;
+            const auto Root = FQuestTagComposer::ResolveStateFactTag(Identity, EQuestStateLeaf::Live);
+            if (Root.IsValid() && Parents.HasTag(Root.RequestDirectParent())) Paths.Add(Path);
+        }
+    }
+
     FString PrepareDefinitions(const FSimpleQuestSaveSnapshot& Data,
                                TArray<TStrongObjectPtr<UQuestlineGraph>>& Pins, FQuestRestoreBindings& Bindings)
     {
         const auto& Facts = Bindings.SavedFacts;
         FPlacementContributions Contributions;
+        FContainerProjection Containers;
         TSet<FSoftObjectPath> Paths;
         for (const auto& Pair : Data.RequiredPlacements) Paths.Add(Pair.Value.Root);
         if (!Data.RequiredSteps.IsEmpty()) for (const auto& Path : Data.ActiveGraphs) Paths.Add(Path);
+        if (Data.Version >= 2) IncludeRootsWithLiveChildren(Data, Facts, Paths);
         TSet<FGuid> Missing;
         for (const auto& Pair : Data.RequiredSteps) Missing.Add(Pair.Key);
         for (const auto& Path : Paths)
@@ -657,7 +739,7 @@ namespace
             FQuestDefinitionIndex Index;
             auto Error = Index.Check(*Graph, Path, Data.RequiredPlacements, Data.RequiredSteps);
             if (!Error.IsEmpty()) return Error;
-            if (Data.Version >= 2) IndexLiveOwners(*Graph, Index, Data.RequiredPlacements, Facts, Bindings);
+            if (Data.Version >= 2) IndexLiveOwners(*Graph, Index, Data.RequiredPlacements, Facts, Containers);
             for (const auto& Node : Index.Nodes) Missing.Remove(Node.Key);
             for (const auto& [Key, Work] : Data.RequiredPlacements)
             {
@@ -682,6 +764,7 @@ namespace
                 return TEXT("Multiple saved roots resolve to ") + Current.ToString();
         }
         if (!Missing.IsEmpty()) return TEXT("Missing legacy placement ") + Missing.CreateConstIterator()->ToString();
+        Containers.Reconcile(Bindings);
         return Contributions.Check(Data, Facts);
     }
 }
@@ -773,6 +856,7 @@ bool UQuestManagerSubsystem::ApplySession(const FSimpleQuestSaveSnapshot& Source
         UE_LOG(LogSimpleQuestActivation, Warning, TEXT("Quest snapshot rejected: %s"), *Error);
         return false;
     }
+    if (Snapshot.Version >= 2) Snapshot.WorldFacts = Bindings.SavedFacts;
     if (!QuestStateSubsystem->ReplaceRegistry(Snapshot)) return false;
     RejectedSnapshot.Reset();
     const auto Generation = GetSessionGeneration();
@@ -2098,6 +2182,11 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
     ActiveDerived.Sort([&TagDepth](const FGameplayTag& A, const FGameplayTag& B) { return TagDepth(A) > TagDepth(B); });
     for (const FGameplayTag& Tag : ActiveDerived)
     {
+        // A listener can end the run between releasing PendingGiver and starting the step.
+        // In that gap no active step remains to walk its ancestors. Reconcile the wrapper
+        // before deciding which deactivation to publish, just as a normal step exit does.
+        DeriveContainerLive(Tag);
+        if (Session != GetSessionGeneration()) return Tally;
         if (HasPlacementWork(Tag))
         {
             // Still active on its own account - a container waiting on a giver.
@@ -2886,11 +2975,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         const auto* Container = Cast<UQuest>(LoadedNodeInstances.FindRef(NodeKey).Get());
         if (!Container) continue;
         if (auto* Owner = RegisteredNodeOwners.Find(Container))
-        {
-            Owner->bLive = false;
-            for (const auto Inner : Container->GetInnerStepTags())
-                Owner->bLive |= HasPlacementWork(ResolveToCanonicalTag(Inner));
-        }
+            Owner->bLive = HasActiveInnerStep(*Container);
     }
     auto& Root = RegisteredQuestlines.FindChecked(Graph);
     if (const int32* Count = Restore.Bindings.StandaloneLive.Find(Root.Identity))
@@ -5953,6 +6038,14 @@ void UQuestManagerSubsystem::SetQuestLive(FGameplayTag QuestTag)
     }
 }
 
+bool UQuestManagerSubsystem::HasActiveInnerStep(const UQuest& Container) const
+{
+    return Algo::AnyOf(Container.GetInnerStepTags(), [this](FGameplayTag Inner)
+    {
+        return HasPlacementWork(ResolveToCanonicalTag(Inner));
+    });
+}
+
 void UQuestManagerSubsystem::DeriveContainerLive(FGameplayTag ContainerTag)
 {
     if (!WorldState || !ContainerTag.IsValid()) return;
@@ -5972,16 +6065,7 @@ void UQuestManagerSubsystem::DeriveContainerLive(FGameplayTag ContainerTag)
     // walk, so without canonicalizing the query tag, an outer-asset wrapper sees its inner Steps as inactive
     // even when the canonical Live fact is set. ResolveToCanonicalTag resolves each entry to the perspective
     // queries hit.
-    bool bAnyInnerLive = false;
-    for (const FGameplayTag& InnerStepTag : Container->GetInnerStepTags())
-    {
-        const FGameplayTag CanonicalInner = ResolveToCanonicalTag(InnerStepTag);
-        if (HasPlacementWork(CanonicalInner))
-        {
-            bAnyInnerLive = true;
-            break;
-        }
-    }
+    const bool bAnyInnerLive = HasActiveInnerStep(*Container);
 
     const FGameplayTag ContainerLiveFact = FQuestTagComposer::ResolveStateFactTag(ContainerTag, EQuestStateLeaf::Live);
     if (!ContainerLiveFact.IsValid()) return;

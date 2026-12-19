@@ -27,4 +27,25 @@ struct SIMPLEQUEST_API FQuestObjectiveRuntimeContext
 	/** The outcome route that drove this activation, if any. Framework-stamped - read it, never set it. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, SaveGame)
 	FGameplayTag IncomingOutcomeTag;
+
+	// Return address for this one give attempt. Gameplay Instigator is independent.
+	UPROPERTY(Transient) TWeakObjectPtr<AActor> Giver;
+	UPROPERTY(Transient) FGuid GiveRequestId;
+
+	// A manager override can redirect a cascade without rewriting its origin history.
+	// An explicitly unqualified entry is distinct from a pre-field save.
+	UPROPERTY(SaveGame) FName EntrySource;
+	UPROPERTY(SaveGame) bool bHasEntrySource = false;
+
+	// A transparent Forward propagates the effective source, even when explicitly
+	// cleared. Only pre-field contexts infer it from the original attribution.
+	FName GetForwardSource() const
+	{
+		return bHasEntrySource ? EntrySource : IncomingParams.OriginTag.GetTagName();
+	}
+
+	FName GetEntrySource() const
+	{
+		return Provenance == EQuestActivationProvenance::ChainCascade ? GetForwardSource() : NAME_None;
+	}
 };

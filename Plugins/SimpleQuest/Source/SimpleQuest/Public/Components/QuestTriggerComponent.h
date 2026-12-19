@@ -185,6 +185,10 @@ protected:
 
 private:	
 	/** Per-step activation tracking - preserves the routing guarantee when multiple watched steps are active simultaneously */
+	friend class UQuestManagerSubsystem;
+	void RebuildProjection(const class UQuestStateSubsystem& Registry);
+	bool WatchPlacement(FGameplayTag Tag);
+
 	TMap<FGameplayTag, FDelegateHandle> ActiveStepEndHandles;
 	
 	/**
@@ -204,6 +208,11 @@ public:
 	 * Raw authored StepTagsToTrigger. May contain stale tags - feed into tag-library calls via GetRegisteredStepTagsToTrigger()
 	 * instead to avoid UE's stale-tag ensure.
 	 */
+	bool IsWatchingActivePlacement(FGameplayTag Tag) const
+	{
+		return ActiveStepEndHandles.Contains(Tag) && ActiveStepDeactivatedHandles.Contains(Tag);
+	}
+
 	const FGameplayTagContainer& GetStepTagsToTrigger() const { return StepTagsToTrigger; }
 
 	/**

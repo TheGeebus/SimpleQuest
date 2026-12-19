@@ -115,7 +115,7 @@ public:
 	/** Iteration helper for "expand state facts on every identity tag" loops. */
 	inline static constexpr EQuestStateLeaf AllStateLeaves[] = {
 		EQuestStateLeaf::Live, EQuestStateLeaf::Started, EQuestStateLeaf::Completed, EQuestStateLeaf::PendingGiver,
-		EQuestStateLeaf::Deactivated, EQuestStateLeaf::Blocked,
+		EQuestStateLeaf::Deactivated, EQuestStateLeaf::Blocked, EQuestStateLeaf::Held,
 	};
 
 	/**
@@ -161,11 +161,23 @@ public:
 	static FName MakeStateFact(FName IdentityTagName, EQuestStateLeaf Leaf);
 	static FName MakeStateFact(FGameplayTag IdentityTag, EQuestStateLeaf Leaf);
 
+	/** One identity expands to the same set during planning, publication, loading and withdrawal. */
+	static void ForEachCompiledName(FName Tag, TFunctionRef<void(FName)> Visit)
+	{
+		if (Tag.IsNone()) return;
+		Visit(Tag);
+		if (IsIdentityTag(Tag))
+			for (const auto Leaf : AllStateLeaves) Visit(MakeStateFact(Tag, Leaf));
+	}
+
 	/** Per-node path resolution fact: SimpleQuest.State.<NodePath>.Path.<Outcome>. */
 	static FName MakeNodePathFact(FName IdentityTagName, FName PathIdentity);
 
 	/** Resolves a state-fact name to a registered FGameplayTag. Returns invalid tag if not registered. */
 	static FGameplayTag ResolveStateFactTag(FGameplayTag IdentityTag, EQuestStateLeaf Leaf);
+
+	/** Resolves a state or path fact through the owning quest's GameplayTag redirect. */
+	static FGameplayTag ResolveStateFactRedirect(FGameplayTag Fact);
 	
 	/**
 	 * Resolves a per-node path-fact name (MakeNodePathFact) to a registered FGameplayTag. Returns invalid tag

@@ -29,16 +29,8 @@ struct FRewardTypeSubscription
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
 };
 
-/**
- * Receives quest reward grants and turns them into feedback. Drop on any actor that should react to rewards — the
- * player's stats/inventory, an NPC whose faction shifts, a HUD, a world object. Declare the reward-type channels it
- * cares about in ReactsToRewardTypes (hierarchical — SimpleQuest.Reward.Currency catches ...Currency.Gold); on a
- * matching grant the component self-filters via DoesRewardTargetMe and broadcasts OnRewardGranted.
- *
- * The framework doesn't define what "feedback" is: bind OnRewardGranted and do whatever the grant means for this
- * actor — add to a wallet, bump XP, toast the HUD, play a sound. Grants are live-only (never replayed on save
- * restore or late-join), so a received grant is always a real, first-time grant — no delivery gating needed.
- */
+/** A matching component observes accepted grants. Exactly one matching component must
+ * opt in and implement ApplyQuestReward for a grant requiring acknowledgement. */
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class SIMPLEQUEST_API UQuestRewardRecipientComponent : public USimpleCoreObserverComponent
 {
@@ -47,10 +39,7 @@ class SIMPLEQUEST_API UQuestRewardRecipientComponent : public USimpleCoreObserve
 public:
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnRewardGranted, FQuestRewardContext, Grant);
 
-	/**
-	 * Fires when a grant this component cares about (subscribed type + passes DoesRewardTargetMe) arrives. Read
-	 * Grant.RewardType to branch, Grant.CustomData.Get<FYourPayload>() for the payload, then apply the effect.
-	 */
+	/** Compatibility notification on the addressed component after acceptance. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnRewardGranted OnRewardGranted;
 
@@ -62,19 +51,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Reward", meta = (Categories = "SimpleQuest.Reward"))
 	TMap<FGameplayTag, FRewardTypeSubscription> ReactsToRewardTypes;
 
-	/**
-	 * "Is this grant for me?" A broadcast grant (no explicit recipient) reaches everyone subscribed to the type; a
-	 * targeted grant reaches the component whose owner IS the recipient, or whose owner is owned by the recipient
-	 * (e.g. a controller targeting its pawn). Override to extend — this is the seam the multiplayer scope system
-	 * plugs into (matching on scope context) without touching the rest of the receive path.
-	 */
+	/** Implement ApplyQuestReward to accept required grants. Observers leave this unchecked. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Reward")
+	bool bAppliesRewards = false;
+
+	/** Select the observers and potential handlers for this grant. */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Reward")
 	bool DoesRewardTargetMe(const FQuestRewardContext& Grant) const;
 
 protected:
+	void HandleRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event);
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-	/** Bus handler for a grant on a subscribed reward-type channel. Self-filters via DoesRewardTargetMe, then broadcasts. */
-	void HandleRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event);
+	/** Return true after applying the grant synchronously. Deduplicate external work by DeliveryId. */
+	UFUNCTION(BlueprintNativeEvent, Category="Reward")
+	bool ApplyQuestReward(const FQuestRewardContext& Grant);
+
+private:
+	friend class UQuestManagerSubsystem;
+	TSet<FDelegateHandle> RewardSubscriptions;
+	bool ListensTo(FGameplayTag Type) const;
 };

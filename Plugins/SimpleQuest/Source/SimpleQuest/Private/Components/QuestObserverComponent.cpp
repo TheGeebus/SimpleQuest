@@ -20,6 +20,7 @@
 #include "Events/QuestUnblockedEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Utilities/QuestCatchUpFanout.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Subsystems/WorldStateSubsystem.h"
@@ -58,13 +59,16 @@ void UQuestObserverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 			StateSubsystem->UnregisterAllRoleSources(this);
 		}
 	}
-	SubscriptionHandlesByTag.Empty();
+	++QuestPass.Generation;
+	InstalledQuests.Reset();
+	SubscriptionHandlesByTag.Reset();
 	bRegistered = false;
 	Super::EndPlay(EndPlayReason);
 }
 
 void UQuestObserverComponent::HandleQuestActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Activated);
 	if (OnQuestActivated.IsBound())
 	{
 		OnQuestActivated.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.PrereqStatus);
@@ -83,6 +87,7 @@ void UQuestObserverComponent::HandleQuestActivationFailed(FGameplayTag Channel, 
 
 void UQuestObserverComponent::HandleQuestEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Enabled);
 	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestEnabled.IsBound())
 	{
@@ -111,6 +116,8 @@ void UQuestObserverComponent::HandleQuestGiveBlocked(FGameplayTag Channel, const
 
 void UQuestObserverComponent::HandleQuestStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Started);
+	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestStarted.IsBound())
 	{
 		OnQuestStarted.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.GiverActor.Get());
@@ -129,6 +136,7 @@ void UQuestObserverComponent::HandleQuestProgress(FGameplayTag Channel, const FQ
 
 void UQuestObserverComponent::HandleQuestCompleted(FGameplayTag Channel, const FQuestEndedEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Completed);
 	ActiveQuestTags.RemoveTag(Event.GetQuestTag());
 	CompletedQuestTags.AddTag(Event.GetQuestTag());
 
@@ -180,6 +188,7 @@ void UQuestObserverComponent::HandleQuestCompleted(FGameplayTag Channel, const F
 
 void UQuestObserverComponent::HandleQuestDeactivated(FGameplayTag Channel, const FQuestDeactivatedEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Deactivated);
 	ActiveQuestTags.RemoveTag(Event.GetQuestTag());
 	if (OnQuestDeactivated.IsBound())
 	{
@@ -190,6 +199,7 @@ void UQuestObserverComponent::HandleQuestDeactivated(FGameplayTag Channel, const
 
 void UQuestObserverComponent::HandleQuestBlocked(FGameplayTag Channel, const FQuestBlockedEvent& Event)
 {
+	QuestPass.Record(Event.GetQuestTag(), EQuestLifecycleEventType::Blocked);
 	if (OnQuestBlocked.IsBound())
 	{
 		OnQuestBlocked.Broadcast(Event.GetQuestTag(), Channel, Event.Payload);
@@ -232,40 +242,17 @@ void UQuestObserverComponent::BroadcastAnyQuestEvent(FGameplayTag QuestTag, FGam
 	OnAnyQuestEvent.Broadcast(Report);
 }
 
-int32 UQuestObserverComponent::ApplyTagRenames(const TMap<FName, FName>& Renames)
+bool UQuestObserverComponent::FindTagRenameConflict(const TMap<FName, FName>& Renames,
+	FObservedTagRenameConflict& OutConflict) const
 {
-	// Chain FIRST - the base heals its own fact map, which this class knows nothing about. Skipping it would leave
-	// a renamed fact tag stranded on any component that watches both.
-	int32 Count = Super::ApplyTagRenames(Renames);
+	return Super::FindTagRenameConflict(Renames, OutConflict) || FindTagRenameConflictIn(ObservedTags, Renames,
+		GET_MEMBER_NAME_CHECKED(UQuestObserverComponent, ObservedTags), OutConflict);
+}
 
-	// Specialty handling for ObservedTags. This TMap has FGameplayTag KEYS, which the editor-side reflection sweep
-	// cannot address - TMap does not permit in-place key mutation, so the rewrite is remove-then-readd. Plain
-	// FGameplayTagContainer fields are handled by the reflection sweep in the loader; this override adds only what
-	// reflection cannot reach.
-	for (const auto& [OldName, NewName] : Renames)
-	{
-		FGameplayTag FoundMapKey;
-		for (const auto& [Key, Value] : ObservedTags)
-		{
-			if (Key.GetTagName() == OldName)
-			{
-				FoundMapKey = Key;
-				break;
-			}
-		}
-		if (FoundMapKey.IsValid())
-		{
-			FGameplayTag NewTag = FGameplayTag::RequestGameplayTag(NewName, false);
-			if (NewTag.IsValid())
-			{
-				FObservedQuestEventSettings Moved = MoveTemp(ObservedTags[FoundMapKey]);
-				ObservedTags.Remove(FoundMapKey);
-				ObservedTags.Add(NewTag, MoveTemp(Moved));
-				Count++;
-			}
-		}
-	}
-	return Count;
+int32 UQuestObserverComponent::ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified)
+{
+	const int32 BaseCount = Super::ApplyValidatedTagRenames(Renames, bModified);
+	return BaseCount + RekeyObservedTags(ObservedTags, Renames, bModified);
 }
 
 int32 UQuestObserverComponent::RemoveTags(const TArray<FGameplayTag>& TagsToRemove)
@@ -287,6 +274,26 @@ int32 UQuestObserverComponent::RemoveTags(const TArray<FGameplayTag>& TagsToRemo
 	return Count;
 }
 
+static TArray<FGameplayTag> OrderedQuestKeys(const TMap<FGameplayTag,FObservedQuestEventSettings>& Entries)
+{
+	TArray<FGameplayTag> Keys;
+	Entries.GetKeys(Keys);
+	Keys.Sort([](FGameplayTag A, FGameplayTag B)
+	{
+		return A.GetGameplayTagParents().Num() > B.GetGameplayTagParents().Num();
+	});
+	return Keys;
+}
+
+void UQuestObserverComponent::RebuildProjection(UWorldStateSubsystem* Facts, UQuestStateSubsystem* Registry)
+{
+	ActiveQuestTags.Reset();
+	CompletedQuestTags.Reset();
+	TSet<FGameplayTag> Seen;
+	for (auto Key : OrderedQuestKeys(InstalledQuests))
+		ReplayTag(Key, InstalledQuests.FindChecked(Key), Facts, Registry, &Seen, false);
+}
+
 void UQuestObserverComponent::RegisterQuestObserver()
 {
 	if (!SignalSubsystem)
@@ -295,56 +302,20 @@ void UQuestObserverComponent::RegisterQuestObserver()
 		return;
 	}
 
-	// The observed set is exactly what the designer authored. There is no implicit overlay any more: nothing derives
-	// from this component, so no child can inject tags into its subscription set, and no child's role can be silenced
-	// by this component's flags. The three pieces of machinery that used to live here - the implicit-tag loop, the
-	// implicit-default flags, and the force-on of bObserveStarted + bObserveGiveBlocked - existed only to referee
-	// that injection, and a flat component has nothing to referee.
-	//
-	// Still a deliberate COPY, for an unrelated reason that outlives the overlay: RegisterSingleObservedTag hands its
-	// settings on as a const reference that survives across Blueprint broadcasts during catch-up, so iterating
-	// ObservedTags directly would let a handler calling RemoveObservedTag dangle it mid-fan-out.
-	TMap<FGameplayTag, FObservedQuestEventSettings> EffectiveObserved = ObservedTags;
-
-	// The deferred registration pass has run - flip the flag BEFORE the empty-set early-out so a component that
-	// starts with no tags (the runtime-AddObservedTag case) still counts as registered. Without this, AddObservedTag's
-	// bRegistered guard never trips and runtime adds silently skip the live subscribe + catch-up.
 	bRegistered = true;
-
-	if (EffectiveObserved.IsEmpty())
-	{
-		if (GetOwner())
-		{
-			UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("UQuestObserverComponent::RegisterQuestObserver : no observed tags at registration (valid for runtime-driven sets). Actor: %s"), *GetOwner()->GetActorNameOrLabel());
-		}
-		return;
-	}
-
 	TRACE_CPUPROFILER_EVENT_SCOPE(UQuestObserverComponent_RegisterQuestObserver);
-
-	// MOST SPECIFIC FIRST. A tag the designer listed explicitly is caught up under ITS OWN settings, and a broader
-	// entry only fills in what is left. Without the sort, which entry governs an overlapping tag would be TMap
-	// iteration order - correct either way, but arbitrary about whose flags applied.
-	auto TagDepth = [](const FGameplayTag& Tag)
-	{
-		int32 Dots = 0;
-		for (const TCHAR Char : Tag.ToString()) { if (Char == TEXT('.')) { ++Dots; } }
-		return Dots;
-	};
-
-	TArray<FGameplayTag> Ordered;
-	EffectiveObserved.GetKeys(Ordered);
-	Ordered.Sort([&TagDepth](const FGameplayTag& A, const FGameplayTag& B) { return TagDepth(A) > TagDepth(B); });
-
-	// *** ONE CATCH-UP PER TAG ACROSS THE WHOLE PASS. *** An entry on a questline with Descendants routing and an
-	// entry on a Step inside it both fan out over that Step, so without this the component reports the Step's state
-	// once per entry - and a derived component makes that the common case, because a Trigger's or Giver's managed
-	// tags arrive here implicitly alongside whatever the designer authored.
-	TSet<FGameplayTag> CaughtUpThisPass;
-	for (const FGameplayTag& Tag : Ordered)
-	{
-		RegisterSingleObservedTag(Tag, EffectiveObserved[Tag], &CaughtUpThisPass);
-	}
+	const auto Ordered = OrderedQuestKeys(ObservedTags);
+	FLiveEvents Live{QuestPass.Live, {}};
+	const TGuardValue<FLiveEvents*> Watch(QuestPass.Live, &Live);
+	ReconcileObservers(QuestPass, Ordered, ObservedTags, InstalledQuests, SubscriptionHandlesByTag,
+		[this](auto Key) { UnregisterSingleObservedTag(Key); },
+		[this](auto Key, auto Settings) { SubscribeObservedTag(Key,Settings,false); },
+		[this](auto Key, auto Settings, auto)
+		{
+			auto* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+			if (GI) CatchUpSingleTag(Key, Settings, GI->GetSubsystem<UWorldStateSubsystem>(),
+				GI->GetSubsystem<UQuestStateSubsystem>(), QuestPass.Delivered);
+		});
 }
 
 void UQuestObserverComponent::AddObservedTag(FGameplayTag QuestTag, FObservedQuestEventSettings Settings)
@@ -377,6 +348,13 @@ void UQuestObserverComponent::RemoveObservedTag(FGameplayTag QuestTag)
 
 void UQuestObserverComponent::RegisterSingleObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, TSet<FGameplayTag>* CaughtUpThisPass)
 {
+	FLiveEvents Live{QuestPass.Live, {}};
+	const TGuardValue<FLiveEvents*> Watch(QuestPass.Live, &Live);
+	SubscribeObservedTag(QuestTag, Settings, true, CaughtUpThisPass);
+}
+
+void UQuestObserverComponent::SubscribeObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, bool Replay, TSet<FGameplayTag>* CaughtUpThisPass)
+{
 	if (!SignalSubsystem || !QuestTag.IsValid()) return;
 
 	if (!FQuestTagComposer::IsTagRegisteredInRuntime(QuestTag))
@@ -399,6 +377,7 @@ void UQuestObserverComponent::RegisterSingleObservedTag(const FGameplayTag& Ques
 	}
 
 	// Live subscriptions - one per opted-in event type - capturing each handle for selective unsubscribe later.
+	InstalledQuests.Add(QuestTag,Settings);
 	TArray<FDelegateHandle>& Handles = SubscriptionHandlesByTag.FindOrAdd(QuestTag);
 	if (Settings.bObserveActivated)        Handles.Add(SignalSubsystem->SubscribeMessage<FQuestActivatedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestActivated, Settings.Routing));
 	if (Settings.bObserveActivationFailed) Handles.Add(SignalSubsystem->SubscribeMessage<FQuestActivationFailedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestActivationFailed, Settings.Routing));
@@ -413,10 +392,16 @@ void UQuestObserverComponent::RegisterSingleObservedTag(const FGameplayTag& Ques
 	if (Settings.bObserveUnblocked)        Handles.Add(SignalSubsystem->SubscribeMessage<FQuestUnblockedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestUnblocked, Settings.Routing));
 	if (Settings.bObserveProgressRefused)  Handles.Add(SignalSubsystem->SubscribeMessage<FQuestProgressRefusedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestProgressRefused, Settings.Routing));
 
-	CatchUpSingleTag(QuestTag, Settings, WorldState, StateSubsystem, CaughtUpThisPass);
+	if (Replay) CatchUpSingleTag(QuestTag, Settings, WorldState, StateSubsystem, CaughtUpThisPass);
 }
 
 void UQuestObserverComponent::CatchUpSingleTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, UWorldStateSubsystem* WorldState, UQuestStateSubsystem* QuestState, TSet<FGameplayTag>* CaughtUpThisPass)
+{
+	ReplayTag(QuestTag,Settings,WorldState,QuestState,CaughtUpThisPass,true);
+}
+
+void UQuestObserverComponent::ReplayTag(FGameplayTag QuestTag, const FObservedQuestEventSettings& Settings,
+	UWorldStateSubsystem* WorldState, UQuestStateSubsystem* QuestState, TSet<FGameplayTag>* CaughtUpThisPass, bool Publish)
 {
 	if (!WorldState) return;
 
@@ -429,10 +414,16 @@ void UQuestObserverComponent::CatchUpSingleTag(const FGameplayTag& QuestTag, con
 	// with UQuestLifecycleObserver so both surfaces replay identically. Only emission + this surface's gating
 	// (observe flags, outcome filter, ActiveQuestTags bookkeeping) live here.
 	//
-	// No per-tag deduplication against live events here (unlike UQuestLifecycleObserver): subscription and catch-up
-	// happen together in this call, so there's no window where the component is subscribed but not yet caught up -
-	// a live event can't slip in mid-pass and need deduplication. This call is itself deferred one tick past BeginPlay
-	// (PerformDeferredRegistration) so the owning actor initializes first, but subscribe + catch-up stay atomic within it.
+	const auto* Current = SubscriptionHandlesByTag.Find(QuestTag);
+	if (!Current) return;
+	const auto Ticket = *Current;
+	const auto Generation = QuestPass.Generation;
+	const auto Session = QuestState ? QuestState->GetSessionGeneration() : 0;
+	const auto StillBound = [&]
+	{
+		const auto* Active = SubscriptionHandlesByTag.Find(QuestTag);
+		return Generation == QuestPass.Generation && Active && *Active == Ticket && (!QuestState || QuestState->GetSessionGeneration() == Session);
+	};
 	const TArray<FGameplayTag> CatchUpTags = FQuestCatchUpFanout::EnumerateTagsForCatchUp(QuestTag, QuestState, Settings.Routing);
 
 	for (const FGameplayTag& EachTag : CatchUpTags)
@@ -441,92 +432,80 @@ void UQuestObserverComponent::CatchUpSingleTag(const FGameplayTag& QuestTag, con
 		// SubscriptionHandlesByTag is written just before catch-up runs and cleared by UnregisterSingleObservedTag,
 		// which makes its absence the honest "we were stopped" signal. Settings is a reference into the caller's
 		// local EffectiveObserved copy, so returning here strands nothing.
-		if (!SubscriptionHandlesByTag.Contains(QuestTag)) return;
+		if (!StillBound()) return;
 
-		// Another entry in this same registration pass already reported this tag - see RegisterQuestObserver. Marked
-		// before the reconstruction rather than after, so a tag with nothing to replay is still only considered once.
-		if (CaughtUpThisPass)
-		{
-			if (CaughtUpThisPass->Contains(EachTag)) { continue; }
-			CaughtUpThisPass->Add(EachTag);
-		}
+		// Multiple subscriptions can resolve to the same concrete placement.
+		if (CaughtUpThisPass && CaughtUpThisPass->Contains(EachTag)) continue;
 
 		const FQuestCatchUpFanout::FTagReconstruction R = FQuestCatchUpFanout::ReconstructTag(EachTag, QuestTag, WorldState, QuestState);
 
 		for (const FQuestCatchUpFanout::FReconstructedEvent& Event : R.Events)
 		{
-			if (!SubscriptionHandlesByTag.Contains(QuestTag)) return;
+			if (!StillBound()) return;
+			if (!R.IsCurrent()) break;
+			const auto DeliveredLive = [&]
+			{
+				return Publish && QuestPass.Live && QuestPass.Live->Seen.Contains({EachTag, Event.EventType});
+			};
+			if (DeliveredLive()) continue;
 
 			switch (Event.EventType)
 			{
 			case EQuestLifecycleEventType::Activated:
-				if (Settings.bObserveActivated)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (OnQuestActivated.IsBound()) OnQuestActivated.Broadcast(EachTag, R.MatchedChannel, R.Payload, R.PrereqStatus);
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Activated, R.Payload);
-				}
+				if (!Settings.bObserveActivated) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestActivated.Broadcast(EachTag, R.MatchedChannel, R.Payload, R.PrereqStatus);
 				break;
 
 			case EQuestLifecycleEventType::Enabled:
-				if (Settings.bObserveEnabled)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (OnQuestEnabled.IsBound()) OnQuestEnabled.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Enabled, R.Payload);
-				}
+				if (!Settings.bObserveEnabled) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestEnabled.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Started:
-				if (Settings.bObserveStarted)
-				{
-					ActiveQuestTags.AddTag(EachTag);
-					if (OnQuestStarted.IsBound()) OnQuestStarted.Broadcast(EachTag, R.MatchedChannel, R.Payload, Event.RecoveredGiver);
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Started, R.Payload, FGameplayTag(), Event.RecoveredGiver);
-				}
+				if (!Settings.bObserveStarted) continue;
+				ActiveQuestTags.AddTag(EachTag);
+				if (Publish) OnQuestStarted.Broadcast(EachTag, R.MatchedChannel, R.Payload, Event.RecoveredGiver);
 				break;
 
 			case EQuestLifecycleEventType::Completed:
-				if (Settings.bObserveCompleted)
+				if (!Settings.bObserveCompleted) continue;
+				ActiveQuestTags.RemoveTag(EachTag);
+				CompletedQuestTags.AddTag(EachTag);
+				if (!Settings.OutcomeFilter.IsEmpty() && !Settings.OutcomeFilter.HasTagExact(Event.OutcomeTag))
 				{
-					ActiveQuestTags.RemoveTag(EachTag);
-					CompletedQuestTags.AddTag(EachTag);
-					if (!Settings.OutcomeFilter.IsEmpty() && !Settings.OutcomeFilter.HasTagExact(Event.OutcomeTag))
-					{
-						UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' recovered outcome '%s' - filtered out, skipping broadcast"),
-							*EachTag.ToString(), *Event.OutcomeTag.ToString());
-					}
-					else
-					{
-						UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' - recovered outcome '%s' from registry"),
-							*EachTag.ToString(), *Event.OutcomeTag.ToString());
-						if (OnQuestCompleted.IsBound()) OnQuestCompleted.Broadcast(EachTag, R.MatchedChannel, Event.OutcomeTag, R.Payload);
-						BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Completed, R.Payload, Event.OutcomeTag);
-					}
+					UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("QuestObserver: catch-up for '%s' recovered outcome '%s' - filtered out, skipping broadcast"),
+						*EachTag.ToString(), *Event.OutcomeTag.ToString());
+					continue;
 				}
+				if (Publish) OnQuestCompleted.Broadcast(EachTag, R.MatchedChannel, Event.OutcomeTag, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Deactivated:
-				if (Settings.bObserveDeactivated)
-				{
-					ActiveQuestTags.RemoveTag(EachTag);
-					if (OnQuestDeactivated.IsBound()) OnQuestDeactivated.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Deactivated, R.Payload);
-				}
+				if (!Settings.bObserveDeactivated) continue;
+				ActiveQuestTags.RemoveTag(EachTag);
+				if (Publish) OnQuestDeactivated.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			case EQuestLifecycleEventType::Blocked:
-				if (Settings.bObserveBlocked)
-				{
-					if (OnQuestBlocked.IsBound()) OnQuestBlocked.Broadcast(EachTag, R.MatchedChannel, R.Payload);
-					BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, EQuestLifecycleEventType::Blocked, R.Payload);
-				}
+				if (!Settings.bObserveBlocked) continue;
+				if (Publish) OnQuestBlocked.Broadcast(EachTag, R.MatchedChannel, R.Payload);
 				break;
 
 			default:
-				break;
+				continue;
 			}
+
+			// A narrow delegate can remove the listener, replace the activation or
+			// deliver this same phase live before the aggregate callback runs.
+			if (!Publish) continue;
+			if (!StillBound()) return;
+			if (!R.IsCurrent()) break;
+			if (!DeliveredLive())
+				BroadcastAnyQuestEvent(EachTag, R.MatchedChannel, Event.EventType, R.Payload, Event.OutcomeTag, Event.RecoveredGiver);
 		}
+		if (CaughtUpThisPass) CaughtUpThisPass->Add(EachTag);
 	}
 }
 
@@ -542,6 +521,7 @@ void UQuestObserverComponent::UnregisterSingleObservedTag(const FGameplayTag& Qu
 			}
 		}
 	}
+	InstalledQuests.Remove(QuestTag);
 	SubscriptionHandlesByTag.Remove(QuestTag);
 
 	if (UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)

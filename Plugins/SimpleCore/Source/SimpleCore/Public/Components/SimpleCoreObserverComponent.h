@@ -16,6 +16,14 @@ struct FWorldStateFactRemovedEvent;
 class USignalSubsystem;
 class UWorldStateSubsystem;
 
+struct FObservedTagRenameConflict
+{
+	FName Property;
+	FName First;
+	FName Second;
+	FName Target;
+};
+
 
 /**
  * Which of a watched fact's two transitions this entry reacts to, and how far down the tag hierarchy it listens.
@@ -97,11 +105,12 @@ public:
 	UPROPERTY(BlueprintAssignable, BlueprintCallable, Category="Facts")
 	FOnFactRemoved OnFactRemoved;
 
+	/** Checks authored subscription keys without requiring destination tags to be registered yet. */
+	virtual bool FindTagRenameConflict(const TMap<FName, FName>& Renames, FObservedTagRenameConflict& OutConflict) const;
+
 	/**
-	 * Applies tag renames to authored tag containers that the editor-side reflection sweep cannot address - a TMap
-	 * with FGameplayTag KEYS, which needs remove-then-readd because TMap does not permit key mutation. Plain
-	 * FGameplayTag and FGameplayTagContainer properties are handled generically by the sweep and need no override.
-	 * Returns the number of individual tag swaps performed.
+	 * Rekeys authored subscriptions while keeping their own settings. If two entries in one map would share a key,
+	 * the whole component is left intact. Returns the number of individual tag swaps performed.
 	 *
 	 * *** AN OVERRIDE MUST CHAIN TO Super AND ADD ITS OWN COUNT. *** This implementation heals ObservedFacts, so a
 	 * subclass that replaces it without calling up silently stops healing the fact map on its own instances.
@@ -143,6 +152,52 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
+	/** Applies the registered renames after checking every authored subscription map on this component. */
+	virtual int32 ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified);
+
+	template <typename SettingsType>
+	static bool FindTagRenameConflictIn(const TMap<FGameplayTag, SettingsType>& Entries, const TMap<FName, FName>& Renames,
+		FName Property, FObservedTagRenameConflict& OutConflict)
+	{
+		TMap<FName, FName> SourceByTarget;
+		SourceByTarget.Reserve(Entries.Num());
+		for (const auto& Entry : Entries)
+		{
+			const FName Source = Entry.Key.GetTagName();
+			const FName* Destination = Renames.Find(Source);
+			const FName Target = Destination ? *Destination : Source;
+			if (const FName* Prior = SourceByTarget.Find(Target))
+			{
+				OutConflict = {Property, *Prior, Source, Target};
+				return true;
+			}
+			SourceByTarget.Add(Target, Source);
+		}
+		return false;
+	}
+
+	template <typename SettingsType>
+	int32 RekeyObservedTags(TMap<FGameplayTag, SettingsType>& Entries, const TMap<FName, FName>& Renames, bool& bModified)
+	{
+		TMap<FGameplayTag, SettingsType> Rekeyed;
+		Rekeyed.Reserve(Entries.Num());
+		int32 Moved = 0;
+		for (const auto& [Key, Settings] : Entries)
+		{
+			const FName* Destination = Renames.Find(Key.GetTagName());
+			const FGameplayTag Target = Destination ? FGameplayTag::RequestGameplayTag(*Destination, false) : Key;
+			Moved += Target != Key;
+			Rekeyed.Add(Target, Settings);
+		}
+		if (Moved > 0)
+		{
+			if (!bModified) Modify(false);
+			bModified = true;
+			Entries = MoveTemp(Rekeyed);
+		}
+		return Moved;
+	}
+
 	/**
 	 * Registration, deferred to the tick after BeginPlay so the owning actor finishes its own initialization - its
 	 * Event BeginPlay, where it creates state and binds these delegates - before anything reaches this component.
@@ -155,6 +210,57 @@ protected:
 
 	/** Subscribe ONE entry and catch it up, capturing its handles. Shared by registration and the runtime add path. */
 	void RegisterSingleObservedFact(const FGameplayTag& FactTag, const FObservedFactSettings& Settings);
+	void SubscribeObservedFact(const FGameplayTag& FactTag, const FObservedFactSettings& Settings, bool Replay);
+	void ReplayFact(const FGameplayTag& Key, const FObservedFactSettings& Settings, FDelegateHandle Handle);
+	TMap<FGameplayTag, FObservedFactSettings> InstalledFacts;
+	// Facts and quests share the algorithm but each collection owns its own replay.
+	struct FRegistrationPass
+	{
+		uint64 Generation = 0;
+		TSet<FGameplayTag>* Delivered = nullptr;
+		void MarkLive(FGameplayTag Key) const { if (Delivered) Delivered->Add(Key); }
+	};
+	FRegistrationPass FactPass;
+
+	bool HasLiveSubscriptions(FGameplayTag Key, const TArray<FDelegateHandle>* Handles) const;
+
+	// Finish installing the entire set before any initial delivery. The ticket
+	// belongs to one subscription, even if a callback removes and re-adds a key.
+	template<class Settings, class Remove, class Install, class Replay>
+	void ReconcileObservers(FRegistrationPass& Pass, const TArray<FGameplayTag>& Keys, const TMap<FGameplayTag, Settings>& Desired,
+		TMap<FGameplayTag, Settings>& Installed, const TMap<FGameplayTag, TArray<FDelegateHandle>>& Handles,
+		Remove&& Unbind, Install&& Bind, Replay&& Deliver)
+	{
+		const auto Generation = ++Pass.Generation;
+		TSet<FGameplayTag> Delivered;
+		const TGuardValue<TSet<FGameplayTag>*> Active(Pass.Delivered, &Delivered);
+		TArray<FGameplayTag> Previous;
+		Installed.GetKeys(Previous);
+		for (auto Key : Previous)
+		{
+			const auto* Value = Desired.Find(Key);
+			if (!Value || !Settings::StaticStruct()->CompareScriptStruct(Value, Installed.Find(Key), 0)
+				|| !HasLiveSubscriptions(Key, Handles.Find(Key))) Unbind(Key);
+			if (!bRegistered || Pass.Generation != Generation) return;
+		}
+		TArray<TPair<FGameplayTag,FDelegateHandle>> Tickets;
+		for (auto Key : Keys)
+		{
+			const auto* Value = Desired.Find(Key);
+			if (!Value) continue;
+			if (!Installed.Contains(Key)) Bind(Key,*Value);
+			if (!bRegistered || Pass.Generation != Generation) return;
+			if (const auto* Current = Handles.Find(Key); Current && !Current->IsEmpty()) Tickets.Emplace(Key, Current->Last());
+		}
+		for (const auto& Ticket : Tickets)
+		{
+			if (!bRegistered || Pass.Generation != Generation) return;
+			const auto* Current = Handles.Find(Ticket.Key);
+			if (!Current || !Current->Contains(Ticket.Value) || !HasLiveSubscriptions(Ticket.Key, Current)) continue;
+			const Settings Copy = Installed.FindChecked(Ticket.Key);
+			Deliver(Ticket.Key, Copy, Ticket.Value);
+		}
+	}
 
 	/** Unsubscribe ONE fact entry and forget it. A thin wrapper over UnsubscribeHandlesForTag. */
 	void UnregisterSingleObservedFact(const FGameplayTag& FactTag);

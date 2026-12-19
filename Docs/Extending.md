@@ -25,3 +25,30 @@ For full algorithmic replacement. Subclass `FQuestlineGraphCompiler` and registe
 ## Custom Orchestration
 
 Subclass `UQuestManagerSubsystem` (C++ or Blueprint) and set it as the configured class in **Project Settings > Plugins > Simple Quest > QuestManagerClass**. Override lifecycle hooks to add analytics, integrate save systems, or inject custom activation logic without touching plugin source.
+
+### New Game and custom progress
+
+* Call `ResetQuestState` when starting a new playthrough. It clears quest history, quest time and shared game facts together. Restore profile unlocks separately. For a quest-only restart, C++ callers can use `Manager->ResetQuestsOnly()`. Both operations respect projections reserved by other owners.
+* Use `RestoreSharedFacts` for an explicit shared-only import. Check `TryRestoreFacts` and its failure reason when replacing a whole map. Do not overwrite facts reserved by a live subsystem.
+* A Blueprint adapter can call `RestoreObjectiveState` on the current counting objective. It restores silently, clamping the saved count to the current maximum. Call the parent implementation from an override to retain that behavior. A released or completed objective cannot change its count. Acquire the current objective again after a load.
+* Use the quest API for game commands. A direct completion delegate describes an accepted outcome, including when another listener closed that run. A retired listener may release resources. It cannot issue commands to the replacement run through that delivery.
+
+### Saving with other participants
+
+C++ subclasses can call `Super::CaptureObjectiveStates()` and `Super::CaptureDeferredActivations()` independently to inspect current work. Both read the same placements as full capture. These partial views do not authorize writing a save.
+
+When building either map in an override, use the protected `GetNodeSaveKey(*Node)` on the registered node (the owning step for objective progress). During capture, a legacy `GetQuestGuid()` key is accepted only for a single saved placement. Unknown keys, ambiguous keys and two records for the same placement reject the snapshot. This conversion never runs when loading a v3 file.
+
+In an objective subclass, call `ReportProgress`, `CompleteObjectiveWithOutcome` or `RefuseTrigger` to update the owning step and notify observers. Native extensions can also broadcast the objective's public delegates for progress, refusal, trigger deactivation, trigger satisfaction or completion. The active step receives each publication once through a binding on that objective. A retired objective cannot signal its replacement. Both completion routes share validation and resolve the step at most once. Prefer the helpers for trigger attribution and forwarding data. They still reach the owner if the public bindings have been cleared.
+
+For a snapshot alone, check `TryCaptureWithoutAdvancing`. If player or world serializers can call back into the game after the quest read, use the manager's synchronous `TryPrepareSave` instead. The QuickStart adapter illustrates this sequence.
+
+1. Prepare the payload and serialize it to memory inside the callback. The callback receives the snapshot once. Return false on a failed preparation or an incompatible destination.
+2. Write the prepared bytes immediately on `Captured`. Any interval with additional game code requires a fresh attempt. Changes in unrelated systems must be tracked by those systems.
+3. Discard the buffer on `Busy` or `Unavailable`. On `Busy` wait for the operation or hold to finish before requesting a fresh snapshot. A rejected load at the manager blocks writes to every slot until a successful restore or explicit reset. A file rejected by the adapter before reaching the manager does not latch that session-wide refusal.
+
+Version 3 records reversible placement flags alongside the state facts they contribute. A linked placement can contribute to multiple addresses. Several placements can legitimately share one alias. Only a known owner requires an exact count at its own address. A block created before registration can exist without a placement record.
+
+### Graph extensions
+
+Register a traversal policy once with the editor module. The schema and compiler consult it for subsequent walks, even if the graph is already open. Override the compiler's routing hook for custom execution semantics. An unresolved supported connection fails compilation and preserves the last published graph. For import and tag persistence, consult the implementation's plan and save hooks. The base batch interface alone does not guarantee package-save deferral.

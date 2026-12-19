@@ -65,6 +65,12 @@ public:
 		Component->CatchUpSingleTag(Tag, Settings, WorldState, QuestState, Pass);
 	}
 
+	static void Record(UQuestStateSubsystem& State, FGameplayTag Alias, FGameplayTag Placement, int32 Order)
+	{
+		State.RegisterAlias(Alias, Placement);
+		State.RecordEntry(Placement, {}, {}, Order, EQuestActivationProvenance::ExternalAPI, {}, NAME_None);
+		State.RecordResolution(Placement, Alias, NAME_None, Order, EQuestResolutionSource::Graph);
+	}
 	static void KnowTag(UQuestStateSubsystem* QuestState, const FGameplayTag Tag) { QuestState->RegisterQuestTag(Tag, true); }
 };
 
@@ -116,6 +122,28 @@ namespace
 // -------------------------------------------------------------------------------------------------
 // The console's bug, at component level: one actor watching a questline AND a Step inside it.
 // -------------------------------------------------------------------------------------------------
+// HQ-IDENTITY. One history, even if the alias is also used standalone.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestAliasHistoryTest, "SimpleQuest.Runtime.Alias.History", ObsTestFlags)
+bool FQuestAliasHistoryTest::RunTest(const FString&)
+{
+	FObsFixture Fixture;
+	auto& State = *Fixture.QuestState;
+	const auto Alias = TAG_ObsFixture_Root;
+	int32 Events = 0;
+	for (const auto Placement : {TAG_ObsFixture_Child, TAG_ObsFixture_Sibling, Alias, TAG_ObsFixture_Child})
+	{
+		FQuestObserverDedupeTestAccess::Record(State, Alias, Placement, ++Events);
+		TestEqual(TEXT("One arrival per operation"), State.GetEntryCount(Alias), Events);
+		TestEqual(TEXT("One completion per operation"), State.GetResolutionCount(Alias), Events);
+	}
+	auto Entries = State.GetEntryHistory(Alias);
+	auto Resolutions = State.GetResolutionHistory(Alias);
+	if (!TestTrue(TEXT("No repeated history"), Entries.Num() == Events && Resolutions.Num() == Events)) return false;
+	for (int32 i = 0; i < Events; ++i)
+		TestTrue(TEXT("Order of arrival"), Entries[i].EntryTime == i + 1 && Resolutions[i].ResolutionTime == i + 1);
+	return TestEqual(TEXT("Only its own events"), State.GetEntryCount(TAG_ObsFixture_Child), 2);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserverDedupe_OverlappingTagsDeliverOnceLive,
 	"SimpleQuest.Observer.Dedupe.OverlappingTagsDeliverOnceLive", ObsTestFlags)
 bool FQuestObserverDedupe_OverlappingTagsDeliverOnceLive::RunTest(const FString& Parameters)

@@ -27,11 +27,11 @@ struct SIMPLEQUEST_API FQuestObjectiveTriggerContext : public FQuestContextBase
 	TObjectPtr<AActor> TriggeredActor;
 
 	/** Number of elements completed at the time of this trigger. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame)
 	int32 CurrentCount = 0;
 
 	/** Number of elements required by the objective. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame)
 	int32 RequiredCount = 0;
 
 	/**

@@ -36,4 +36,22 @@ struct SIMPLEQUEST_API FQuestDeactivateRequestEvent : public FQuestEventBase
 	/** Optional attribution payload. Empty default; manager propagates non-empty Context into FQuestDeactivatedEvent.Payload. */
 	UPROPERTY(BlueprintReadWrite)
 	FQuestEventPayload Context;
+
+	/** A producer that already selected a placement must not expand that address a second time. */
+	UPROPERTY(Transient)
+	bool bExactPlacement = false;
+
+	UPROPERTY(Transient)
+	FQuestRunToken Run;
+
+private:
+	friend class UQuestManagerSubsystem;
+
+	// A cached resolution belongs only to the address it resolved. SimpleCore
+	// subscribers can copy the event and change its public QuestTag before relaying it.
+	UPROPERTY(Transient)
+	FGameplayTag PublishedTag;
+
+	UPROPERTY(Transient)
+	FGameplayTag BoundPlacement;
 };

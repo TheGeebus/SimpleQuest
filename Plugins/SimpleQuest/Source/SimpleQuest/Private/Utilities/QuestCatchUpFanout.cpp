@@ -4,6 +4,7 @@
 #include "Utilities/QuestCatchUpFanout.h"
 #include "SimpleQuestLog.h"
 #include "Subsystems/QuestStateSubsystem.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/QuestOrdering.h"
@@ -45,10 +46,20 @@ namespace FQuestCatchUpFanout
 		return CatchUpTags;
 	}
 	
-	FTagReconstruction FQuestCatchUpFanout::ReconstructTag(const FGameplayTag& CanonicalTag, const FGameplayTag& SubscribedTag,	UWorldStateSubsystem* WorldState, UQuestStateSubsystem* QuestState)
+	bool FQuestCatchUpFanout::FTagReconstruction::IsCurrent() const
+{
+	return Issuer.IsExplicitlyNull() || (Issuer.IsValid() && Issuer->IsCurrentRun(Lifetime));
+}
+
+FTagReconstruction FQuestCatchUpFanout::ReconstructTag(const FGameplayTag& CanonicalTag, const FGameplayTag& SubscribedTag,	UWorldStateSubsystem* WorldState, UQuestStateSubsystem* QuestState)
 	{
 		FTagReconstruction Out;
 		if (!WorldState || !CanonicalTag.IsValid()) return Out;
+	if (const auto* Instance = WorldState->GetGameInstance())
+	{
+		Out.Issuer = Instance->GetSubsystem<UQuestManagerSubsystem>();
+		if (Out.Issuer.IsValid()) Out.Lifetime = Out.Issuer->ObservePlacement(CanonicalTag);
+	}
 
 		// MatchedChannel: [canonical, ...aliases] → best match for the subscribed tag - the same selection the live bus
 		// dispatcher uses, so delegates see a consistent MatchedChannel across catch-up and live deliveries.

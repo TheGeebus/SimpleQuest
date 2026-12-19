@@ -6,6 +6,7 @@
 #include "Quests/Quest.h"
 #include "Quests/QuestNodeBase.h"
 #include "Utilities/QuestLifecycleQuery.h"
+#include "Utilities/QuestTagComposer.h"
 
 
 namespace FQuestActivationGuard
@@ -61,6 +62,18 @@ namespace FQuestActivationGuard
         FGameplayTag IncomingOutcomeTag,
         bool bBypassGiverGate,
         bool bHasRegisteredGiver)
+{
+	return EvaluatePlacement(WS, Instance, NodeTag, IncomingOutcomeTag, bBypassGiverGate, bHasRegisteredGiver, NAME_None, {});
+}
+
+EQuestActivationGuardDecision EvaluatePlacement(
+        const UWorldStateSubsystem* WS,
+        const UQuestNodeBase* Instance,
+        FGameplayTag NodeTag,
+        FGameplayTag IncomingOutcomeTag,
+        bool bBypassGiverGate,
+        bool bHasRegisteredGiver, FName IncomingSourceTag,
+		TFunction<bool(FGameplayTag, EQuestStateLeaf)> Placement)
     {
         if (!Instance || !NodeTag.IsValid())
         {
@@ -69,11 +82,16 @@ namespace FQuestActivationGuard
             return EQuestActivationGuardDecision::Proceed;
         }
 
+        // Resolve the source once for all activation decisions, including reachable child steps.
+        const auto Read = [&](FGameplayTag Address, EQuestStateLeaf Leaf)
+        {
+            return Placement ? Placement(Address, Leaf) : FQuestLifecycleQuery::ProbeLeaf(WS, Address, Leaf);
+        };
         FQuestActivationGuardInputs Inputs;
         Inputs.bIsContainer        = Instance->IsContainerNode();
-        Inputs.bIsLive             = FQuestLifecycleQuery::IsLive(WS, NodeTag);
-        Inputs.bIsPendingGiver     = FQuestLifecycleQuery::IsPendingGiver(WS, NodeTag);
-        Inputs.bIsBlocked          = FQuestLifecycleQuery::IsBlocked(WS, NodeTag);
+        Inputs.bIsLive             = Read(NodeTag, EQuestStateLeaf::Live);
+        Inputs.bIsPendingGiver     = Read(NodeTag, EQuestStateLeaf::PendingGiver);
+        Inputs.bIsBlocked          = Read(NodeTag, EQuestStateLeaf::Blocked);
         Inputs.bBypassGiverGate    = bBypassGiverGate;
         Inputs.bHasRegisteredGiver = bHasRegisteredGiver;
 
@@ -85,22 +103,14 @@ namespace FQuestActivationGuard
         {
             if (const UQuest* Container = Cast<UQuest>(Instance))
             {
-                const FName PinKey = IncomingOutcomeTag.IsValid() ? IncomingOutcomeTag.GetTagName() : NAME_None;
-                const FQuestReachableSteps* Reachable = Container->GetReachableStepsByActivatePin().Find(PinKey);
-                if (!Reachable)
+                const auto Steps = Container->GetReachableStepsForEntry(IncomingOutcomeTag, IncomingSourceTag);
+                Inputs.bAllReachableStepsAlreadyLive = !Steps.IsEmpty();
+                for (FGameplayTag Step : Steps)
                 {
-                    Reachable = Container->GetReachableStepsByActivatePin().Find(NAME_None);
-                }
-                if (Reachable && !Reachable->StepTags.IsEmpty())
-                {
-                    Inputs.bAllReachableStepsAlreadyLive = true;
-                    for (const FGameplayTag& StepTag : Reachable->StepTags)
+                    if (!Read(Step, EQuestStateLeaf::Live))
                     {
-                        if (!FQuestLifecycleQuery::IsLive(WS, StepTag))
-                        {
-                            Inputs.bAllReachableStepsAlreadyLive = false;
-                            break;
-                        }
+                        Inputs.bAllReachableStepsAlreadyLive = false;
+                        break;
                     }
                 }
             }

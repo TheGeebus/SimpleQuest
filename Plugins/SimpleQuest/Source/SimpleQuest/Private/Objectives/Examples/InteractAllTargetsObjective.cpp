@@ -11,6 +11,7 @@ UE_DEFINE_GAMEPLAY_TAG(Tag_Outcome_AllTargetsInteracted, "SimpleQuest.Outcome.Al
 
 UInteractAllTargetsObjective::UInteractAllTargetsObjective()
 {
+	ProgressPolicy = EQuestProgressPolicy::Required;
 	AllTargetsInteractedOutcomeTag = Tag_Outcome_AllTargetsInteracted;
 }
 
@@ -95,3 +96,50 @@ int32 UInteractAllTargetsObjective::PruneAndCountPending()
 	return PendingTargetActors.Num();
 }
 
+FSimpleQuestObjectiveSaveState UInteractAllTargetsObjective::CaptureObjectiveState_Implementation() const
+{
+	FSimpleQuestObjectiveSaveState State;
+	State.TargetSchema = 1;
+	const auto Store = [](const auto& Actors, auto& Paths)
+	{
+		for (const auto& Weak : Actors)
+		{
+			const auto* Actor = Weak.Get();
+			if (!Actor || Actor->HasAnyFlags(RF_Transient) || Actor->GetPackage() == GetTransientPackage()) return false;
+			const FSoftObjectPath Path(Actor);
+			if (Path.IsNull()) return false;
+			Paths.Add(Path);
+		}
+		Paths.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
+		return true;
+	};
+	State.bHasState = Store(PendingTargetActors, State.PendingTargets) && Store(SatisfiedTargetActors, State.SatisfiedTargets);
+	return State;
+}
+
+bool UInteractAllTargetsObjective::AcceptsProgress(const FSimpleQuestObjectiveSaveState& State) const
+{
+	if (!State.bHasState || State.TargetSchema != 1) return false;
+	TSet<FSoftObjectPath> Actual;
+	for (const auto* Set : {&PendingTargetActors, &SatisfiedTargetActors})
+		for (auto Actor : *Set)
+		{
+			if (!Actor.IsValid()) return false;
+			Actual.Add(FSoftObjectPath(Actor.Get()));
+		}
+	for (const auto* Paths : {&State.PendingTargets, &State.SatisfiedTargets})
+		for (const auto& Path : *Paths)
+			if (!Actual.Remove(Path)) return false;
+	return Actual.IsEmpty();
+}
+
+void UInteractAllTargetsObjective::RestoreObjectiveState_Implementation(const FSimpleQuestObjectiveSaveState& State)
+{
+	if (!ConsumeRestore() || !AcceptsProgress(State)) return;
+	TSet<TWeakObjectPtr<AActor>> All = PendingTargetActors;
+	All.Append(SatisfiedTargetActors);
+	PendingTargetActors.Reset();
+	SatisfiedTargetActors.Reset();
+	for (const auto Actor : All)
+		(State.SatisfiedTargets.Contains(FSoftObjectPath(Actor.Get())) ? SatisfiedTargetActors : PendingTargetActors).Add(Actor);
+}

@@ -25,11 +25,13 @@ class SIMPLEQUEST_API UCountingQuestObjective : public UQuestObjective
 
 public:
     
+    UCountingQuestObjective(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
     /** Calls ReportProgress when the value changes. */
     UFUNCTION(BlueprintCallable)
     void SetCurrentElements(const int32 NewAmount);
     
-    virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
+	virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
     virtual void RestoreObjectiveState_Implementation(const FSimpleQuestObjectiveSaveState& State) override;
     
 protected:
@@ -43,10 +45,19 @@ protected:
     bool AddProgress(const FQuestObjectiveTriggerContext& InContext, FGameplayTag OutcomeTag, int32 Amount = 1);
 
 private:
-    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, meta = (AllowPrivateAccess = true), Category = Targets)
+    // Preserve ordinary variable assignment: no threshold, clamp or progress notification.
+    UFUNCTION(BlueprintSetter)
+    void AssignMaxElements(int32 Value);
+
+    UFUNCTION(BlueprintSetter)
+    void AssignCurrentElements(int32 Value);
+
+    void AssignCounterField(int32& Field, int32 Value);
+
+    UPROPERTY(VisibleAnywhere, BlueprintSetter=AssignMaxElements, meta = (AllowPrivateAccess = true), Category = Targets)
     int32 MaxElements = 0;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, meta = (AllowPrivateAccess = true), Category = Targets)
+    UPROPERTY(VisibleAnywhere, BlueprintSetter=AssignCurrentElements, meta = (AllowPrivateAccess = true), Category = Targets)
     int32 CurrentElements = 0;
 
 public:

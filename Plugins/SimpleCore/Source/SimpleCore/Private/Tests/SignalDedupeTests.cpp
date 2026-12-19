@@ -308,5 +308,85 @@ bool FSignalDedupe_SubscriptionsSeparatedInTimeDeliverOnce::RunTest(const FStrin
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDeliveryContract, "SimpleCore.Signal.Delivery.EligibilityAndLifetime", DedupeTestFlags)
+bool FSignalDeliveryContract::RunTest(const FString&)
+{
+    using L = USignalDedupeTestListener;
+    FDedupeFixture F;
+    auto* Bus = F.Signals;
+    auto* Receiver = F.Listener;
+    const FGameplayTag Root = TAG_DedupeFixture_Root, Child = TAG_DedupeFixture_Child;
+    const FSignalDedupeTestEvent Payload;
+    const auto Exact = FSignalRoutingDefaults::ExactOnly;
+    const auto Tree = FSignalRoutingDefaults::HierarchicalSubscribe;
+    // Specificity selects a route for one receiver, never the order of unrelated receivers.
+    auto* Short = NewObject<L>(F.GameInstance);
+    auto* Deep = NewObject<L>(F.GameInstance);
+    FString Sequence;
+    Short->OnA = [&] { Sequence += TEXT("S"); };
+    Deep->OnA = [&] { Sequence += TEXT("D"); };
+    Bus->SubscribeMessage(Root, Short, &L::HandlerA, Exact);
+    Bus->SubscribeMessage(Child, Deep, &L::HandlerA, Exact);
+    Bus->PublishMessageOnChannels({Root, Child}, Payload);
+    TestEqual(TEXT("Independent subscriptions preserve input channel order"), Sequence, FString(TEXT("SD")));
+    Bus->UnsubscribeListener(Short);
+    Bus->UnsubscribeListener(Deep);
+    Bus->SubscribeRawMessage<FGameplayTag>(Child, Receiver, &L::Raw, Exact);
+    Bus->SubscribeRawMessage<FSignalDedupeTestEvent>(Root, Receiver, &L::Raw, Tree);
+    Bus->PublishMessage(Child, Payload);
+    TestEqual(TEXT("Ineligible exact handler does not claim the parent delivery"), Receiver->CallsA, 1);
+    Bus->UnsubscribeListener(Receiver);
+    Bus->SubscribeMessage(Root, Receiver, &L::HandlerA, Exact);
+    for (bool All : {false, true})
+    {
+        Receiver->CallsA = 0;
+        Bus->PublishMessageOnChannels({Root, Child}, Payload, All);
+        TestEqual(TEXT("Exact parent matches one input"), Receiver->CallsA, 1);
+        TestTrue(TEXT("Actual parent channel"), Receiver->LastChannelA == Root);
+    }
+    Bus->SubscribeMessage(Child, Receiver, &L::HandlerA, Exact);
+    for (const bool Reverse : {false, true})
+    for (const bool All : {false, true})
+    {
+        const FGameplayTag First = Reverse ? Child : Root;
+        Receiver->CallsA = 0;
+        Bus->PublishMessageOnChannels({First, Reverse ? Root : Child}, Payload, All);
+        TestEqual(TEXT("One callback unless every channel is requested"), Receiver->CallsA, All ? 2 : 1);
+        if (!All) TestEqual(TEXT("Separate exact bindings preserve the first input"), Receiver->LastChannelA, First);
+    }
+    Bus->UnsubscribeListener(Receiver);
+    Receiver->CallsA = 0;
+    for (const FName Role : {FName(TEXT("A")), FName(TEXT("A")), FName(TEXT("B"))})
+        Bus->SubscribeMessageForRole(Role, Root, Receiver, &L::HandlerA, Tree);
+    Bus->PublishMessageOnChannels({Child, Root, Child}, Payload);
+    TestEqual(TEXT("One delivery per role"), Receiver->CallsA, 2);
+    Bus->PublishMessageOnChannels({Child, Root, Child}, Payload, true);
+    TestEqual(TEXT("Two roles per distinct channel"), Receiver->CallsA, 6);
+    Bus->UnsubscribeListener(Receiver);
+    Receiver->CallsA = 0;
+    auto* Next = NewObject<L>(F.GameInstance);
+    bool Nested = false;
+    Bus->SubscribeMessage(Child, Receiver, &L::HandlerA, Exact);
+    const auto Removed = Bus->SubscribeMessage(Child, Receiver, &L::HandlerB, Exact);
+    Receiver->OnA = [&] {
+        if (Nested) return;
+        Nested = true;
+        Bus->UnsubscribeMessage(Child, Removed);
+        Bus->SubscribeMessage(Root, Next, &L::HandlerA, Tree);
+        Bus->PublishMessage(Child, Payload);
+    };
+    Bus->PublishMessage(Child, Payload);
+    TestEqual(TEXT("Original and nested"), Receiver->CallsA, 2);
+    // The former publication-wide snapshot revoked ordinary notifications at unsubscribe.
+    // TestEqual(TEXT("Cancellation is immediate"), Receiver->CallsB, 0);
+    // TestEqual(TEXT("Subscription starts with nested publication"), Next->CallsA, 1);
+    TestEqual(TEXT("B remains in the outer channel snapshot only"), Receiver->CallsB, 1);
+    TestEqual(TEXT("Both walks reach the parent after registration"), Next->CallsA, 2);
+    Bus->PublishMessage(Child, Payload);
+    TestEqual(TEXT("The removed listener is absent on the next walk"), Receiver->CallsB, 1);
+    TestEqual(TEXT("The parent hears each publication once"), Next->CallsA, 3);
+    return !HasAnyErrors();
+}
+
 #endif
 

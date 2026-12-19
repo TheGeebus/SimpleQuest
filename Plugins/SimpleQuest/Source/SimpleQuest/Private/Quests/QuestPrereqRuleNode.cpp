@@ -23,13 +23,25 @@ FQuestPrereqStatus UQuestPrereqRuleNode::GetPrerequisiteStatus(const UWorldState
 	return Expression.EvaluateWithLeafStatus(WorldState, QuestState);
 }
 
+bool UQuestPrereqRuleNode::SharesDefinitionWith(const UQuestPrereqRuleNode& Other) const
+{
+	return GetClass() == Other.GetClass() && GetAuthoredNodeGuid().IsValid()
+		&& GetAuthoredNodeGuid() == Other.GetAuthoredNodeGuid()
+		&& GroupTag == Other.GroupTag
+		&& FPrerequisiteExpression::StaticStruct()->CompareScriptStruct(&Expression, &Other.Expression, 0);
+}
+
+void UQuestPrereqRuleNode::CollectFactInputs(TArray<FGameplayTag>& Inputs) const
+{
+	TArray<FPrereqLeafDescriptor> Leaves;
+	Expression.CollectLeaves(Leaves);
+	for (const auto& Leaf : Leaves)
+		if (Leaf.FactTag.IsValid()) Inputs.AddUnique(Leaf.FactTag);
+}
+
 void UQuestPrereqRuleNode::OnRegisteredWithManager()
 {
 	if (!CachedGameInstance.IsValid()) return;
-
-	// May already be satisfied at graph load (mid-session activation, save-load restore, or any leaf whose
-	// fact is already asserted from a prior phase).
-	TryPublishRule();
 
 	// Symmetric: Fact leaves get the Removed handler as well as the Added one. A rule is a standing claim about the
 	// present, so a leaf fact going away has to re-open the question exactly as one arriving does - otherwise a
@@ -43,6 +55,8 @@ void UQuestPrereqRuleNode::OnRegisteredWithManager()
 		&UQuestPrereqRuleNode::OnLeafResolutionRecorded,
 		&UQuestPrereqRuleNode::OnLeafEntryRecorded,
 		SubscriptionHandles);
+	// A listener may synchronously remove the input during the initial publication.
+	TryPublishRule();
 }
 
 void UQuestPrereqRuleNode::ResetTransientState()

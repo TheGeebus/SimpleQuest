@@ -2,12 +2,25 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/QuestlineNodeBase.h"
+#include "EdGraph/EdGraph.h"
+#include "Graph/QuestlineGraphSchema.h"
 
 #include "SimpleQuestLog.h"
 #include "Types/QuestPinRole.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestTagComposer.h"
 
+
+bool UQuestlineNodeBase::CanEditInGraph(const UEdGraphNode* Node)
+{
+	const UEdGraph* Graph = Node ? Node->GetGraph() : nullptr;
+	return Graph && Graph->bEditable && Graph->Nodes.Contains(Node);
+}
+
+bool UQuestlineNodeBase::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
+{
+	return Schema && Schema->IsA<UQuestlineGraphSchema>();
+}
 
 EQuestPinRole UQuestlineNodeBase::GetPinRole(const UEdGraphPin* Pin) const
 {
@@ -116,6 +129,7 @@ bool UQuestlineNodeBase::HasStalePins() const
 
 void UQuestlineNodeBase::RemoveStalePins()
 {
+	if (!CanEditInGraph(this)) return;
 	TArray<UEdGraphPin*> PinsToRemove;
 	for (UEdGraphPin* Pin : Pins)
 	{
@@ -143,7 +157,7 @@ void UQuestlineNodeBase::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 {
 	Super::GetNodeContextMenuActions(Menu, Context);
 
-	if (HasStalePins())
+	if (CanEditInGraph(this) && HasStalePins())
 	{
 		FToolMenuSection& Section = Menu->AddSection(TEXT("StalePins"),
 			NSLOCTEXT("SimpleQuestEditor", "StalePinsSection", "Stale Pins"));
@@ -223,24 +237,46 @@ void UQuestlineNodeBase::PostPlacedNewNode()
 void UQuestlineNodeBase::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
-	// StaticDuplicateObject path. Defense-in-depth alongside PostPasteNode (which handles the user-facing
-	// Ctrl-D / copy-paste route). Both regenerate to ensure a duplicated node never inherits its source's GUID.
+	if (bDuplicateForPIE || bAssetDuplicateIdentityFinalized) return;
+	PreDuplicateQuestGuid = QuestGuid;
 	QuestGuid = FGuid::NewGuid();
+}
+
+FGuid UQuestlineNodeBase::FinalizeAssetDuplicateIdentity()
+{
+	// Unreal has deserialized every cloned object, but this node's PostDuplicate may run before or after its asset's.
+	if (bAssetDuplicateIdentityFinalized) return {};
+	bAssetDuplicateIdentityFinalized = true;
+	if (PreDuplicateQuestGuid.IsSet())
+	{
+		const FGuid Original = PreDuplicateQuestGuid.GetValue();
+		PreDuplicateQuestGuid.Reset();
+		return Original;
+	}
+	const FGuid Original = QuestGuid;
+	QuestGuid = FGuid::NewGuid();
+	return Original;
 }
 
 void UQuestlineNodeBase::PostPasteNode()
 {
 	Super::PostPasteNode();
-	// THE user-facing duplicate path. SGraphEditor's Ctrl-D and copy-paste both go through ExportText/ImportText
-	// which instantiates via NewObject and calls PostPasteNode (not PostDuplicate). Without this override, pasted
-	// nodes retain the source's QuestGuid, which the compiler rejects as duplicate identity.
-	QuestGuid = FGuid::NewGuid();
+	AssignPastedIdentity();
+}
 
-	// A pasted node is a NEW node, not the imported one it was copied from. Keeping the key it was imported under would put
-	// two nodes in one graph answering to the same source row, which a data re-import cannot resolve: it would have to guess
-	// which copy the row means. Cleared HERE and deliberately NOT in PostDuplicate - that is the StaticDuplicateObject path
-	// the Content Browser uses to copy a whole asset, and a duplicated questline should keep its nodes' provenance intact.
-	ImportSourceKey.Reset();
+void UQuestlineNodeBase::AssignPastedIdentity(bool bClearImportKeys)
+{
+	PrePasteQuestGuid = QuestGuid;
+	QuestGuid = FGuid::NewGuid();
+	// A new placement must not answer to the source node's imported row.
+	if (bClearImportKeys) ImportSourceKey.Reset();
+}
+
+FGuid UQuestlineNodeBase::TakePrePasteQuestGuid()
+{
+	const FGuid Previous = PrePasteQuestGuid;
+	PrePasteQuestGuid.Invalidate();
+	return Previous;
 }
 
 void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)

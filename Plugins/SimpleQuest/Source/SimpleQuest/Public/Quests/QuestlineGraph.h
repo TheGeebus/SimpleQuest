@@ -155,6 +155,10 @@ private:
      */
     UPROPERTY()
     TArray<FName> EntryNodeTags;
+
+    /** Compiled targets of ordinary Entered wires leading into a Deactivate input. */
+    UPROPERTY()
+    TArray<FName> EntryDeactivateNodeTags;
     
     /**
      * Checksum of the authoring input this asset's compiled data was built from - this graph plus every questline it
@@ -175,10 +179,9 @@ private:
     /**
      * Questline-level rewards compiled to a runtime-reachable form, keyed by questline-asset identity tag name.
      * Populated by the compiler: one entry for this graph's own QuestlineRewards, plus one for each linked questline
-     * inlined into it (whose source asset is never loaded at runtime). The manager flattens these into its own
-     * by-identity lookup at registration; delivery and reward queries read that lookup by a resolution's GraphTag
-     * rather than the live asset, so an embedded questline's rewards resolve the same as a standalone one's. Keyed by
-     * FName for the same reason CompiledNodes is: this is built at compile time, where FGameplayTag is unreliable.
+     * inlined into it. The manager keeps this map with the registered root version. Embedded completions use that
+     * version's reward definition for the resolving asset identity. The key is an FName so the compiler can fill
+     * this map before registering the gameplay tags.
      */
     UPROPERTY()
     TMap<FName, FQuestCompiledQuestlineRewards> CompiledQuestlineRewards;
@@ -271,9 +274,12 @@ public:
     virtual void PostLoad() override;
     virtual void PostDuplicate(bool bDuplicateForPIE) override;
     const TArray<FName>& GetEntryNodeTags() const { return EntryNodeTags; }
+    const TArray<FName>& GetEntryDeactivateNodeTags() const { return EntryDeactivateNodeTags; }
     const TMap<FName, TObjectPtr<UQuestNodeBase>>& GetCompiledNodes() const { return CompiledNodes; }
     const TArray<FName>& GetCompiledQuestTags() const { return CompiledQuestTags; }
     const FName& GetCompiledIdentityTag() const { return CompiledIdentityTag; }
+    // A legacy duplicate may still carry its source's stamp after clearing the compiled model.
+    bool HasPublishedIdentity() const { return !CompiledIdentityTag.IsNone() && CompiledQuestTags.Contains(CompiledIdentityTag); }
     const TArray<FQuestCompiledNodeAlias>& GetCompiledNodeAliases() const { return CompiledNodeAliases; }
     const FString& GetQuestlineID() const { return QuestlineID; }
     const TArray<FGameplayTag>& GetOutwardSetterGroupTags() const { return OutwardSetterGroupTags; }
@@ -320,6 +326,9 @@ public:
     TMap<FGameplayTag, FQuestRewardSet> QuestlineRewards;
 
 #if WITH_EDITOR
+    DECLARE_EVENT_OneParam(UQuestlineGraph, FOnAuthoredGraphDuplicated, UQuestlineGraph&);
+    static FOnAuthoredGraphDuplicated OnAuthoredGraphDuplicated;
+
     /**
      * "Tag=Name|Description|DisplayDataPath" records for the questline-self identity plus every compiled node carrying
      * a display payload, sorted by tag. Name/Description use the loc-preserving, quote-wrapped FText export form so they
@@ -355,12 +364,20 @@ public:
     UPROPERTY()
     TObjectPtr<UEdGraph> QuestlineEdGraph;
 
+    /** Errors from the last failed compile. The saved runtime model and source hash belong to the last successful compile. */
+    UPROPERTY(DuplicateTransient)
+    TArray<FString> LastCompileErrors;
+
     /**
      * Compiled editor nodes, keyed by tag - mirrors CompiledNodes but holds the UEdGraphNode* for navigation.
      * Populated by the compiler alongside CompiledNodes. Serialized so navigation works without recompiling after reload.
      */
     UPROPERTY(Transient)
     TMap<FName, TObjectPtr<UEdGraphNode>> CompiledEditorNodes;
+
+    /** Source assets of the identities embedded by the last successful compile. Used by editor validation only. */
+    UPROPERTY()
+    TMap<FName, FSoftObjectPath> CompiledPlacementOwners;
 #endif
 
 };

@@ -290,17 +290,41 @@ protected:
 	 */
 	void BroadcastAnyQuestEvent(FGameplayTag QuestTag, FGameplayTag MatchedChannel, EQuestLifecycleEventType EventType, const FQuestEventPayload& Payload, FGameplayTag OutcomeTag = FGameplayTag(), AActor* GiverActor = nullptr);
 
-	virtual int32 ApplyTagRenames(const TMap<FName, FName>& Renames) override;
+	virtual int32 ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified) override;
 	virtual int32 RemoveTags(const TArray<FGameplayTag>& TagsToRemove) override;
 
 	UFUNCTION(BlueprintCallable)
 	void RegisterQuestObserver();
+	friend class UQuestManagerSubsystem;
+	void RebuildProjection(UWorldStateSubsystem* Facts, UQuestStateSubsystem* Registry);
+	void ReplayTag(FGameplayTag QuestTag, const FObservedQuestEventSettings& Settings, UWorldStateSubsystem* WorldState,
+		UQuestStateSubsystem* QuestState, TSet<FGameplayTag>* Seen, bool Publish);
+	// A completed replay covers a whole canonical tag across aliases. A live
+	// delivery during that replay only covers its own phase of the lifecycle.
+	struct FLiveEvents
+	{
+		FLiveEvents* Parent;
+		TSet<TPair<FGameplayTag, EQuestLifecycleEventType>> Seen;
+	};
+	struct FQuestRegistrationPass : FRegistrationPass
+	{
+		FLiveEvents* Live = nullptr;
+		void Record(FGameplayTag Tag, EQuestLifecycleEventType Type) const
+		{
+			// A replacement subscription starts empty. Existing outer subscriptions
+			// still receive live events while its callbacks are running.
+			for (auto* Pass = Live; Pass; Pass = Pass->Parent) Pass->Seen.Add({Tag, Type});
+		}
+	};
+	FQuestRegistrationPass QuestPass;
 
 	/**
 	 * Subscribe + source-register + catch up ONE tag. Shared by RegisterQuestObserver's loop and the runtime
 	 * AddObservedTag path; captures the bus handles into SubscriptionHandlesByTag.
 	 */
 	void RegisterSingleObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, TSet<FGameplayTag>* CaughtUpThisPass = nullptr);
+	void SubscribeObservedTag(const FGameplayTag& QuestTag, const FObservedQuestEventSettings& Settings, bool Replay, TSet<FGameplayTag>* CaughtUpThisPass = nullptr);
+	TMap<FGameplayTag,FObservedQuestEventSettings> InstalledQuests;
 
 	/** Unsubscribe (by stored handle) + source-unregister + clear bookkeeping for ONE tag. */
 	void UnregisterSingleObservedTag(const FGameplayTag& QuestTag);
@@ -353,4 +377,5 @@ public:
 	void RemoveObservedTag(FGameplayTag QuestTag);
 	
 	const TMap<FGameplayTag, FObservedQuestEventSettings>& GetObservedTags() const { return ObservedTags; }
+	virtual bool FindTagRenameConflict(const TMap<FName, FName>& Renames, FObservedTagRenameConflict& OutConflict) const override;
 };

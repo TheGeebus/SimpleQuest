@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Utilities/QuestlineGraphTraversalPolicy.h"
+
 #include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
@@ -11,6 +13,8 @@
 class UQuestImportMapping;
 class UQuestlineGraph;
 class FQuestlineGraphCompiler;
+class FQuestlineGraphTraversalPolicy;
+DECLARE_DELEGATE_RetVal(TUniquePtr<FQuestlineGraphTraversalPolicy>, FQuestTraversalFactory);
 
 // Factory delegate type. Must return a valid non-null compiler instance.
 DECLARE_DELEGATE_RetVal(TUniquePtr<FQuestlineGraphCompiler>, FQuestlineCompilerFactoryDelegate);
@@ -56,17 +60,27 @@ public:
 
     /** Creates a compiler instance using the registered factory if one exists, otherwise returns the default FQuestlineGraphCompiler. */
     virtual TUniquePtr<FQuestlineGraphCompiler> CreateCompiler() const = 0;
+
+    // Module-owned. Do not retain a reference beyond the current operation.
+    virtual void RegisterTraversalPolicyFactory(FQuestTraversalFactory Factory);
+    virtual void UnregisterTraversalPolicyFactory();
+    virtual const FQuestlineGraphTraversalPolicy& GetTraversalPolicy() const;
+
     
     /**
      * Begin / End a compile batch. Inside a batch, RegisterCompiledTags defers WriteCompiledTagsIni and the native-tag tree
      * rebuild to EndCompileBatch - incremental AddNativeTagsForGraph calls keep mid-batch RequestGameplayTag lookups working,
-     * then a single coalesced rebuild + refresh fires when the batch closes. Callers that need a redirect-map update to land
-     * between the per-graph compiles and the final native-tag rebuild (so rebuilt tags register under the new redirect map)
-     * should call WriteGameplayTagRedirects inside the batch scope, just before it closes.
+     * then one coalesced rebuild and redirect update occur when the batch closes.
      *
      * BeginCompileBatch must be paired with EndCompileBatch. Use ON_SCOPE_EXIT for cancel safety.
      */
     virtual void BeginCompileBatch() = 0;
+
+    /** The public single-graph compiler uses the same publication boundary as a multi-graph operation. */
+    virtual bool BeginStandaloneCompileBatch() { return false; }
+
+    /** Open a save-related batch. The default is an ordinary compile batch. Deferral requires module support. */
+    virtual void BeginSaveCompileBatch() { BeginCompileBatch(); }
     virtual void EndCompileBatch() = 0;
 
     /**
@@ -75,6 +89,15 @@ public:
      * importer, or procedural generator - receives this guarantee by calling through this interface.
      */
     virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) = 0;
+
+    /** Report renames to the module. Implementations may publish immediately or defer until package save. */
+    virtual void RecordCompiledTagRenames(UQuestlineGraph& Graph, const TMap<FName, FName>& Renames) {}
+
+    /** Whether a preview, save, or retry still needs this canonical tag as a redirect source. */
+    virtual bool HasPendingTagRenameSource(FName Tag) const { return false; }
+
+    /** A previous publication still needs this node at its current name before another rename can publish. */
+    virtual bool IsTagRenameAwaitingPublication(const UQuestlineGraph& Graph, FName CurrentName) const { return false; }
 
     /**
      * Collects every UQuestlineGraph asset connected to Primary via LinkedQuestline references - both forward
@@ -97,8 +120,7 @@ public:
      * questline that LINKS this one embeds its compiled data (node aliases, entry-step tags), so compiling the target
      * alone would fix the asset and leave every linked parent describing a graph that no longer exists.
      *
-     * Reports nothing to the user - no message log, no notification. The caller decides how to say it, which is what
-     * lets the console command, the editor toolbar and a headless commandlet share one definition.
+     * The caller reports compile errors and the result. Redirect publication is reported by the containing batch.
      */
     virtual bool CompileQuestlineAndNeighborhood(UQuestlineGraph* Primary, int32& OutCompiledCount) = 0;
     
@@ -136,7 +158,7 @@ public:
 
     /**
      * Plans what importing Files into Target WOULD change, without changing anything. The returned plan carries its
-     * entries, its warnings, and a fingerprint of the files it was built from.
+     * entries, warnings and fingerprints of the files and target it was built from.
      */
     virtual bool PlanInPlaceImport(const TMap<FString, FString>& Files,
         const FString& FormatName,
@@ -150,10 +172,12 @@ public:
      * Applies a previously planned import. PASS THE SAME FILES that produced the plan: they are re-read and
      * re-planned, because a plan is only honest about what will run if what runs is planned from the same data.
      *
-     * REFUSES on a fingerprint mismatch rather than applying. In-memory data has no source to re-read from, so the
-     * caller supplying it twice is the only thing making the second run match the first - this makes that checkable
-     * instead of assumed. Pass the plan you reviewed as ReviewedPlan to enable the check; a default-constructed plan
-     * skips it, which is available but is the caller choosing to apply unreviewed data.
+     * A nonzero source fingerprint must match the supplied files. Implementations can
+     * make additional checks on the target and plan. Pass a default-constructed plan to
+     * skip review. bDeleteOrphans permits deletion of nodes identified as orphans.
+     *
+     * A true result means the request was processed. Consult the returned plan for
+     * the details supported by this implementation and check compilation separately.
      *
      * The caller owns the transaction. This deliberately does not open one, so an apply can join a larger undo step.
      */
@@ -174,4 +198,8 @@ public:
     virtual void AccumulateCompiledDisplay(const UQuestlineGraph* Graph) = 0;
 
     virtual FOnQuestlineCompiled& OnQuestlineCompiled() = 0;
+
+private:
+	FQuestTraversalFactory TraversalFactory;
+	mutable TUniquePtr<FQuestlineGraphTraversalPolicy> Traversal;
 };

@@ -11,6 +11,13 @@
 #include "Utilities/SimpleCoreLog.h"
 #include "SignalSubsystem.generated.h"
 
+// A feature owns the lifetime. SimpleCore knows nothing about quests.
+struct FSignalDeliveryDomain
+{
+	uint64 Generation = 0;
+	bool bCleanupOnly = false;
+};
+
 /**
  * One record per Subscribe* call. Handle is the unique unsubscribe key; Listener is the GC-safe back-reference used
  * to skip stale subscribers without invoking; Dispatcher is the typed unpack closure built at subscription time.
@@ -35,6 +42,11 @@ struct FSignalSubscriberRecord
      * to Descendants - receive on the exact channel OR any descendant (the bus's hierarchical-delivery default).
      */
     ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
+
+    FName Role;
+    TFunction<bool(const FInstancedStruct&)> Accepts;
+    bool bHasArguments = false;
+    uint64 Registration = 0;
 };
 
 /**
@@ -72,8 +84,7 @@ public:
     
     /**
      * Publish Event on a set of channels treating the call as one logical event instance. The bus walks each channel's
-     * hierarchy independently; subscribers reached via any channel in the set fire exactly once (default dedupe-on, by
-     * FDelegateHandle), with the callback's first arg set to the channel from the publishing set most specific to that
+     * hierarchy independently. A handler fires once per listener and role (by handle if the handler is unknown), with the callback's first arg set to the channel from the publishing set most specific to that
      * subscriber's bound tag (longest channel where the subscriber's tag is an ancestor or equal; tie-break by input
      * array order).
      *
@@ -85,8 +96,7 @@ public:
      * identical across deliveries; only the dedupe guarantee is dropped. Use for debug tools, observability surfaces, or
      * genuinely-distinct-scope publishes where every channel must reach its own subscribers.
      *
-     * Single-channel sets (Channels.Num() == 1) collapse to PublishRawMessage, which does its own (listener, handler)
-     * deduplication down the ancestor walk - cheaper than this path's, but not absent.
+     * Single and multiple channels use the same dispatcher. Each visited channel gets its own listener snapshot.
      */
     template<typename T>
     void PublishMessageOnChannels(TArray<FGameplayTag> Channels, const T& Event, bool bAllChannels = false);
@@ -101,12 +111,27 @@ public:
      * Subscribe to messages published on Channel or any of its descendant tags. Callback receives the original published tag
      * and the typed payload. ListenerType must be a UObject subclass (held as TWeakObjectPtr - no manual lifetime management).
      */
-    template<typename T, typename ListenerType>
+    template<typename T, typename ListenerType, typename... PayloadTypes>
     FDelegateHandle SubscribeMessage(
         FGameplayTag Channel,
         ListenerType* Listener,
-        void(ListenerType::* Function)(FGameplayTag, const T&),
-        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+        void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe,
+        PayloadTypes... Payload);
+
+    // Different roles opt in to distinct deliveries to the same method.
+    template<typename T, typename ListenerType, typename... PayloadTypes>
+    FDelegateHandle SubscribeMessageForRole(FName Role, FGameplayTag Channel, ListenerType* Listener,
+        void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe, PayloadTypes... Payload);
+
+    /** Would this channel reach any of these live subscriptions, before payload filtering? */
+    bool HasChannelRoute(FGameplayTag Channel, const TSet<FDelegateHandle>& Handles) const;
+    bool IsSubscribed(FGameplayTag Channel, FDelegateHandle Handle) const;
+
+    /** For command owners only. Is this exact binding still live and older than the current publication?
+     *  Ordinary observers instead receive the snapshot taken on entry to their channel. */
+    bool IsCurrentRecipient(FGameplayTag Channel, FDelegateHandle Handle) const;
 
     /**
      * Subscribe to messages on Channel where the payload IS-A T. Callback receives the original FInstancedStruct preserving the
@@ -158,7 +183,8 @@ public:
      * per-(Channel, Handle) bookkeeping that UnsubscribeMessage requires. Compares raw UObject pointers
      * (TWeakObjectPtr::Get() == Listener), so subclasses and unrelated objects are not affected. No-op if Listener is
      * nullptr (refuses the call rather than incidentally purging stale records). Safe to call from inside a publishing
-     * walk - the walker snapshots the per-channel array before iterating, so removals only affect subsequent publishes.
+     * walk - the walker snapshots the per-channel array before iterating, so a removal takes effect on the next visit to that
+     * channel. A parent that has not yet been visited sees the change in the current publication.
      *
      * Preserves subscriber insertion order in each affected channel - the broadcast-ordering contract that
      * state-before-broadcast subscribers depend on continues to hold for surviving subscribers.
@@ -222,13 +248,25 @@ public:
         return Key == 0 ? 1 : Key;
     }
 
+	void BindLifetime(const UScriptStruct* Family, const TSharedRef<FSignalDeliveryDomain>& Lifetime)
+	{
+		Lifetimes.Add(Family, Lifetime);
+	}
+
 private:
+	TMap<const UScriptStruct*, TWeakPtr<FSignalDeliveryDomain>> Lifetimes;
     /**
      * Internal dispatcher for multichannel publishes. Channels assumed valid and deduplicated upstream, which
      * PublishMessageOnChannelsRaw enforces. Implements the deduplication-on / sibling-publish split based on bAllChannels.
      */
-    void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels);
+	friend class UWorldStateSubsystem;
+    void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels,
+		TFunctionRef<bool()> IsCurrent = [] { return true; });
 
+    FDelegateHandle RegisterListener(FGameplayTag Channel, FSignalSubscriberRecord&& Record);
+    uint64 LastRegistration = 0;
+    uint64 AudienceLimit = 0;
+    void VisitChannelRoutes(FGameplayTag Actual, TFunctionRef<void(FGameplayTag, const TArray<FSignalSubscriberRecord>&)> Visit) const;
     TMap<FGameplayTag, TArray<FSignalSubscriberRecord>> ChannelSubscribers;
     bool bIsShuttingDown = false;
 };
@@ -245,11 +283,20 @@ void USignalSubsystem::PublishMessage(const FGameplayTag Channel, const T& Paylo
     PublishRawMessage(Channel, FInstancedStruct::Make<T>(Payload));
 }
 
-template<typename T, typename ListenerType>
-FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, ListenerType* Listener, void(ListenerType::* Function)(FGameplayTag, const T&), ESignalRoutingMode Routing)
+template<typename T, typename ListenerType, typename... PayloadTypes>
+FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...), ESignalRoutingMode Routing, PayloadTypes... Payload)
 {
     check(IsInGameThread());
 
+    return SubscribeMessageForRole<T>(NAME_None, Channel, Listener, Function, Routing, MoveTemp(Payload)...);
+}
+
+template<typename T, typename ListenerType, typename... PayloadTypes>
+FDelegateHandle USignalSubsystem::SubscribeMessageForRole(FName Role, FGameplayTag Channel, ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const T&, PayloadTypes...), ESignalRoutingMode Routing, PayloadTypes... Payload)
+{
+    check(IsInGameThread());
     UE_LOG(LogSimpleCore, Verbose, TEXT("Signal::Subscribe: channel='%s' listener='%s'(%p) key=%llu"),
         *Channel.ToString(),
         Listener ? *Listener->GetName() : TEXT("null"),
@@ -261,19 +308,20 @@ FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, L
     Record.Handle = FDelegateHandle{FDelegateHandle::EGenerateNewHandleType::GenerateNewHandle};
     Record.Routing = Routing;
     Record.HandlerKey = MakeHandlerKey(Listener, Function);
-    Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
+    Record.Accepts = [](const FInstancedStruct& Value){ return Value.GetPtr<T>() != nullptr; };
+    Record.Role = Role;
+    Record.bHasArguments = sizeof...(PayloadTypes) > 0;
+    Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function,
+        BoundPayload = MakeTuple(MoveTemp(Payload)...)]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {
-            if (!WeakListener.IsValid()) return;
-            if (const T* Typed = Struct.GetPtr<T>())
+            if (ListenerType* Target = WeakListener.Get())
             {
-                (WeakListener.Get()->*Function)(ActualChannel, *Typed);
+                if (const T* Typed = Struct.GetPtr<T>()) BoundPayload.ApplyAfter(Function, Target, ActualChannel, *Typed);
             }
         };
 
-    const FDelegateHandle Handle = Record.Handle;
-    ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
-    return Handle;
+    return RegisterListener(Channel, MoveTemp(Record));
 }
 
 template<typename T, typename ListenerType>
@@ -291,6 +339,7 @@ FDelegateHandle USignalSubsystem::SubscribeRawMessage(const FGameplayTag Channel
     Record.Handle = FDelegateHandle{FDelegateHandle::EGenerateNewHandleType::GenerateNewHandle};
     Record.Routing = Routing;
     Record.HandlerKey = MakeHandlerKey(Listener, Function);
+    Record.Accepts = [](const FInstancedStruct& Value){ return Value.GetPtr<T>() != nullptr; };
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {
@@ -301,9 +350,7 @@ FDelegateHandle USignalSubsystem::SubscribeRawMessage(const FGameplayTag Channel
             }
         };
 
-    const FDelegateHandle Handle = Record.Handle;
-    ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
-    return Handle;
+    return RegisterListener(Channel, MoveTemp(Record));
 }
 
 template<typename T>

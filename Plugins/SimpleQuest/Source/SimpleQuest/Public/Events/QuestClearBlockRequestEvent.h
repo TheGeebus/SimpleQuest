@@ -37,4 +37,8 @@ struct SIMPLEQUEST_API FQuestClearBlockRequestEvent : public FQuestEventBase
 	/** Optional attribution payload. Empty default; manager propagates non-empty Context into FQuestUnblockedEvent.Payload. */
 	UPROPERTY(BlueprintReadWrite)
 	FQuestEventPayload Context;
+
+	/** Resolve only this registered contextual address, even when the same tag is a query alias. */
+	UPROPERTY()
+	bool bExactPlacement = false;
 };

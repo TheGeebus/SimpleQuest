@@ -7,10 +7,23 @@
 #include "Rewards/Modifiers/QuestRewardModifier.h"
 #include "UObject/ObjectSaveContext.h"
 
+#include "Subsystems/QuestStateSubsystem.h"
+
 void UQuestRewardBase::DispatchTryGrantReward(const FQuestRewardActivationContext& Incoming)
 {
-	// Route through the UFunction thunk so Blueprint overrides of the BlueprintNativeEvent fire.
+	CompletedGrants.Append(CollectGrants(Incoming));
+}
+
+TArray<FQuestRewardContext> UQuestRewardBase::CollectGrants(const FQuestRewardActivationContext& Incoming)
+{
+	const int32 First = PendingGrants.Num();
+	const TGuardValue<int32> Guard(CollectionDepth, CollectionDepth + 1);
 	TryGrantReward(Incoming);
+	TArray<FQuestRewardContext> Result;
+	for (int32 Index = First; Index < PendingGrants.Num(); ++Index)
+		Result.Add(MoveTemp(PendingGrants[Index]));
+	PendingGrants.SetNum(First, EAllowShrinking::No);
+	return Result;
 }
 
 void UQuestRewardBase::TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming)
@@ -90,7 +103,9 @@ void UQuestRewardBase::PostLoad()
 	// guard, on the assumption that objects being deserialized carry that flag; they do not when the property system
 	// constructs them while reading an instanced array, so the mint ran during load, the value looked already-set by
 	// the time this ran, and the backfill never fired.
-	if (!HasAnyFlags(RF_ClassDefaultObject) && !RewardGuid.IsValid())
+	// An in-memory simulation also runs PostLoad to bind graph callbacks. Only a
+	// deserialized legacy reward needs migration. PreSave handles newly authored rewards.
+	if (HasAnyFlags(RF_WasLoaded) && !HasAnyFlags(RF_ClassDefaultObject) && !RewardGuid.IsValid())
 	{
 		RewardGuid = FGuid::NewGuid();
 		if (UPackage* Package = GetPackage())
@@ -117,6 +132,7 @@ void UQuestRewardBase::PreSave(FObjectPreSaveContext SaveContext)
 
 void UQuestRewardBase::DeliverReward(FGameplayTag InRewardType, const FInstancedStruct& InPayload, AActor* Recipient)
 {
+	if (CollectionDepth == 0) return;
 	FQuestRewardContext Grant;
 	Grant.RewardType = InRewardType;
 	Grant.CustomData = InPayload;
@@ -131,8 +147,17 @@ void UQuestRewardBase::DeliverReward(FGameplayTag InRewardType, const FInstanced
 
 bool UQuestRewardBase::ApplyModifiers(FQuestRewardContext& Grant, const FQuestRewardActivationContext& Incoming) const
 {
-	for (const TObjectPtr<UQuestRewardModifier>& Modifier : Modifiers)
-	{ 
+	return ApplyModifiersForState(Grant, Incoming, nullptr);
+}
+
+bool UQuestRewardBase::ApplyModifiersForState(FQuestRewardContext& Grant, const FQuestRewardActivationContext& Incoming,
+	const UQuestStateSubsystem* State) const
+{
+	const uint64 Session = State ? State->GetSessionGeneration() : 0;
+	const auto Chain = Modifiers;
+	for (const TObjectPtr<UQuestRewardModifier>& Modifier : Chain)
+	{
+		if (State && State->GetSessionGeneration() != Session) return false;
 		if (!Modifier) continue;
 
 		// THE GATE IS HERE, ONCE, rather than inside each modifier: a modifier that silently did nothing to a payload

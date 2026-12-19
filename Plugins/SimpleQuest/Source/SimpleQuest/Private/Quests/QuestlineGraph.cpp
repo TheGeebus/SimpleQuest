@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 Greg Bussell
+// Copyright (c) 2026 Greg Bussell
 // SPDX-License-Identifier: MIT
 
 #include "Quests/QuestlineGraph.h"
@@ -14,6 +14,9 @@
 #include "SimpleQuestLog.h"
 #endif
 
+#if WITH_EDITOR
+UQuestlineGraph::FOnAuthoredGraphDuplicated UQuestlineGraph::OnAuthoredGraphDuplicated;
+#endif
 
 void UQuestlineGraph::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
@@ -29,6 +32,19 @@ void UQuestlineGraph::GetAssetRegistryTags(FAssetRegistryTagsContext Context) co
 	{
 		Context.AddTag(FAssetRegistryTag(TEXT("CompiledIdentityTag"), CompiledIdentityTag.ToString(), FAssetRegistryTag::TT_Hidden));
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (!CompiledPlacementOwners.IsEmpty())
+	{
+		TArray<FString> Owners;
+		for (const auto& [Identity, Path] : CompiledPlacementOwners)
+		{
+			Owners.Add(Identity.ToString() + TEXT("=") + Path.ToString());
+		}
+		Owners.Sort();
+		Context.AddTag(FAssetRegistryTag(TEXT("CompiledPlacementOwners"), FString::Join(Owners, TEXT("|")), FAssetRegistryTag::TT_Hidden));
+	}
+#endif
 
 	// Publish DisplayName so content-browser tooltips and similar surfaces can show it without loading the asset.
 	// Empty when no DisplayName is set - consumers fall back to the asset's short name.
@@ -179,15 +195,7 @@ void UQuestlineGraph::PostLoad()
 				ENativeGameplayTagToken::PRIVATE_USE_MACRO_INSTEAD));
 		};
 
-		Add(TagName);
-
-		if (FQuestTagComposer::IsIdentityTag(TagName))
-		{
-			for (EQuestStateLeaf Leaf : FQuestTagComposer::AllStateLeaves)
-			{
-				Add(FQuestTagComposer::MakeStateFact(TagName, Leaf));
-			}
-		}
+		FQuestTagComposer::ForEachCompiledName(TagName, Add);
 	}
 
 	UE_LOG(LogSimpleQuestCompiler, Verbose, TEXT("UQuestlineGraph::PostLoad [%s] - registered %d native tag(s) "
@@ -214,14 +222,24 @@ void UQuestlineGraph::PostDuplicate(bool bDuplicateForPIE)
 	CompiledQuestTags.Reset();
 	CompiledNodeAliases.Reset();
 	EntryNodeTags.Reset();
+	EntryDeactivateNodeTags.Reset();
 	CompiledNodes.Reset();
 	CompiledQuestlineRewards.Reset();
+	CompiledIdentityTag = NAME_None;
+	bCompiledResettableReplay = false;
+	CompiledSourceHash = 0;
+	EntryDeactivatedActivateTags.Reset();
+	EntryDeactivatedDeactivateTags.Reset();
 	ListenerGroupTags.Reset();
 	OutwardSetterGroupTags.Reset();
 #if WITH_EDITORONLY_DATA
 	// Transient keeps this out of the SAVE, not out of a DUPLICATE - only DuplicateTransient would do that. It comes
 	// across pointing at whichever nodes the copy remapped to, which a fresh compile has to repopulate regardless.
 	CompiledEditorNodes.Reset();
+	CompiledPlacementOwners.Reset();
+#endif
+#if WITH_EDITOR
+	OnAuthoredGraphDuplicated.Broadcast(*this);
 #endif
 
 	if (bHadCompiledModel)
@@ -247,7 +265,7 @@ FGameplayTag UQuestlineGraph::GetIdentityTag() const
 {
 	// An unregistered tag is a real answer rather than an error - an uncompiled asset has no identity to give, and every
 	// caller branches on validity instead of assuming one exists.
-	return CompiledIdentityTag.IsNone() ? FGameplayTag() : FGameplayTag::RequestGameplayTag(CompiledIdentityTag, false);
+	return HasPublishedIdentity() ? FGameplayTag::RequestGameplayTag(CompiledIdentityTag, false) : FGameplayTag();
 }
 
 void UQuestlineGraph::SetQuestlineID(const FString& InQuestlineID)

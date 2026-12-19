@@ -44,6 +44,10 @@ struct SIMPLEQUEST_API FQuestBlockRequestEvent : public FQuestEventBase
 	UPROPERTY(BlueprintReadWrite)
 	FQuestEventPayload Context;
 
+	/** Resolve only this registered contextual address, even when the same tag is a query alias. */
+	UPROPERTY()
+	bool bExactPlacement = false;
+
 	/**
 	 * When true, the manager publishes FQuestDeactivateRequestEvent for the same quest alongside the block.
 	 * Independent of block-side idempotency — if the quest is already blocked but not yet deactivated, the

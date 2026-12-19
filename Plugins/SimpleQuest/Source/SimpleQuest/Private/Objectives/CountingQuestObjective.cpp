@@ -6,6 +6,12 @@
 #include "Quests/Types/QuestObjectiveActivationParams.h"
 
 
+UCountingQuestObjective::UCountingQuestObjective(const FObjectInitializer& ObjectInitializer)
+    : Super(ObjectInitializer)
+{
+    ProgressPolicy = EQuestProgressPolicy::Required;
+}
+
 void UCountingQuestObjective::OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime)
 {
 	Super::OnObjectiveActivated_Implementation(Authored, Runtime);
@@ -15,6 +21,8 @@ void UCountingQuestObjective::OnObjectiveActivated_Implementation(const FQuestOb
 
 bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& InContext, FGameplayTag OutcomeTag, int32 Amount)
 {
+	if (!CanWriteProgress()) return false;
+	const auto Updating = GuardQuestStateChange();
 	CurrentElements = FMath::Clamp(CurrentElements + Amount, 0, MaxElements);
 
 	FQuestObjectiveTriggerContext OutContext = InContext;
@@ -30,10 +38,29 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 	return false;
 }
 
+void UCountingQuestObjective::AssignCounterField(int32& Field, int32 Value)
+{
+    // A silent K2 property write has the same owner as an explicit progress update.
+    if (!CanWriteProgress() || Field == Value) return;
+    const auto Updating = GuardQuestStateChange();
+    Field = Value;
+}
+
+void UCountingQuestObjective::AssignMaxElements(int32 Value)
+{
+    AssignCounterField(MaxElements, Value);
+}
+
+void UCountingQuestObjective::AssignCurrentElements(int32 Value)
+{
+    AssignCounterField(CurrentElements, Value);
+}
+
 void UCountingQuestObjective::SetCurrentElements(const int32 NewAmount)
 {
-	if (CurrentElements != NewAmount && NewAmount <= MaxElements)
+	if (CanWriteProgress() && CurrentElements != NewAmount && NewAmount <= MaxElements)
 	{
+		const auto Updating = GuardQuestStateChange();
 		CurrentElements = NewAmount;
 		FQuestObjectiveTriggerContext ProgressContext;
 		ProgressContext.CurrentCount = CurrentElements;
@@ -56,5 +83,10 @@ void UCountingQuestObjective::RestoreObjectiveState_Implementation(const FSimple
 	// Re-apply saved progress DIRECTLY (not via SetCurrentElements) so restore stays silent — no ReportProgress fires on
 	// load. MaxElements was already re-derived by OnObjectiveActivated during the rebuild; clamp against the current
 	// value so a graph edit that lowered the threshold since save can't leave CurrentElements above Max.
+	// A manager-only counter would use:
+	// if (ConsumeRestore()) CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
+	// Existing Blueprint adapters also restore an active counter directly.
+	if (!CanWriteProgress()) return;
+	const auto Updating = GuardQuestStateChange();
 	CurrentElements = FMath::Clamp(State.CurrentElements, 0, MaxElements);
 }

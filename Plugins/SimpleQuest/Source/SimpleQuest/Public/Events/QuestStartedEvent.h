@@ -29,4 +29,5 @@ struct FQuestStartedEvent : public FQuestEventBase
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	TWeakObjectPtr<AActor> GiverActor;
+	UPROPERTY(Transient) FGuid GiveRequestId;
 };

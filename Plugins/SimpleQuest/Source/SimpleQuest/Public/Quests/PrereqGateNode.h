@@ -5,7 +5,6 @@
 
 #include "CoreMinimal.h"
 #include "Quests/QuestNodeBase.h"
-#include "Quests/Types/OriginatingEventID.h"
 #include "PrereqGateNode.generated.h"
 
 /**
@@ -29,23 +28,5 @@ protected:
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 	virtual bool UseSymmetricPrereqSubscription() const override { return true; }
 
-	/**
-	 * PIE-session reset - clears LastFiredEventID so a fresh play session doesn't carry over the previous
-	 * session's deduplication state. Always call Super first.
-	 */
-	virtual void ResetTransientState() override;
-	
-	/** Clears LastFiredEventID when a run ends, as ResetTransientState does between PIE sessions. Always call Super first. */
-	virtual void EndRun() override;
-
-private:
-	/**
-	 * The OriginatingEventID this gate most recently fired for. Per-event-ID deduplication: when the same cascade
-	 * event reaches the gate via both the prereq deferral path AND a direct Enter wire (e.g., a Step whose
-	 * completion both satisfies the gate's last prereq AND cascades downstream to the gate), the gate fires
-	 * once. Subsequent cascades (different OriginatingEventID) fire normally.
-	 *
-	 * Invalid by default; set after each successful fire. ResetTransientState clears it on PIE re-entry.
-	 */
-	FOriginatingEventID LastFiredEventID;
+	virtual bool QueuesActivations() const override { return true; }
 };

@@ -19,15 +19,26 @@ class UQuickStartSaveGame : public USaveGame
 	GENERATED_BODY()
 
 public:
+	// LoadGameFromMemory may return an object even when deserialization ran out of bytes.
+	// A readable class and schema alone are insufficient proof of a complete save.
+	virtual void Serialize(FArchive& Ar) override
+	{
+		Super::Serialize(Ar);
+		if (Ar.IsLoading()) bReadComplete = !Ar.IsError();
+	}
+	bool WasReadCompletely() const { return bReadComplete; }
 
+private:
+	bool bReadComplete = false;
+
+public:
 	// -----------------------------------------------------------------------------------------------------------------
 	//   SimpleQuest save data - add alongside any save data required by your game
 	// -----------------------------------------------------------------------------------------------------------------
 	
 	/**
-	 * Embed a property of this type, FSimpleQuestSaveSnapshot, in your game's own USaveGame subclass. To SAVE: create the
-	 * save game object, call USimpleQuestBlueprintLibrary::CaptureQuestState, assign the result to this property, and save
-	 * the object to a slot.
+	 * Embed this struct in your own USaveGame subclass. Call TryCaptureQuestState and write the slot only on Captured.
+	 * On Busy, try again after the quest event or restore has finished. RequestSave shows how to do that with a timer.
 	 *
 	 * To LOAD, hand the snapshot back through one of two entry points:
 	 *   - Across a level change (most common): call ApplyQuestSnapshot with bRestoreOnNextLevelLoad = true BEFORE you
@@ -46,6 +57,10 @@ public:
 	 */
 	UPROPERTY(BlueprintReadWrite, SaveGame)
 	FSimpleQuestSaveSnapshot Snapshot;
+
+	/** Owner of this demo file. Older files are attributed by their original writer. */
+	UPROPERTY(SaveGame)
+	FString LogicalSlot;
 
 	// -----------------------------------------------------------------------------------------------------------------
 	//   Game-specific save data - player positioning and reward totals for the QuickStart tutorial scenario

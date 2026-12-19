@@ -46,4 +46,8 @@ struct SIMPLEQUEST_API FQuestRewardContext : public FQuestContextBase
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	FGuid RewardGuid;
+
+	/** One attempt, distinct even when the same authored reward emits several grants. */
+	UPROPERTY(BlueprintReadOnly, Transient, Category="Quest|Rewards")
+	FGuid DeliveryId;
 };

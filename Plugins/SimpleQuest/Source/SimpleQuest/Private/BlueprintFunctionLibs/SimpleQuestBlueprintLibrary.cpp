@@ -46,7 +46,7 @@ USignalSubsystem* USimpleQuestBlueprintLibrary::GetSignalSubsystem(const UObject
     const UWorld* World = WorldContext->GetWorld();
     if (!World) return nullptr;
     UGameInstance* GI = World->GetGameInstance();
-    return GI ? GI->GetSubsystem<USignalSubsystem>() : nullptr;
+    return GI && GI->GetWorld() == World ? GI->GetSubsystem<USignalSubsystem>() : nullptr;
 }
 
 UQuestManagerSubsystem* USimpleQuestBlueprintLibrary::GetQuestManagerSubsystem(const UObject* WorldContext)
@@ -55,7 +55,7 @@ UQuestManagerSubsystem* USimpleQuestBlueprintLibrary::GetQuestManagerSubsystem(c
     const UWorld* World = WorldContext->GetWorld();
     if (!World) return nullptr;
     UGameInstance* GI = World->GetGameInstance();
-    return GI ? GI->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+    return GI && GI->GetWorld() == World ? GI->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
 }
 
 UQuestStateSubsystem* USimpleQuestBlueprintLibrary::GetQuestStateSubsystem(const UObject* WorldContext)
@@ -168,10 +168,8 @@ double USimpleQuestBlueprintLibrary::GetQuestTime(const UObject* WorldContext)
 
 void USimpleQuestBlueprintLibrary::DeactivateQuest(const UObject* WorldContext, FGameplayTag QuestTag, const FQuestEventPayload& Payload)
 {
-    if (USignalSubsystem* SS = GetSignalSubsystem(WorldContext))
-    {
-        SS->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(QuestTag, EDeactivationSource::External, Payload));
-    }
+    auto* Manager = GetQuestManagerSubsystem(WorldContext);
+	if (Manager) Manager->RequestDeactivation(QuestTag, Payload);
 }
 
 void USimpleQuestBlueprintLibrary::GiveQuest(const UObject* WorldContext, FGameplayTag QuestTag, const FQuestObjectiveActivationParams& Params)
@@ -206,11 +204,36 @@ void USimpleQuestBlueprintLibrary::ClearQuestBlocked(const UObject* WorldContext
     }
 }
 
+void USimpleQuestBlueprintLibrary::SetQuestPlacementBlocked(const UObject* WorldContext, FGameplayTag PlacementTag,
+	bool bBlocked, const FQuestEventPayload& Payload)
+{
+	auto* Signals = GetSignalSubsystem(WorldContext);
+	if (!Signals) return;
+	if (bBlocked)
+	{
+		FQuestBlockRequestEvent Request(PlacementTag, EDeactivationSource::External, Payload);
+		Request.bExactPlacement = true;
+		Signals->PublishMessage(Tag_Channel_QuestBlockRequest, Request);
+	}
+	else
+	{
+		FQuestClearBlockRequestEvent Request(PlacementTag, EDeactivationSource::External, Payload);
+		Request.bExactPlacement = true;
+		Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest, Request);
+	}
+}
+
+void USimpleQuestBlueprintLibrary::ResetQuestPlacementRunState(const UObject* WorldContext, FGameplayTag PlacementTag)
+{
+	if (auto* Manager = GetQuestManagerSubsystem(WorldContext))
+		Manager->RequestPlacementReplayReset(PlacementTag);
+}
+
 void USimpleQuestBlueprintLibrary::ResetQuestRunState(const UObject* WorldContext, FGameplayTag QuestTag)
 {
     if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
     {
-        Manager->ResetQuestRunState(QuestTag);
+        Manager->RequestReplayReset(QuestTag);
     }
 }
 
@@ -232,30 +255,7 @@ void USimpleQuestBlueprintLibrary::StartQuestline(const UObject* WorldContext, T
 
 void USimpleQuestBlueprintLibrary::EndQuestlineRun(const UObject* WorldContext, TSoftObjectPtr<UQuestlineGraph> QuestlineGraph)
 {
-    if (QuestlineGraph.IsNull())
-    {
-        UE_LOG(LogSimpleQuest, Warning, TEXT("EndQuestlineRun: no questline given; nothing ended."));
-        return;
-    }
-
-    // Synchronous and never loads, unlike Start Questline: the teardown has to finish while the caller's level still exists,
-    // and a questline that isn't loaded has no run to end.
-    UQuestlineGraph* Graph = QuestlineGraph.Get();
-    if (!Graph)
-    {
-        UE_LOG(LogSimpleQuest, Verbose, TEXT("EndQuestlineRun: '%s' is not loaded - nothing is running, nothing to end."),
-            *QuestlineGraph.ToString());
-        return;
-    }
-
-    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
-    {
-        Manager->EndQuestlineRun(Graph);
-    }
-    else
-    {
-        UE_LOG(LogSimpleQuest, Warning, TEXT("EndQuestlineRun: no QuestManagerSubsystem for the given world context; nothing ended."));
-    }
+    if (auto* Manager = GetQuestManagerSubsystem(WorldContext)) Manager->StopQuestline(QuestlineGraph);
 }
 
 void USimpleQuestBlueprintLibrary::RestoreQuestline(const UObject* WorldContext, TSoftObjectPtr<UQuestlineGraph> QuestlineGraph)
@@ -268,23 +268,13 @@ void USimpleQuestBlueprintLibrary::RestoreQuestline(const UObject* WorldContext,
 
 void USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(const UObject* WorldContext, const FSimpleQuestSaveSnapshot& Snapshot, bool bRestoreOnNextLevelLoad)
 {
-    UQuestStateSubsystem* QSS = GetQuestStateSubsystem(WorldContext);
-    if (!QSS)
-    {
-        UE_LOG(LogSimpleQuest, Warning, TEXT("ApplyQuestSnapshot: no QuestStateSubsystem for the given world context; nothing applied."));
-        return;
-    }
+    TryApplyQuestSnapshot(WorldContext, Snapshot, bRestoreOnNextLevelLoad);
+}
 
-    QSS->ApplySnapshot(Snapshot);   // restore facts + registries (synchronous)
-
-    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
-    {
-        Manager->StashPendingRestore(Snapshot.ActiveGraphs, Snapshot.DeferredActivations, Snapshot.ObjectiveStates);
-        if (bRestoreOnNextLevelLoad)
-        {
-            Manager->ArmRestoreOnNextLevelLoad();
-        }
-    }
+bool USimpleQuestBlueprintLibrary::TryApplyQuestSnapshot(const UObject* WorldContext, const FSimpleQuestSaveSnapshot& Snapshot, bool bRestoreOnNextLevelLoad)
+{
+    auto* Manager = GetQuestManagerSubsystem(WorldContext);
+    return Manager && Manager->ApplySession(Snapshot, bRestoreOnNextLevelLoad);
 }
 
 void USimpleQuestBlueprintLibrary::RestoreQuestGraphs(const UObject* WorldContext)
@@ -331,51 +321,55 @@ void USimpleQuestBlueprintLibrary::ReleaseQuestAdvancement(const UObject* WorldC
 
 FSimpleQuestSaveSnapshot USimpleQuestBlueprintLibrary::CaptureQuestState(const UObject* WorldContext)
 {
-    FSimpleQuestSaveSnapshot Snapshot{};
-
-    UQuestStateSubsystem* QSS = GetQuestStateSubsystem(WorldContext);
-    if (!QSS)
+    FSimpleQuestSaveSnapshot Snapshot;
+    if (TryCaptureQuestState(WorldContext, Snapshot) != EQuestSnapshotCaptureResult::Captured)
     {
-        UE_LOG(LogSimpleQuest, Warning, TEXT("CaptureQuestState: no QuestStateSubsystem for the given world context; returning empty snapshot."));
-        return Snapshot;
+        UE_LOG(LogSimpleQuest, Warning, TEXT("CaptureQuestState: no settled quest state to capture. Use TryCaptureQuestState before writing a save."));
     }
-
-    // Drain advancement holds BEFORE the snapshot is taken. Releasing replays every parked activation, so the save
-    // records the successor as Live - an ordinary supported state - instead of a pause that would need its own schema.
-    // It is also what keeps Held facts out of saves: by the time CaptureSnapshot gathers facts they are already gone,
-    // so no transient-fact mechanism is needed anywhere.
-    // THE ORDER IS LOAD-BEARING. Draining after the snapshot would let the released activations change the world after
-    // the picture was taken, and they would be lost.
-    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
-    {
-        const int32 Drained = Manager->ReleaseAllQuestAdvancementHolds();
-        if (Drained > 0)
-        {
-            UE_LOG(LogSimpleQuest, Log,
-                TEXT("CaptureQuestState: released %d advancement hold(s) before capture - pacing does not survive a save."), Drained);
-        }
-    }
-
-    Snapshot = QSS->CaptureSnapshot();
-
-    // Record which graphs are in play + which nodes are armed-and-waiting on a prereq, so restore is fully self-driving:
-    // the save carries both "which graphs to rebuild" and "which deferred activations to re-arm."
-    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
-    {
-        Snapshot.ActiveGraphs = Manager->GetKnownLoadedGraphPaths().Array();
-        Snapshot.DeferredActivations = Manager->CaptureDeferredActivations();
-        Snapshot.ObjectiveStates = Manager->CaptureObjectiveStates();
-    }
-
     return Snapshot;
+}
+
+EQuestSnapshotCaptureResult USimpleQuestBlueprintLibrary::TryCaptureWithoutAdvancing(const UObject* WorldContext, FSimpleQuestSaveSnapshot& OutSnapshot)
+{
+    OutSnapshot = FSimpleQuestSaveSnapshot{};
+    OutSnapshot.Version = FSimpleQuestSaveSnapshot::InvalidVersion;
+    auto* Manager = GetQuestManagerSubsystem(WorldContext);
+    return Manager ? Manager->TryCaptureState(OutSnapshot, false) : EQuestSnapshotCaptureResult::Unavailable;
+}
+
+bool USimpleQuestBlueprintLibrary::HasActiveNarrativeHold(const UObject* WorldContext)
+{
+    const auto* Manager = GetQuestManagerSubsystem(WorldContext);
+    return Manager && Manager->HasOutstandingAdvancement();
+}
+
+bool USimpleQuestBlueprintLibrary::IsQuestRestoreComplete(const UObject* WorldContext, FString& Failure)
+{
+    auto* Manager = GetQuestManagerSubsystem(WorldContext);
+    Failure = Manager ? Manager->GetRestoreFailure() : FString(TEXT("Missing quest manager"));
+    return Manager && Manager->IsRestoreComplete();
+}
+
+EQuestSnapshotCaptureResult USimpleQuestBlueprintLibrary::TryCaptureQuestState(const UObject* WorldContext, FSimpleQuestSaveSnapshot& OutSnapshot)
+{
+    OutSnapshot = FSimpleQuestSaveSnapshot{};
+    OutSnapshot.Version = FSimpleQuestSaveSnapshot::InvalidVersion;
+
+    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
+        return Manager->TryCaptureState(OutSnapshot);
+
+    // A state-only game instance has no graph transitions to settle.
+    return EQuestSnapshotCaptureResult::Unavailable;
 }
 
 void USimpleQuestBlueprintLibrary::RestoreQuestState(const UObject* WorldContext, const FSimpleQuestSaveSnapshot& Snapshot)
 {
     // In-place one-shot: apply the data (+ stash) then immediately rebuild the graphs, all in the current level. For a
     // level-transition load, call ApplyQuestSnapshot BEFORE OpenLevel and RestoreQuestGraphs in the target level instead.
-    ApplyQuestSnapshot(WorldContext, Snapshot);
-    RestoreQuestGraphs(WorldContext);
+    if (TryApplyQuestSnapshot(WorldContext, Snapshot, false))
+    {
+        RestoreQuestGraphs(WorldContext);
+    }
 }
 
 void USimpleQuestBlueprintLibrary::LogSimpleQuestMessage(const FString& Message, EQuestLogLevel Level)

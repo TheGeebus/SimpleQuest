@@ -4,9 +4,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 #include "Engine/GameInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "Tests/QuestArchiveTestTypes.h"
 #include "Demo/QuickStartSaveGame.h"
 #include "Events/QuestGivenEvent.h"
 #include "Objectives/CountingQuestObjective.h"
@@ -67,6 +69,22 @@ namespace
  * This is SERIALIZATION FIDELITY, not SaveGame-flag discipline - the flag is not consulted on this path at all, which
  * is what the next test pins down.
  */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestLegacyFileRead, "SimpleQuest.SaveLoad.LegacyFile", SaveLoadTestFlags)
+bool FQuestLegacyFileRead::RunTest(const FString&)
+{
+	// Serialized by the v1 SnapshotRoundTrip fixture on UE 5.8.4 before changing the schema.
+	const FString Path = FPaths::ProjectDir() / TEXT("Scripts/Fixtures/HardQuest-v1.sav");
+	TArray<uint8> Data;
+	if (!TestTrue(TEXT("Read existing save"), FFileHelper::LoadFileToArray(Data, *Path))) return false;
+	const auto* Save = Cast<UQuickStartSaveGame>(UGameplayStatics::LoadGameFromMemory(Data));
+	if (!TestNotNull(TEXT("Recover original save object"), Save)) return false;
+	const auto* State = Save->Snapshot.ObjectiveStates.Find(TestStepGuid);
+	TestEqual(TEXT("Actual version on disk"), Save->Snapshot.Version, 1);
+	TestEqual(TEXT("Saved fact"), Save->Snapshot.WorldFacts.FindRef(Tag_Channel_QuestGiven.GetTag()), 3);
+	TestTrue(TEXT("Counter survived schema bump"), State && State->CurrentElements == 3 && State->MaxElements == 7);
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleQuestSaveLoad_SnapshotRoundTrip,
 	"SimpleQuest.SaveLoad.SnapshotRoundTrip", SaveLoadTestFlags)
 bool FSimpleQuestSaveLoad_SnapshotRoundTrip::RunTest(const FString& Parameters)
@@ -133,13 +151,7 @@ bool FSimpleQuestSaveLoad_SnapshotRoundTrip::RunTest(const FString& Parameters)
 }
 
 
-/**
- * CHARACTERIZATION, NOT ENDORSEMENT. The engine's save path builds its proxy archive without setting ArIsSaveGame, so
- * CPF_SaveGame is never consulted and every non-transient property serializes regardless of the specifier. Two fields
- * are documented as excluded BY omitting that flag, and neither actually is. This test states what the code does today
- * so that changing it - by honouring the flag, or by marking these Transient, or by amending the documentation - is a
- * deliberate act that turns this red rather than a silent drift.
- */
+// T10. The stock SaveGameToMemory archive includes non-transient fields without CPF_SaveGame.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleQuestSaveLoad_UnflaggedFieldsStillPersist,
 	"SimpleQuest.SaveLoad.UnflaggedFieldsStillPersist", SaveLoadTestFlags)
 bool FSimpleQuestSaveLoad_UnflaggedFieldsStillPersist::RunTest(const FString& Parameters)
@@ -160,10 +172,21 @@ bool FSimpleQuestSaveLoad_UnflaggedFieldsStillPersist::RunTest(const FString& Pa
 	if (!Loaded) { return false; }
 	FGCObjectScopeGuard LoadGuard(Loaded);
 
-	// bHasState carries no SaveGame specifier, yet arrives true. Nothing downstream reads it after load - it is a
-	// capture-side filter, consumed before serialization ever happens - so this field is inert either way. It is
-	// asserted here only because it is the cheapest available proof that the flag is not consulted on this path.
-	TestTrue(TEXT("unflagged bHasState persisted anyway"), Loaded->Snapshot.ObjectiveStates.FindRef(TestStepGuid).bHasState);
+	TestTrue(TEXT("bHasState survives the real snapshot round trip"), Loaded->Snapshot.ObjectiveStates.FindRef(TestStepGuid).bHasState);
+
+	const auto* Plain = FindFProperty<FIntProperty>(FQuestArchiveProbe::StaticStruct(), GET_MEMBER_NAME_CHECKED(FQuestArchiveProbe, Plain));
+	const auto* Flagged = FindFProperty<FIntProperty>(FQuestArchiveProbe::StaticStruct(), GET_MEMBER_NAME_CHECKED(FQuestArchiveProbe, Flagged));
+	if (!TestTrue(TEXT("Plain has no SaveGame flag"), Plain && !Plain->HasAnyPropertyFlags(CPF_SaveGame)) ||
+		!TestTrue(TEXT("Control has SaveGame flag"), Flagged && Flagged->HasAnyPropertyFlags(CPF_SaveGame))) return false;
+	auto* Probe = NewObject<UQuestArchiveProbeSave>();
+	Probe->Nested.Plain = 173;
+	Probe->Nested.Flagged = 281;
+	TArray<uint8> ProbeBytes;
+	if (!UGameplayStatics::SaveGameToMemory(Probe, ProbeBytes)) return false;
+	const auto* Read = Cast<UQuestArchiveProbeSave>(UGameplayStatics::LoadGameFromMemory(ProbeBytes));
+	if (!TestNotNull(TEXT("Nested archive read"), Read)) return false;
+	TestEqual(TEXT("Nested control survives"), Read->Nested.Flagged, 281);
+	TestEqual(TEXT("Nested plain field survives"), Read->Nested.Plain, 173);
 
 	// The Instigator half needs a different kind of evidence. With no real actor to point at, the value round-trips as an
 	// empty string whether or not the flag is honoured, so no value assertion can tell those two worlds apart. What does

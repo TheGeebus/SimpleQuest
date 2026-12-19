@@ -10,6 +10,7 @@
 
 class UQuestStateSubsystem;
 class UWorldStateSubsystem;
+enum class EQuestStateLeaf : uint8;
 
 
 /**
@@ -28,6 +29,9 @@ class UWorldStateSubsystem;
  */
 namespace FQuestLifecycleQuery
 {
+    /** Aggregate projection for observation or for callers without an exact placement. */
+    SIMPLEQUEST_API bool ProbeLeaf(const UWorldStateSubsystem* WS, FGameplayTag QuestTag, EQuestStateLeaf Leaf);
+
     /** True if QuestState.<Tag>.Live is asserted in WS. */
     SIMPLEQUEST_API bool IsLive(const UWorldStateSubsystem* WS, FGameplayTag QuestTag);
 

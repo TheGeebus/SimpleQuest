@@ -4,6 +4,10 @@
 #include "Widgets/SQuestlineDebugPlacementWidget.h"
 
 #include "Debug/QuestPIEDebugChannel.h"
+#include "Editor.h"
+#include "Engine/World.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Quests/QuestlineGraph.h"
 #include "SimpleQuestEditor.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
@@ -11,6 +15,53 @@
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SimpleQuestEditor"
+
+namespace QuestDebugPicker
+{
+	FText Label(const FWorldContext& Context)
+	{
+		return FText::Format(LOCTEXT("DebugWorld", "PIE {0} · {1}"),
+			FText::AsNumber(Context.PIEInstance), FText::FromString(Context.World()->GetName()));
+	}
+
+	EVisibility Visibility()
+	{
+		int32 Count = 0;
+		if (GEditor)
+		{
+			for (const auto& Context : GEditor->GetWorldContexts())
+				if (Context.WorldType == EWorldType::PIE && IsValid(Context.World()) && ++Count == 2)
+					return EVisibility::Visible;
+		}
+		return EVisibility::Collapsed;
+	}
+
+	FText Current()
+	{
+		const auto* Channel = FSimpleQuestEditor::GetPIEDebugChannel();
+		if (Channel && GEditor && Channel->GetSelectedWorld())
+			if (const auto* Context = GEditor->GetWorldContextFromWorld(Channel->GetSelectedWorld())) return Label(*Context);
+		return LOCTEXT("ChooseDebugWorld", "Choose PIE world");
+	}
+
+	TSharedRef<SWidget> Menu()
+	{
+		FMenuBuilder Builder(true, nullptr);
+		if (GEditor)
+		{
+			for (const auto& Context : GEditor->GetWorldContexts())
+			{
+				if (Context.WorldType != EWorldType::PIE || !IsValid(Context.World())) continue;
+				TWeakObjectPtr<UWorld> World(Context.World());
+				Builder.AddMenuEntry(Label(Context), FText::GetEmpty(), FSlateIcon(), FUIAction(FExecuteAction::CreateLambda([World]
+				{
+					if (auto* Channel = FSimpleQuestEditor::GetPIEDebugChannel()) Channel->SelectWorld(World.Get());
+				})));
+			}
+		}
+		return Builder.MakeWidget();
+	}
+}
 
 void SQuestlineDebugPlacementWidget::Construct(const FArguments& InArgs, UQuestlineGraph* InQuestlineGraph)
 {
@@ -35,6 +86,15 @@ void SQuestlineDebugPlacementWidget::Construct(const FArguments& InArgs, UQuestl
 	ChildSlot
 	[
 		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SComboButton)
+			.Visibility_Static(&QuestDebugPicker::Visibility)
+			.OnGetMenuContent_Static(&QuestDebugPicker::Menu)
+			.ButtonContent()[SNew(STextBlock).Text_Static(&QuestDebugPicker::Current)]
+		]
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.VAlign(VAlign_Center)

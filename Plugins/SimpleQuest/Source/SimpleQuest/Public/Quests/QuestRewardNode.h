@@ -70,7 +70,11 @@ public:
 		USignalSubsystem* Signals);
 	
 protected:
-	/** The rewards granted when this node activates, in order. Each computes + delivers independently. */
+	/** A required grant must be accepted before this node can forward activation. */
+	static bool TryGrantRewardSet(const TArray<TObjectPtr<UQuestRewardBase>>& Rewards,
+		const FQuestRewardActivationContext& Incoming, USignalSubsystem* Signals);
+
+	/** Grants are attempted in order. Committed grants survive a later failure. */
 	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UQuestRewardBase>> Rewards;
 

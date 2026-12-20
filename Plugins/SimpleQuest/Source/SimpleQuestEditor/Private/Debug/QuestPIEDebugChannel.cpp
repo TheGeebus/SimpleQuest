@@ -3,6 +3,7 @@
 
 #include "Debug/QuestPIEDebugChannel.h"
 
+#include "Debug/SimpleCorePIEDebugChannel.h"
 #include "Editor.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
@@ -130,30 +131,12 @@ bool FQuestPIEDebugChannel::ResolvePIESubsystems()
 		return false;
 	}
 
-	// Primary path: GEditor->PlayWorld - canonical access to the PIE/SIE world while play is active. Non-null for both
-	// Play In Editor and Simulate In Editor. Avoids the world-context iteration edge cases (RunAsDedicated semantics,
-	// multi-instance PIE) that complicate the loop-based path.
-	UWorld* PIEWorld = GEditor->PlayWorld;
-
+	// With a listen server and clients, the server's world rather than the last client created. The Facts panel's channel picks
+	// the same way, so the two panels always watch the same instance.
+	UWorld* PIEWorld = FSimpleCorePIEDebugChannel::FindWatchedPIEWorld();
 	if (!PIEWorld)
 	{
-		// Fallback: iterate world contexts looking for any PIE-type world. Covers edge cases where PlayWorld isn't set
-		// but a PIE context exists (rare - certain dedicated-server-only startup flows).
-		for (const FWorldContext& Ctx : GEditor->GetWorldContexts())
-		{
-			if (Ctx.WorldType == EWorldType::PIE && Ctx.World())
-			{
-				PIEWorld = Ctx.World();
-				UE_LOG(LogSimpleQuest, Verbose, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : PlayWorld null, using fallback context '%s'"),
-					*PIEWorld->GetName());
-				break;
-			}
-		}
-	}
-
-	if (!PIEWorld)
-	{
-		UE_LOG(LogSimpleQuest, Warning, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : no PIE/SIE world found (GEditor->PlayWorld null; no PIE-type world context)"));
+		UE_LOG(LogSimpleQuest, Warning, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : no PIE/SIE world found"));
 		return false;
 	}
 
@@ -169,8 +152,8 @@ bool FQuestPIEDebugChannel::ResolvePIESubsystems()
 	CachedQuestManager = GI->GetSubsystem<UQuestManagerSubsystem>();
 	CachedQuestState = GI->GetSubsystem<UQuestStateSubsystem>();
 
-	UE_LOG(LogSimpleQuest, Display, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : world='%s' type=%d, WorldState=%s, QuestManager=%s, QuestState=%s"),
-		*PIEWorld->GetName(), static_cast<int32>(PIEWorld->WorldType),
+	UE_LOG(LogSimpleQuest, Display, TEXT("FQuestPIEDebugChannel::ResolvePIESubsystems : world='%s' (%s), WorldState=%s, QuestManager=%s, QuestState=%s"),
+		*PIEWorld->GetMapName(), *ToString(PIEWorld->GetNetMode()),
 		CachedWorldState.IsValid() ? TEXT("resolved") : TEXT("NULL"),
 		CachedQuestManager.IsValid() ? TEXT("resolved") : TEXT("NULL"),
 		CachedQuestState.IsValid() ? TEXT("resolved") : TEXT("NULL"));

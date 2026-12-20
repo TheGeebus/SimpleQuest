@@ -235,6 +235,15 @@ now a short introduction, with the full reference moved to pages under
   as opening a saved questline does, and warns that the tag isn't
   registered. TSV imports always kept it.
 
+- **The Facts and Quest State panels show the server when PIE runs with
+  clients.** With more than one player in Play In Editor, both panels
+  watched the last instance the editor created, which is a client whenever
+  one runs. They now watch the first instance that isn't a client: the
+  listen or dedicated server, or the first standalone game. The PIE graph
+  overlay reads the same source, so it follows the server too. The log line
+  each panel writes at PIE start now names the world it chose and its net
+  mode.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

@@ -89,6 +89,30 @@ void FSimpleCorePIEDebugChannel::HandleEndPIE(bool bIsSimulating)
     OnDebugActiveChanged.Broadcast();
 }
 
+UWorld* FSimpleCorePIEDebugChannel::FindWatchedPIEWorld()
+{
+    if (!GEditor) return nullptr;
+
+    // World contexts are in the order the editor created them, so with several standalone instances this is the first.
+    UWorld* FirstPIEWorld = nullptr;
+    for (const FWorldContext& Context : GEditor->GetWorldContexts())
+    {
+        UWorld* World = Context.World();
+        if (Context.WorldType != EWorldType::PIE || !World) continue;
+        if (World->GetNetMode() != NM_Client) return World;
+        if (!FirstPIEWorld) FirstPIEWorld = World;
+    }
+
+    // Every PIE instance is a client: its server runs outside this editor. Watch the editor's play world, as before.
+    if (UWorld* EditorPlayWorld = GEditor->PlayWorld)
+    {
+        UE_LOG(LogSimpleCoreEditor, Verbose, TEXT("FSimpleCorePIEDebugChannel::FindWatchedPIEWorld : every PIE instance is a client; watching '%s'"),
+            *EditorPlayWorld->GetMapName());
+        return EditorPlayWorld;
+    }
+    return FirstPIEWorld;
+}
+
 bool FSimpleCorePIEDebugChannel::ResolvePIESubsystems()
 {
     if (!GEditor)
@@ -97,21 +121,8 @@ bool FSimpleCorePIEDebugChannel::ResolvePIESubsystems()
         return false;
     }
 
-    // GEditor->PlayWorld covers PIE + SIE cleanly. Fallback to world-context iteration for rare dedicated-server-only
-    // startup paths where PlayWorld isn't populated. Mirrors FQuestPIEDebugChannel.
-    UWorld* PIEWorld = GEditor->PlayWorld;
-    if (!PIEWorld)
-    {
-        for (const FWorldContext& Ctx : GEditor->GetWorldContexts())
-        {
-            if (Ctx.WorldType == EWorldType::PIE && Ctx.World())
-            {
-                PIEWorld = Ctx.World();
-                break;
-            }
-        }
-    }
-
+    // With a listen server and clients, the server's world rather than the last client created - see FindWatchedPIEWorld.
+    UWorld* PIEWorld = FindWatchedPIEWorld();
     if (!PIEWorld)
     {
         UE_LOG(LogSimpleCoreEditor, Warning, TEXT("FSimpleCorePIEDebugChannel::ResolvePIESubsystems : no PIE/SIE world found"));
@@ -128,8 +139,9 @@ bool FSimpleCorePIEDebugChannel::ResolvePIESubsystems()
 
     CachedWorldState = GI->GetSubsystem<UWorldStateSubsystem>();
 
-    UE_LOG(LogSimpleCoreEditor, Display, TEXT("FSimpleCorePIEDebugChannel::ResolvePIESubsystems : world='%s', WorldState=%s"),
-        *PIEWorld->GetName(),
+    UE_LOG(LogSimpleCoreEditor, Display, TEXT("FSimpleCorePIEDebugChannel::ResolvePIESubsystems : world='%s' (%s), WorldState=%s"),
+        *PIEWorld->GetMapName(), 
+        *ToString(PIEWorld->GetNetMode()),
         CachedWorldState.IsValid() ? TEXT("resolved") : TEXT("NULL"));
 
     return CachedWorldState.IsValid();

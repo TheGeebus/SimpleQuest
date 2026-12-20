@@ -58,3 +58,9 @@ stale-tags.json
 
 # Keeps being created by some tool. Ignore it until it can be diagnosed conclusively
 dev/
+
+# Pro plugin - managed separately
+Plugins/SimpleQuestPro/
+
+# Per-user config overrides
+Config/User*.ini

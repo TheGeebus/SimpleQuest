@@ -7,6 +7,30 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+This release grew out of two pull requests,
+[#28](https://github.com/TheGeebus/SimpleQuest/pull/28) and
+[#29](https://github.com/TheGeebus/SimpleQuest/pull/29), the second of which
+proposed building questline authoring on Unreal's own graph-editing code.
+Checking their concerns against SimpleQuest's own code confirmed four bugs and
+one real gap. The bugs: Reward Sets escaped a compile check, adding or
+removing a condition pin couldn't be undone, Back and Forward could open a
+deleted Quest node's graph, and Refresh Nodes did nothing on questline nodes.
+The gap: the questline editor lacked many of the node commands Blueprint users
+reach for without thinking. Thank you to **DeadMorose777**, who opened both
+pull requests, for finding all five. Alignment, Select All, F2 rename, Go To
+Definition, comment entries, and Refresh Nodes now all work in questline
+graphs.
+
+Working on those turned up more problems of the same kind, and this release
+fixes them too. The node placement hotkeys gain A, S, and D for AND, OR, and
+NOT, count only when pressed on their own, and open a new node's title for
+renaming. Pressing Q and clicking right away now places a Quest; before, Q
+had to be held for about half a second first. Undo now keeps the questline Rewards panel up to date. When importing from
+JSON, the Data Resolver no longer drops a tag the project doesn't register,
+and an import now says when it skips a value it can't read. The README is
+now a short introduction, with the full reference moved to pages under
+`Docs/`.
+
 ### Added
 
 - **The questline editor has the Blueprint editor's node layout commands.**
@@ -169,9 +193,10 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   placed as before. To place several nodes in a row, press Enter or Escape
   between them; Escape keeps the default name.
 
-- **A quick Q-click places a Quest.** Q is also the graph's Straighten
-  Connections key, and that command took the first press, so a Quest
-  appeared only if Q was held past the key-repeat delay. Q now does both: it
+- **Pressing Q and clicking right away places a Quest.** Q is also the
+  graph's Straighten Connections key, and that command took the first press,
+  so a Quest appeared only if Q was held until the key started repeating,
+  about half a second. Q now does both: it
   straightens the wires between the selected nodes, and a click while it is
   held places a Quest. Typing in a text box, such as a title being renamed,
   never counts as holding a placement key.

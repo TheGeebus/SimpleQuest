@@ -119,8 +119,10 @@ public:
 
 	/**
 	 * Subscribe every authored entry and take delivery of what is already true. Runs automatically one tick after
-	 * BeginPlay; public for the rare owner that finishes its setup across several frames and wants to say when.
-	 * Calling it twice is safe - each entry re-subscribes rather than stacking a second subscription.
+	 * BeginPlay, or later while the world state is still being filled (see UWorldStateSubsystem::AddReadinessHold);
+	 * public for the rare owner that finishes its setup across several frames and wants to say when. A manual call
+	 * does not wait for readiness. Calling it twice is safe - each entry re-subscribes rather than stacking a second
+	 * subscription.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Facts")
 	void RegisterFactObserver();
@@ -144,9 +146,10 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	/**
-	 * Registration, deferred to the tick after BeginPlay so the owning actor finishes its own initialization - its
-	 * Event BeginPlay, where it creates state and binds these delegates - before anything reaches this component.
-	 * Virtual so a subclass can chain its own registration through Super.
+	 * Registration. Deferred to the tick after BeginPlay, so the owning actor finishes its own initialization - its
+	 * Event BeginPlay, where it creates state and binds these delegates - before anything reaches this component. Deferred
+	 * further while the world state is still being filled (a readiness hold), so catch-up replays the complete store
+	 * rather than an empty one. Virtual so a subclass can chain its own registration through Super.
 	 */
 	virtual void PerformDeferredRegistration();
 
@@ -198,6 +201,12 @@ protected:
 
 private:
 	UWorldStateSubsystem* GetWorldState() const;
+
+	/** The tick-after-BeginPlay step: registers now, or once the world state's readiness holds are released. */
+	void RegisterWhenStateReady();
+
+	/** Set while registration waits for the world state to be ready, so EndPlay can cancel the wait. */
+	FDelegateHandle StateReadyHandle;
 
 	/**
 	 * The facts this component watches, and what it wants from each. Deliberately carries NO tag category filter -

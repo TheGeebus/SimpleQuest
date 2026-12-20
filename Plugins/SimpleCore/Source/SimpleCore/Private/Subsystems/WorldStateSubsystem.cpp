@@ -126,3 +126,73 @@ void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts
 	WorldFacts = InFacts;
 	OnAnyFactChanged.Broadcast();
 }
+
+void UWorldStateSubsystem::AddReadinessHold(const FName Holder)
+{
+	if (Holder.IsNone()) return;
+	bool bAlreadyHeld = false;
+	ReadinessHolds.Add(Holder, &bAlreadyHeld);
+	if (bAlreadyHeld) return;
+
+	UE_LOG(LogSimpleCore, Log, TEXT("WorldState: readiness hold '%s' taken - registration that catches up waits for it (%d hold(s))"),
+		*Holder.ToString(), ReadinessHolds.Num());
+}
+
+void UWorldStateSubsystem::ReleaseReadinessHold(const FName Holder)
+{
+	if (ReadinessHolds.Remove(Holder) == 0) return;
+	if (!IsStateReady())
+	{
+		UE_LOG(LogSimpleCore, Log, TEXT("WorldState: readiness hold '%s' released - %d hold(s) remain"), *Holder.ToString(), ReadinessHolds.Num());
+		return;
+	}
+
+	// One at a time from the front, re-reading the list each time: a callback may cancel another that is still waiting (an
+	// actor destroyed by someone else's registration) or take a new hold, and either has to be honored mid-run. A callback
+	// that asks again runs at once, since the store is ready.
+	int32 Ran = 0;
+	int32 Skipped = 0;
+	while (WaitingForReady.Num() > 0 && IsStateReady())
+	{
+		FWaitingForReady Next = MoveTemp(WaitingForReady[0]);
+		WaitingForReady.RemoveAt(0);
+		if (!Next.Owner.IsValid())
+		{
+			++Skipped;
+			continue;
+		}
+		Next.Callback();
+		++Ran;
+	}
+
+	UE_LOG(LogSimpleCore, Log, TEXT("WorldState: readiness hold '%s' released - state ready; ran %d waiting callback(s), skipped %d whose owner was gone"),
+		*Holder.ToString(), Ran, Skipped);
+}
+
+FDelegateHandle UWorldStateSubsystem::CallWhenStateReady(const UObject* Owner, TFunction<void()> Callback)
+{
+	if (!Owner || !Callback)
+	{
+		UE_LOG(LogSimpleCore, Warning, TEXT("WorldState::CallWhenStateReady: needs an owner and a callback - nothing will run"));
+		return FDelegateHandle();
+	}
+	if (IsStateReady())
+	{
+		Callback();
+		return FDelegateHandle();
+	}
+
+	FWaitingForReady& Waiting = WaitingForReady.AddDefaulted_GetRef();
+	Waiting.Handle = FDelegateHandle(FDelegateHandle::GenerateNewHandle);
+	Waiting.Owner = Owner;
+	Waiting.Callback = MoveTemp(Callback);
+	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::CallWhenStateReady: '%s' waits for %d hold(s)"), *Owner->GetPathName(), ReadinessHolds.Num());
+	return Waiting.Handle;
+}
+
+void UWorldStateSubsystem::CancelWhenStateReady(const FDelegateHandle Handle)
+{
+	if (!Handle.IsValid()) return;
+	WaitingForReady.RemoveAll([&Handle](const FWaitingForReady& Waiting) { return Waiting.Handle == Handle; });
+}
+

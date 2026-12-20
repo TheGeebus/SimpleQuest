@@ -139,10 +139,21 @@ void UQuestLifecycleObserver::Activate()
     {
         UQuestLifecycleObserver* Self = WeakThis.Get();
         if (!Self || Self->bCancelled) return;
-        USignalSubsystem* DeferredSignals = Self->ResolveSignalSubsystem();
         UWorldStateSubsystem* DeferredWorldState = Self->ResolveWorldStateSubsystem();
-        if (!DeferredSignals || !DeferredWorldState) return;
-        Self->RunCatchUp(DeferredSignals, DeferredWorldState);
+        if (!DeferredWorldState) return;
+
+        // And past any readiness hold, so catch-up replays the complete store rather than an empty one (a network client
+        // whose facts are still arriving). Runs inside this call when nothing holds the store. A Cancel while waiting is
+        // caught by bCancelled; the wait itself is skipped once this object is collected.
+        DeferredWorldState->CallWhenStateReady(Self, [WeakThis]()
+        {
+            UQuestLifecycleObserver* ReadySelf = WeakThis.Get();
+            if (!ReadySelf || ReadySelf->bCancelled) return;
+            USignalSubsystem* ReadySignals = ReadySelf->ResolveSignalSubsystem();
+            UWorldStateSubsystem* ReadyWorldState = ReadySelf->ResolveWorldStateSubsystem();
+            if (!ReadySignals || !ReadyWorldState) return;
+            ReadySelf->RunCatchUp(ReadySignals, ReadyWorldState);
+        });
     }));
 }
 

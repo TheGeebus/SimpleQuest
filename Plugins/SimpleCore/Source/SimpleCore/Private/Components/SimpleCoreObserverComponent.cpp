@@ -32,7 +32,7 @@ void USimpleCoreObserverComponent::BeginPlay()
 	// An actor's BeginPlay is synchronous within the frame, so one tick is guaranteed to land after it.
 	if (UWorld* World = GetWorld())
 	{
-		World->GetTimerManager().SetTimerForNextTick(this, &USimpleCoreObserverComponent::PerformDeferredRegistration);
+		World->GetTimerManager().SetTimerForNextTick(this, &USimpleCoreObserverComponent::RegisterWhenStateReady);
 	}
 }
 
@@ -41,12 +41,43 @@ void USimpleCoreObserverComponent::PerformDeferredRegistration()
 	RegisterFactObserver();
 }
 
+void USimpleCoreObserverComponent::RegisterWhenStateReady()
+{
+	UWorldStateSubsystem* WorldState = GetWorldState();
+	if (!WorldState)
+	{
+		// Registration reports the missing subsystem itself.
+		PerformDeferredRegistration();
+		return;
+	}
+	if (!WorldState->IsStateReady())
+	{
+		UE_LOG(LogSimpleCore, Verbose, TEXT("Observer::Register: '%s' waits for the world state to be ready"), *GetPathName());
+	}
+
+	// Runs inside this call when nothing holds the store, which is every single-player game.
+	StateReadyHandle = WorldState->CallWhenStateReady(this, [this]()
+	{
+		StateReadyHandle.Reset();
+		PerformDeferredRegistration();
+	});
+}
+
 void USimpleCoreObserverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	// Cancel a still-pending deferred registration so it cannot fire onto a torn-down component.
+	// Cancel a still-pending deferred registration so it cannot fire onto a torn-down component - the next-tick timer, or a
+	// wait for the world state to be ready.
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearAllTimersForObject(this);
+	}
+	if (StateReadyHandle.IsValid())
+	{
+		if (UWorldStateSubsystem* WorldState = GetWorldState())
+		{
+			WorldState->CancelWhenStateReady(StateReadyHandle);
+		}
+		StateReadyHandle.Reset();
 	}
 	if (SignalSubsystem)
 	{

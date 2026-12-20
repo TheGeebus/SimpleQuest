@@ -192,6 +192,40 @@ public:
      */
     FOnAnyFactChanged OnAnyFactChanged;
 
+    // ── Readiness holds ──────────────────────────────────────────────────────────────────────────────────────────
+    //
+    // Most stores are complete when play begins. One that is filled from elsewhere afterwards - a network client whose
+    // facts come from the server, a save loaded asynchronously - is not, and a surface that catches up against it too
+    // early replays nothing and then hears only what changes next. A hold says "not complete yet": surfaces that catch
+    // up when they register wait for the last hold to be released, then register against the complete store. Nothing
+    // in SimpleCore takes a hold, so a store nobody fills from elsewhere is ready from the start.
+
+    /**
+     * Marks the store as still being filled. Holder names who is filling it, for the log and for the release: one name
+     * per holder. Taking a name that is already held does nothing - it is one hold, released once.
+     */
+    void AddReadinessHold(FName Holder);
+
+    /**
+     * Releases Holder's hold. When it was the last one, every callback waiting in CallWhenStateReady runs now, in the
+     * order it asked. Releasing a name that isn't held does nothing.
+     */
+    void ReleaseReadinessHold(FName Holder);
+
+    /** True when no hold is in place. */
+    bool IsStateReady() const { return ReadinessHolds.IsEmpty(); }
+
+    /**
+     * Runs Callback once the store is ready: inside this call when no hold is in place, returning an invalid handle;
+     * otherwise when the last hold is released, returning a handle for CancelWhenStateReady. Owner is required and held
+     * weakly - a callback whose owner is gone by then is skipped. An owner that ends without being destroyed, such as a
+     * component in EndPlay, must cancel, or the callback still runs on it.
+     */
+    FDelegateHandle CallWhenStateReady(const UObject* Owner, TFunction<void()> Callback);
+
+    /** Drops a callback still waiting in CallWhenStateReady. An invalid handle, or one whose callback already ran, does nothing. */
+    void CancelWhenStateReady(FDelegateHandle Handle);
+
 private:
     /** 
      * Live game world state. Keys are gameplay tags; values are assertion counts. A fact is considered present when its
@@ -199,6 +233,20 @@ private:
      */
     UPROPERTY()
     TMap<FGameplayTag, int32> WorldFacts;
+
+    /** Who is still filling the store - see AddReadinessHold. Empty means ready. */
+    TSet<FName> ReadinessHolds;
+
+    /** A callback waiting in CallWhenStateReady: the handle that cancels it, and the owner whose loss skips it. */
+    struct FWaitingForReady
+    {
+        FDelegateHandle Handle;
+        TWeakObjectPtr<const UObject> Owner;
+        TFunction<void()> Callback;
+    };
+
+    /** In the order they asked. Run front to back, and emptied, when the last hold is released. */
+    TArray<FWaitingForReady> WaitingForReady;
 
     /**
      * The signal subsystem facts are published on and subscribed through, or null with no game instance. Defined in the .cpp

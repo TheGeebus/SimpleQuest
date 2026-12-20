@@ -86,6 +86,17 @@ now a short introduction, with the full reference moved to pages under
   selects all, Ctrl+S saves, and Ctrl+D duplicates, and a click with Shift,
   Ctrl, or Alt held never places a node, even while a placement key is held.
 
+- **Observers can wait for the world state to be filled before they catch
+  up.** C++ code that fills the World State subsystem after play begins, such
+  as a save loaded in the background or facts sent from a server, can call
+  `AddReadinessHold` first and `ReleaseReadinessHold` when it's done. Until
+  the last hold is released, the Simple Core Observer, Quest Observer, Quest
+  Trigger, Quest Giver, and Quest Reward Recipient components and the Observe
+  Quest Lifecycle node wait to register. Then they catch up against the full
+  set of facts instead of an empty one. `CallWhenStateReady` lets your own
+  code wait the same way. Nothing takes a hold on its own, so a game that
+  doesn't call these registers exactly as before.
+
 ### Changed
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's

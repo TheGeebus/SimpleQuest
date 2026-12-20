@@ -262,4 +262,131 @@ bool FWorldStateCatchUp_EmptyCasesReturnNothing::RunTest(const FString& Paramete
 	return true;
 }
 
+
+// -------------------------------------------------------------------------------------------------
+// Readiness holds. A store filled from elsewhere after BeginPlay (a network client's facts, an async
+// load) holds itself not ready, and registration that catches up waits for the last hold to go. These
+// check the waiting itself; the components that use it are checked in PIE.
+// -------------------------------------------------------------------------------------------------
+namespace
+{
+	/** A bare game instance and world state, as in FCatchUpFixture, without the fixture tags these tests don't use. */
+	struct FReadinessFixture
+	{
+		UGameInstance* GameInstance = nullptr;
+		UWorldStateSubsystem* WorldState = nullptr;
+
+		FReadinessFixture()
+		{
+			GameInstance = NewObject<UGameInstance>(GetTransientPackage(), UGameInstance::StaticClass());
+			WorldState = NewObject<UWorldStateSubsystem>(GameInstance);
+		}
+
+		bool IsValid() const { return GameInstance != nullptr && WorldState != nullptr; }
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateReadiness_NoHoldRunsAtOnce,
+	"SimpleCore.WorldState.ReadinessHold.NoHoldRunsAtOnce", CatchUpTestFlags)
+bool FWorldStateReadiness_NoHoldRunsAtOnce::RunTest(const FString& Parameters)
+{
+	FReadinessFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard WorldStateGuard(Fixture.WorldState);
+
+	TestTrue(TEXT("a store with no holds reports ready"), Fixture.WorldState->IsStateReady());
+
+	int32 Runs = 0;
+	const FDelegateHandle Handle = Fixture.WorldState->CallWhenStateReady(Fixture.GameInstance, [&Runs]() { ++Runs; });
+	TestEqual(TEXT("runs of the callback, counted as the call returns"), Runs, 1);
+	TestFalse(TEXT("the handle returned for a callback that already ran is valid"), Handle.IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateReadiness_WaitsForLastRelease,
+	"SimpleCore.WorldState.ReadinessHold.WaitsForLastRelease", CatchUpTestFlags)
+bool FWorldStateReadiness_WaitsForLastRelease::RunTest(const FString& Parameters)
+{
+	FReadinessFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard WorldStateGuard(Fixture.WorldState);
+
+	const FName HoldA(TEXT("ReadinessTestHoldA"));
+	const FName HoldB(TEXT("ReadinessTestHoldB"));
+	Fixture.WorldState->AddReadinessHold(HoldA);
+	Fixture.WorldState->AddReadinessHold(HoldA);   // the same name again is still one hold, released once
+	Fixture.WorldState->AddReadinessHold(HoldB);
+	TestFalse(TEXT("the store reports ready while two holds are in place"), Fixture.WorldState->IsStateReady());
+
+	int32 Runs = 0;
+	const FDelegateHandle Handle = Fixture.WorldState->CallWhenStateReady(Fixture.GameInstance, [&Runs]() { ++Runs; });
+	TestTrue(TEXT("the handle returned for a waiting callback is valid"), Handle.IsValid());
+	TestEqual(TEXT("runs while both holds are in place"), Runs, 0);
+
+	Fixture.WorldState->ReleaseReadinessHold(HoldA);
+	TestEqual(TEXT("runs after the first of two holds is released"), Runs, 0);
+
+	Fixture.WorldState->ReleaseReadinessHold(HoldB);
+	TestTrue(TEXT("the store reports ready once the last hold is released"), Fixture.WorldState->IsStateReady());
+	TestEqual(TEXT("runs after the last hold is released"), Runs, 1);
+
+	Fixture.WorldState->ReleaseReadinessHold(HoldA);
+	TestEqual(TEXT("runs after releasing a hold that is no longer held"), Runs, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateReadiness_CancelledNeverRuns,
+	"SimpleCore.WorldState.ReadinessHold.CancelledNeverRuns", CatchUpTestFlags)
+bool FWorldStateReadiness_CancelledNeverRuns::RunTest(const FString& Parameters)
+{
+	FReadinessFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard WorldStateGuard(Fixture.WorldState);
+
+	const FName Hold(TEXT("ReadinessTestHold"));
+	Fixture.WorldState->AddReadinessHold(Hold);
+
+	int32 CancelledRuns = 0;
+	int32 KeptRuns = 0;
+	const FDelegateHandle Cancelled = Fixture.WorldState->CallWhenStateReady(Fixture.GameInstance, [&CancelledRuns]() { ++CancelledRuns; });
+	Fixture.WorldState->CallWhenStateReady(Fixture.GameInstance, [&KeptRuns]() { ++KeptRuns; });
+	Fixture.WorldState->CancelWhenStateReady(Cancelled);
+	Fixture.WorldState->ReleaseReadinessHold(Hold);
+
+	TestEqual(TEXT("runs of the cancelled callback"), CancelledRuns, 0);
+	TestEqual(TEXT("runs of the callback left waiting"), KeptRuns, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateReadiness_GoneOwnerIsSkipped,
+	"SimpleCore.WorldState.ReadinessHold.GoneOwnerIsSkipped", CatchUpTestFlags)
+bool FWorldStateReadiness_GoneOwnerIsSkipped::RunTest(const FString& Parameters)
+{
+	FReadinessFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard WorldStateGuard(Fixture.WorldState);
+
+	const FName Hold(TEXT("ReadinessTestHold"));
+	Fixture.WorldState->AddReadinessHold(Hold);
+
+	// An owner nothing references, collected for real while its callback waits - the shape of an actor destroyed on a client
+	// before its facts arrive.
+	UGameInstance* Owner = NewObject<UGameInstance>(GetTransientPackage(), UGameInstance::StaticClass());
+	const TWeakObjectPtr<UGameInstance> WeakOwner(Owner);
+	int32 Runs = 0;
+	Fixture.WorldState->CallWhenStateReady(Owner, [&Runs]() { ++Runs; });
+	Owner = nullptr;
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	if (!TestFalse(TEXT("the unreferenced owner survived garbage collection"), WeakOwner.IsValid())) return false;
+
+	Fixture.WorldState->ReleaseReadinessHold(Hold);
+	TestEqual(TEXT("runs of a callback whose owner was collected"), Runs, 0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
+

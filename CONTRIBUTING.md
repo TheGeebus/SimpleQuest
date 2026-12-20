@@ -27,7 +27,7 @@ The last one matters more than it sounds. "Only in mine" is still a valid bug re
 
 ## Talk before you build
 
-For anything beyond a small, self-evident fix, open an issue or a Discord thread first and describe the change you have in mind.
+For anything beyond a small, self-evident fix, open an issue or a Discord thread first and describe the change you have in mind. A pull request over a few hundred lines that didn't start with a conversation will be closed without review.
 
 The exception is anything already labelled **help wanted** on the [issue tracker](https://github.com/TheGeebus/SimpleQuest/issues). Those are pre-cleared - the shape is settled and whatever's tricky about them is written into the issue, so you don't need to ask first. A comment saying you've picked one up is enough, and saves two people doing the same work.
 
@@ -54,7 +54,7 @@ I'm telling you this before you write code, not after you submit it.
 - New objective types, reward adapters, and data-format adapters. These are the designed extension points; adding one shouldn't require touching the framework, and if it does, that's a framework bug worth reporting on its own.
 - Documentation, including corrections to the README, to the pages under `Docs/`, and to source comments. Source comments in the public headers are adopter-facing documentation and are held to the same standard as the README.
 - Editor ergonomics - authoring friction you hit in practice.
-- **Anything that removes an obstacle to scaling.** Assumptions of single-player authority in runtime paths, state that can only be reconstructed from live object identity rather than from data, mutation paths that bypass the manager seam so an authority check would have nowhere to live. Work that makes the core replication-*ready* is squarely in scope and I'd be glad to have it.
+- **Anything that removes an obstacle to scaling.** Assumptions of single-player authority in runtime paths, state that can only be reconstructed from live object identity rather than from data, mutation paths that bypass the manager seam so an authority check would have nowhere to live. This is in scope, but it's also the least settled part of the design, because it has to fit the replication work planned for Pro. Talk to me before writing any of it, however small.
 
 **Can't merge:**
 

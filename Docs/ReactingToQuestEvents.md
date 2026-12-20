@@ -21,4 +21,6 @@ USimpleQuestBlueprintLibrary::UnsubscribeFromQuestEvent(this, QuestTag, Handle);
 
 Same semantics as the async action, but returns a raw `FDelegateHandle` for caller-managed lifetime. Guards against stale tags via `IsTagRegisteredInRuntime` and returns an invalid handle if the subsystem or tag can't be resolved.
 
-Components cover the common shapes without either of the above: the Giver, Observer, Trigger, and Reward Recipient components each subscribe on the tags you set on them, and all four handle late registration - an actor that spawns or streams in after an event has fired receives the recorded state on bind.
+Components cover the common shapes without either of the above: the Giver, Observer, Trigger, and Reward Recipient components each subscribe on the tags you set on them. The Giver, Observer, and Trigger also handle late registration - an actor that spawns or streams in after an event has fired receives the recorded state on bind. The Reward Recipient doesn't replay anything: a grant reaches the recipients that exist when it is granted, and a recipient that arrives later never sees it.
+
+The Reward Recipient component decides which grants are meant for its actor in **Does Reward Target Me** (`DoesRewardTargetMe` in C++). By default a broadcast grant is meant for every recipient subscribed to its reward type, and a targeted grant for the actor it names and any actor that actor owns, such as a controller's pawn. To change that, subclass the component in C++ or Blueprint and override the function.

@@ -244,6 +244,17 @@ now a short introduction, with the full reference moved to pages under
   each panel writes at PIE start now names the world it chose and its net
   mode.
 
+- **A Blueprint can subclass the Reward Recipient component to decide which
+  grants it takes.** Does Reward Target Me is the check a Reward Recipient
+  runs on every grant it hears. By default a broadcast grant is for every
+  recipient subscribed to its reward type, and a targeted grant is for the
+  actor it names and any actor that actor owns, such as a controller's pawn.
+  The function was meant to be overridden, but the component couldn't be the
+  parent of a Blueprint, so only C++ could change the answer. A Blueprint
+  subclass now can. With Activation logging set to Verbose in Project
+  Settings, a recipient that turns a grant down logs it, naming the class
+  that decided.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to
@@ -270,6 +281,18 @@ now a short introduction, with the full reference moved to pages under
   anything inside it, and one undo reverses the move with the rest of the
   apply. Changing a node's class is still refused, and so is a wire that would
   cross a container boundary.
+
+- **The docs said a Blueprint subclass of the quest manager can override its
+  lifecycle hooks. It can't.** Extending SimpleQuest offered a Blueprint
+  subclass of `UQuestManagerSubsystem` alongside a C++ one. A Blueprint
+  subclass can be set as the manager class, but the hooks are C++ virtual
+  functions, so it has nothing to override. The page now says so.
+
+- **The docs said all four components replay recorded state to an actor that
+  arrives late. The Reward Recipient doesn't.** Grants are live-only: a grant
+  reaches the recipients that exist when it is granted, and one that spawns or
+  streams in later never sees it. The Giver, Observer, and Trigger components
+  do catch up, as the page said.
 
 ---
 

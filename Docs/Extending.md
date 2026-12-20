@@ -24,4 +24,4 @@ For full algorithmic replacement. Subclass `FQuestlineGraphCompiler` and registe
 
 ## Custom Orchestration
 
-Subclass `UQuestManagerSubsystem` (C++ or Blueprint) and set it as the configured class in **Project Settings > Plugins > Simple Quest > QuestManagerClass**. Override lifecycle hooks to add analytics, integrate save systems, or inject custom activation logic without touching plugin source.
+Subclass `UQuestManagerSubsystem` in C++ and set it as the configured class in **Project Settings > Plugins > Simple Quest > QuestManagerClass**. Its lifecycle hooks are C++ virtual functions: override them to add analytics, integrate save systems, or inject custom activation logic without touching plugin source. A Blueprint subclass can be set as the configured class too, but none of the hooks can be overridden from Blueprint.

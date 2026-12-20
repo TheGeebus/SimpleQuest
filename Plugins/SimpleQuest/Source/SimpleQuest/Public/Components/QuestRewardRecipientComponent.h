@@ -13,7 +13,7 @@
 struct FQuestRewardGrantedEvent;
 
 /**
- * Per-reward-type subscription settings — one entry per reward-type channel the component reacts to.
+ * Per-reward-type subscription settings - one entry per reward-type channel the component reacts to.
  */
 USTRUCT(BlueprintType)
 struct FRewardTypeSubscription
@@ -23,23 +23,23 @@ struct FRewardTypeSubscription
 	/**
 	 * How this reward-type channel is matched. Descendants (default) = hierarchical: SimpleQuest.Reward.Currency also
 	 * catches Currency.Gold / Currency.Gems / … . ExactMatch = only grants published on this exact tag. Ancestors /
-	 * Bidirectional are reserved — the Ancestors walk is a no-op until the bus's publish-side descendant-walk lands.
+	 * Bidirectional are reserved - the Ancestors walk is a no-op until the bus's publish-side descendant-walk lands.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
 };
 
 /**
- * Receives quest reward grants and turns them into feedback. Drop on any actor that should react to rewards — the
+ * Receives quest reward grants and turns them into feedback. Drop on any actor that should react to rewards - the
  * player's stats/inventory, an NPC whose faction shifts, a HUD, a world object. Declare the reward-type channels it
- * cares about in ReactsToRewardTypes (hierarchical — SimpleQuest.Reward.Currency catches ...Currency.Gold); on a
+ * cares about in ReactsToRewardTypes (hierarchical - SimpleQuest.Reward.Currency catches ...Currency.Gold); on a
  * matching grant the component self-filters via DoesRewardTargetMe and broadcasts OnRewardGranted.
  *
  * The framework doesn't define what "feedback" is: bind OnRewardGranted and do whatever the grant means for this
- * actor — add to a wallet, bump XP, toast the HUD, play a sound. Grants are live-only (never replayed on save
- * restore or late-join), so a received grant is always a real, first-time grant — no delivery gating needed.
+ * actor - add to a wallet, bump XP, toast the HUD, play a sound. Grants are live-only (never replayed on save
+ * restore or late-join), so a received grant is always a real, first-time grant - no delivery gating needed.
  */
-UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
+UCLASS(Blueprintable, ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class SIMPLEQUEST_API UQuestRewardRecipientComponent : public USimpleCoreObserverComponent
 {
 	GENERATED_BODY()
@@ -65,8 +65,9 @@ public:
 	/**
 	 * "Is this grant for me?" A broadcast grant (no explicit recipient) reaches everyone subscribed to the type; a
 	 * targeted grant reaches the component whose owner IS the recipient, or whose owner is owned by the recipient
-	 * (e.g. a controller targeting its pawn). Override to extend — this is the seam the multiplayer scope system
-	 * plugs into (matching on scope context) without touching the rest of the receive path.
+	 * (e.g. a controller targeting its pawn). Override it in a C++ or Blueprint subclass of this component to change who
+	 * a grant reaches. This is the seam the multiplayer scope system plugs into (matching on scope context) without
+	 * touching the rest of the receive path.
 	 */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Reward")
 	bool DoesRewardTargetMe(const FQuestRewardContext& Grant) const;

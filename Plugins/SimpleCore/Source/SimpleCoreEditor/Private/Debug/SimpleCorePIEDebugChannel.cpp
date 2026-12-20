@@ -71,7 +71,7 @@ void FSimpleCorePIEDebugChannel::HandlePostPIEStarted(bool bIsSimulating)
 
 void FSimpleCorePIEDebugChannel::HandleEndPIE(bool bIsSimulating)
 {
-    // Finalize before resetting CachedWorldState — finalize reads the live subsystem to capture facts and game time.
+    // Finalize before resetting CachedWorldState - finalize reads the live subsystem to capture facts and game time.
     FinalizeInFlightSession();
 
     if (UWorldStateSubsystem* WS = CachedWorldState.Get())
@@ -155,7 +155,7 @@ void FSimpleCorePIEDebugChannel::BeginNewSession()
     NewSession.bInFlight = true;
     SessionHistory.Add(MoveTemp(NewSession));
 
-    // FIFO trim — drop oldest entries until under the cap. RemoveAt(0) preserves chronological index order.
+    // FIFO trim - drop oldest entries until under the cap. RemoveAt(0) preserves chronological index order.
     while (SessionHistory.Num() > MaxStoredSessions)
     {
         SessionHistory.RemoveAt(0);
@@ -171,7 +171,7 @@ void FSimpleCorePIEDebugChannel::FinalizeInFlightSession()
 {
     if (SessionHistory.IsEmpty()) return;
     FWorldStateSessionSnapshot& Latest = SessionHistory.Last();
-    if (!Latest.bInFlight) return;  // defensive — paired Begin/Finalize means this shouldn't happen, but no-op gracefully
+    if (!Latest.bInFlight) return;  // defensive - paired Begin/Finalize means this shouldn't happen, but no-op gracefully
 
     if (const UWorldStateSubsystem* WS = CachedWorldState.Get())
     {

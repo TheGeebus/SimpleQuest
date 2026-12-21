@@ -60,9 +60,9 @@ Three protected `BlueprintNativeEvent` methods drive the Objective lifecycle. Ov
         virtual void OnObjectiveDeactivated_Implementation() override
         {
             // Symmetric partner to OnObjectiveActivated. Fires on BOTH the completion path AND interruption
-            // paths (abandon, blocked, cascade-deactivated). Unsubscribe from external event sources, tear
-            // down UI handles, stop timers. The Objective is still live at this point - safe to inspect
-            // state stored during activation.
+            // paths (abandon, cascade-deactivated, Set Blocked with Also Deactivate Targets; a plain block leaves
+            // the Objective running). Unsubscribe from external event sources, tear down UI handles, stop timers.
+            // The Objective is still live at this point - safe to inspect state stored during activation.
             Super::OnObjectiveDeactivated_Implementation();
 
             // GetDeactivationReason() says which path fired, and is only meaningful inside this call.
@@ -138,5 +138,7 @@ Common patterns you'll likely write:
 - **Timer-based** — start a `FTimerManager` handle in `OnObjectiveActivated`, complete on expiry.
 - **World-state-fact-based** — subscribe to a specific WorldState fact tag, complete when it appears or disappears.
 - **Composite** — wrap other Objectives with ANY/ALL semantics for cases the graph combinators don't cover cleanly.
+
+The Step still gates an Objective that takes its input from somewhere other than a Trigger component. A Step never completes while its prerequisites are unmet or while it is Blocked, under either Gate Mode: the completion waits, and goes through the moment nothing holds it. What the Step can't do is stop such an Objective from counting in the meantime. Only a Trigger component's fires are refused before they reach the Objective: while the Step is Blocked, and, under Gate Progression, while its prerequisites are unmet.
 
 Future versions ship reference implementations for the timer, world-state-fact, and composite patterns. Until then they're straightforward to write against the base class.

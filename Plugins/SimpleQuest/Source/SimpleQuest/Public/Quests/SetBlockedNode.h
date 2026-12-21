@@ -21,8 +21,9 @@ protected:
 
 	/**
 	 * When true, ActivateInternal also publishes FQuestDeactivateRequestEvent for each target tag in addition to
-	 * writing the Blocked WorldState fact. Default false — Block is purely a re-entry gate by default; designers
-	 * opt in to in-flight interruption explicitly. Mirrors the editor node's bAlsoDeactivateTargets UPROPERTY.
+	 * writing the Blocked WorldState fact. Default false: a target that is already running stays running, but it can't
+	 * progress or complete until the block is cleared, and nothing can start it again meanwhile. Designers opt in to
+	 * ending it outright. Mirrors the editor node's bAlsoDeactivateTargets UPROPERTY.
 	 */
 	UPROPERTY(EditDefaultsOnly)
 	bool bAlsoDeactivateTargets = false;

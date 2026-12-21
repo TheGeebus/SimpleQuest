@@ -29,10 +29,10 @@ public:
 	FGameplayTagContainer TargetQuestTags;
 
 	/**
-	 * When true, also issues a deactivation request for each target quest in addition to setting the Blocked
-	 * re-entry gate. When false (default), Set Blocked only sets the gate — any in-flight lifecycle on the
-	 * targets continues to its current resolution. Block is purely a future-activation gate by default;
-	 * this toggle opts into interrupting in-flight quests as well.
+	 * When true, also issues a deactivation request for each target quest in addition to blocking it. When false
+	 * (default), a target that is already running stays running but makes no progress: its trigger fires are refused
+	 * and its completion waits until the block is cleared. Either way, nothing can start a Blocked target. This toggle
+	 * opts into ending in-flight quests as well.
 	 */
 	UPROPERTY(EditAnywhere, Category="Blocked", meta=(DisplayName="Also Deactivate Targets"))
 	bool bAlsoDeactivateTargets = false;

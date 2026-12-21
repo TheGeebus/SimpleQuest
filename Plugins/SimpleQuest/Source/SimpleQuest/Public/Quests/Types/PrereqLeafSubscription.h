@@ -181,9 +181,9 @@ namespace FPrereqLeafSubscription
 	}
 
 	/**
-	 * One-way overload: for sites where leaves only need re-evaluation on Added (no NOT-expression flips that
-	 * would require symmetric Add/Remove subscription). Used by UQuestNodeBase::DeferActivation,
-	 * UQuestPrereqRuleNode::Activate, and UQuestManagerSubsystem::DeferChainToNextNodes.
+	 * One-way overload: re-evaluates only when a fact is ADDED, so it never hears a NOT(fact) become true when the fact is
+	 * removed. Prefer the bidirectional overload below unless the expression can't contain a NOT. Used by
+	 * UQuestNodeBase::DeferActivation for every node but a Prereq Gate.
 	 *
 	 * Stores handles in a TMap<FGameplayTag, FPrereqLeafHandles> per channel. FactRemoved stays default-invalid.
 	 */
@@ -209,9 +209,10 @@ namespace FPrereqLeafSubscription
 	}
 
 	/**
-	 * Bidirectional overload: for sites where NOT-expressions can flip a satisfied Leaf back to unsatisfied when the
-	 * underlying fact is removed. Currently only UQuestManagerSubsystem::RegisterEnablementWatch needs this
-	 * (FQuestEnabledEvent / FQuestDisabledEvent bidirectional UI sync requires it).
+	 * Bidirectional overload: also re-evaluates when a fact is REMOVED. Needed wherever a NOT can sit over a fact leaf -
+	 * the fact going away is what meets NOT(fact) - and wherever a met state must be withdrawn when its fact goes. Used by
+	 * UQuestManagerSubsystem::RegisterEnablementWatch and DeferChainToNextNodes, UQuestPrereqRuleNode::
+	 * OnRegisteredWithManager, and UQuestNodeBase::DeferActivation for a Prereq Gate.
 	 *
 	 * Stores handles in the same TMap<FGameplayTag, FPrereqLeafHandles> shape. FactRemoved is populated on Leaf
 	 * channels; Resolution and Entry have no symmetric "removed" event (both registries are append-only).

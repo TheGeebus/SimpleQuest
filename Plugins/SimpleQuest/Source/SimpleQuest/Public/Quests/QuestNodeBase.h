@@ -554,8 +554,9 @@ private:
     void TryActivateDeferred();
 
     /**
-     * Set by the manager when this node enters PendingGiver state. When true, prerequisites gate actual activation (giver semantics).
-     * When false, prerequisites gate progression only - activation is immediate.
+     * Set by the manager when this node enters PendingGiver state. When true, prerequisites also gate activation: the give
+     * checks them. When false, a Step activates immediately. Either way, a running Step's prerequisites keep gating it as
+     * EPrerequisiteGateMode says - the give adds an earlier check, it doesn't replace the later ones.
      */
     bool bWasGiverGated = false;
 

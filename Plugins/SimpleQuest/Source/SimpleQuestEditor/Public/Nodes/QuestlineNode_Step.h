@@ -46,6 +46,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Step")
 	int32 NumberOfElements = 0;
 
+	/**
+	 * What an unmet prerequisite holds back while this Step runs. Either way, the Step never completes while its
+	 * prerequisites are unmet. Gate Progression also refuses Trigger component fires until they hold.
+	 */
 	UPROPERTY(EditAnywhere, Category = "Step")
 	EPrerequisiteGateMode PrerequisiteGateMode = EPrerequisiteGateMode::GatesProgression;
 

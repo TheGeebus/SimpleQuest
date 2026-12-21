@@ -415,9 +415,9 @@ TSharedRef<SWidget> SGraphNode_UtilityNode::CreateAlsoDeactivateToggleWidget()
 				})
 				.OnCheckStateChanged(this, &SGraphNode_UtilityNode::OnAlsoDeactivateChanged)
 				.ToolTipText(LOCTEXT("AlsoDeactivateTooltip",
-					"When checked, also issues a deactivation request for each target quest in addition to setting the "
-					"Blocked re-entry gate. By default, blocking only sets the gate - any in-flight lifecycle on the targets "
-					"continues to its current resolution."))
+					"When checked, also issues a deactivation request for each target quest in addition to blocking it. By "
+					"default, a target that is already running stays running, but it can't progress or complete until the "
+					"block is cleared."))
 			]
 			+ SHorizontalBox::Slot().Padding(4.f, 0.f, 0.f, 0.f).FillWidth(1.f).HAlign(HAlign_Left).VAlign(VAlign_Center)
 			[			

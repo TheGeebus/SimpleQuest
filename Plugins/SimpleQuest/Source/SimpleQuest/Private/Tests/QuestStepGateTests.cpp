@@ -1,0 +1,509 @@
+﻿// Copyright (c) 2026 Greg Bussell
+// SPDX-License-Identifier: MIT
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Misc/AutomationTest.h"
+#include "Tests/AutomationCommon.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
+#include "SimpleQuestLog.h"
+#include "Events/QuestActivationRequestEvent.h"
+#include "Events/QuestBlockRequestEvent.h"
+#include "Events/QuestClearBlockRequestEvent.h"
+#include "Events/QuestDeactivateRequestEvent.h"
+#include "Events/QuestGivenEvent.h"
+#include "Events/QuestGiverRegisteredEvent.h"
+#include "Events/QuestTriggerFiredEvent.h"
+#include "Quests/QuestStep.h"
+#include "Quests/QuestlineGraph.h"
+#include "Quests/Types/QuestAdvancementHold.h"
+#include "Quests/Types/QuestStepEnums.h"
+#include "Subsystems/QuestManagerSubsystem.h"
+#include "Subsystems/SignalSubsystem.h"
+#include "Subsystems/WorldStateSubsystem.h"
+#include "Tests/QuestStepGateTestTypes.h"
+#include "Utilities/QuestLifecycleQuery.h"
+#include "Utilities/QuestTagComposer.h"
+#include "Utilities/ScopedFixtureGameplayTags.h"
+
+/**
+ * Friend shim, declared on UQuestManagerSubsystem, UQuestlineGraph, and UQuestStep. The tests build their questline in code
+ * instead of compiling an asset, so this writes the fields the compiler writes and hands the graph to the registration a
+ * loaded questline goes through. Everything after that - starts, gives, facts, blocks - travels the bus.
+ */
+class FQuestStepGateTestAccess
+{
+public:
+	static void SetIdentity(UQuestlineGraph* Graph, const FGameplayTag Identity) { Graph->CompiledIdentityTag = Identity.GetTagName(); }
+	static void AddNode(UQuestlineGraph* Graph, const FGameplayTag NodeTag, UQuestNodeBase* Node)
+	{
+		Graph->CompiledNodes.Add(NodeTag.GetTagName(), Node);
+	}
+
+	static void SetObjectiveClass(UQuestStep* Step, UClass* Class)              { Step->QuestObjective = TSoftClassPtr<UQuestObjective>(Class); }
+	static void SetGateMode(UQuestStep* Step, const EPrerequisiteGateMode Mode) { Step->PrerequisiteGateMode = Mode; }
+	static FPrerequisiteExpression& Prerequisites(UQuestStep* Step)             { return Step->PrerequisiteExpression; }
+
+	static void Register(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)              { M->RegisterQuestlineGraph(Graph); }
+	static FQuestAdvancementHold Hold(UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->HoldQuestAdvancement(Tag, TEXT("StepGateTest")); }
+	static void Release(UQuestManagerSubsystem* M, const FQuestAdvancementHold& Hold)    { M->ReleaseQuestAdvancement(Hold); }
+	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
+
+	/** What TryFireAllDeferredCompletions does for each Step in its snapshot, asked for one Step directly. */
+	static void TryFireHeldCompletion(UQuestManagerSubsystem* M, const FGameplayTag Tag) { M->TryFireDeferredCompletion(Tag); }
+};
+
+namespace QuestStepGateTest
+{
+	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+
+	/**
+	 * Fixture tags, registered per test and gone when it ends (see FScopedFixtureGameplayTags). Gated and Source are two
+	 * Steps of one questline. Each needs every State fact and its path fact registered, because the manager writes them as
+	 * the Step runs: an unregistered State fact is dropped silently, and an unregistered path fact logs a Warning, which
+	 * fails the test. DoorOpen is the fact a prerequisite reads; it sits outside the SimpleQuest namespace, like a game's own.
+	 */
+	FGameplayTag TAG_StepGate_Questline;
+	FGameplayTag TAG_StepGate_Gated;
+	FGameplayTag TAG_StepGate_Source;
+	FGameplayTag TAG_StepGate_DoorOpen;
+	FGameplayTag TAG_StepGate_Done;
+	FGameplayTag TAG_StepGate_GatedFacts[8];
+	FGameplayTag TAG_StepGate_SourceFacts[8];
+
+	const EQuestStateLeaf StepGateStateLeaves[] = { EQuestStateLeaf::Live, EQuestStateLeaf::Started, EQuestStateLeaf::Completed,
+		EQuestStateLeaf::PendingGiver, EQuestStateLeaf::Deactivated, EQuestStateLeaf::Blocked, EQuestStateLeaf::Held };
+
+	struct FStepGateTags : FScopedFixtureGameplayTags
+	{
+		FStepGateTags() : FScopedFixtureGameplayTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+			{ TAG_StepGate_Questline,      TEXT("SimpleQuest.Questline.StepGateFixture") },
+			{ TAG_StepGate_Gated,          TEXT("SimpleQuest.Questline.StepGateFixture.Gated") },
+			{ TAG_StepGate_Source,         TEXT("SimpleQuest.Questline.StepGateFixture.Source") },
+			{ TAG_StepGate_DoorOpen,       TEXT("StepGateFixture.DoorOpen") },
+			{ TAG_StepGate_Done,           TEXT("SimpleQuest.Outcome.StepGateFixture.Done") },
+			{ TAG_StepGate_GatedFacts[0],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Live") },
+			{ TAG_StepGate_GatedFacts[1],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Started") },
+			{ TAG_StepGate_GatedFacts[2],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Completed") },
+			{ TAG_StepGate_GatedFacts[3],  TEXT("SimpleQuest.State.StepGateFixture.Gated.PendingGiver") },
+			{ TAG_StepGate_GatedFacts[4],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Deactivated") },
+			{ TAG_StepGate_GatedFacts[5],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Blocked") },
+			{ TAG_StepGate_GatedFacts[6],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Held") },
+			{ TAG_StepGate_GatedFacts[7],  TEXT("SimpleQuest.State.StepGateFixture.Gated.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SourceFacts[0], TEXT("SimpleQuest.State.StepGateFixture.Source.Live") },
+			{ TAG_StepGate_SourceFacts[1], TEXT("SimpleQuest.State.StepGateFixture.Source.Started") },
+			{ TAG_StepGate_SourceFacts[2], TEXT("SimpleQuest.State.StepGateFixture.Source.Completed") },
+			{ TAG_StepGate_SourceFacts[3], TEXT("SimpleQuest.State.StepGateFixture.Source.PendingGiver") },
+			{ TAG_StepGate_SourceFacts[4], TEXT("SimpleQuest.State.StepGateFixture.Source.Deactivated") },
+			{ TAG_StepGate_SourceFacts[5], TEXT("SimpleQuest.State.StepGateFixture.Source.Blocked") },
+			{ TAG_StepGate_SourceFacts[6], TEXT("SimpleQuest.State.StepGateFixture.Source.Held") },
+			{ TAG_StepGate_SourceFacts[7], TEXT("SimpleQuest.State.StepGateFixture.Source.Path.StepGateFixture.Done") } })
+		{
+		}
+	};
+
+	/**
+	 * A real game instance from the engine's own test world, so every subsystem lookup - the bus, world state, quest state -
+	 * resolves the way it does in a game, and a fact or a request published here reaches the manager the way it would there.
+	 * The questline holds two Steps built in code: Gated, whose prerequisites and gate setting each test sets, and Source,
+	 * which Gated can depend on. Both run UQuestStepGateTestObjective.
+	 *
+	 * Known limit: the wrapper never gives the game instance a world of its own (its GetWorld() is null), so the manager
+	 * takes its no-world branches - an objective is released the moment it completes rather than next tick, and world
+	 * timers never run. Members are destroyed in reverse order: the world and its subsystems first, the fixture tags last.
+	 */
+	struct FFixture
+	{
+		FStepGateTags Tags;
+		TStrongObjectPtr<UQuestlineGraph> Graph;
+		TStrongObjectPtr<UQuestStepGateTestListener> Listener;
+		FTestWorldWrapper World;
+
+		UQuestManagerSubsystem* Manager = nullptr;
+		UWorldStateSubsystem* WorldState = nullptr;
+		USignalSubsystem* Signals = nullptr;
+		UQuestStep* Gated = nullptr;
+		UQuestStep* Source = nullptr;
+
+		/** Brings up the game instance, checks the fixture tags resolve, and builds the two Steps. Register() comes later. */
+		bool Build(FAutomationTestBase& Test)
+		{
+			if (!World.CreateTestWorld(EWorldType::Game))
+			{
+				World.ForwardErrorMessages(&Test);
+				return false;
+			}
+			UGameInstance* GameInstance = World.GetTestWorld()->GetGameInstance();
+			if (!Test.TestNotNull(TEXT("the test world's game instance"), GameInstance)) return false;
+			Manager    = GameInstance->GetSubsystem<UQuestManagerSubsystem>();
+			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			Signals    = GameInstance->GetSubsystem<USignalSubsystem>();
+			if (!Test.TestNotNull(TEXT("the test world's quest manager"), Manager)
+				|| !Test.TestNotNull(TEXT("the test world's world state"), WorldState)
+				|| !Test.TestNotNull(TEXT("the test world's signal bus"), Signals))
+			{
+				return false;
+			}
+			UE_LOG(LogSimpleQuestActivation, Log, TEXT("StepGate fixture: game instance '%s', quest manager '%s'"),
+				*GameInstance->GetName(), *Manager->GetClass()->GetName());
+
+			// Detector check: every fact the run writes must resolve, or a write is dropped and a test can pass on nothing.
+			for (const FGameplayTag StepTag : { TAG_StepGate_Gated, TAG_StepGate_Source })
+			{
+				for (const EQuestStateLeaf Leaf : StepGateStateLeaves)
+				{
+					if (!FQuestTagComposer::ResolveStateFactTag(StepTag, Leaf).IsValid())
+					{
+						Test.AddError(FString::Printf(TEXT("fixture: '%s' has no registered State fact for leaf %d; the tag names in ")
+							TEXT("FStepGateTags no longer match FQuestTagComposer::MakeStateFact"), *StepTag.ToString(), static_cast<int32>(Leaf)));
+						return false;
+					}
+				}
+				if (!FQuestTagComposer::ResolvePathFactTag(StepTag, TAG_StepGate_Done.GetTagName()).IsValid())
+				{
+					Test.AddError(FString::Printf(TEXT("fixture: '%s' has no registered path fact for '%s'; the tag names in FStepGateTags ")
+						TEXT("no longer match FQuestTagComposer::MakeNodePathFact"), *StepTag.ToString(), *TAG_StepGate_Done.ToString()));
+					return false;
+				}
+			}
+
+			Graph.Reset(NewObject<UQuestlineGraph>(GetTransientPackage()));
+			FQuestStepGateTestAccess::SetIdentity(Graph.Get(), TAG_StepGate_Questline);
+			Gated  = AddStep(TAG_StepGate_Gated);
+			Source = AddStep(TAG_StepGate_Source);
+
+			Listener.Reset(NewObject<UQuestStepGateTestListener>());
+			Signals->SubscribeMessage<FQuestProgressRefusedEvent>(TAG_StepGate_Gated, Listener.Get(), &UQuestStepGateTestListener::OnProgressRefused);
+			Signals->SubscribeMessage<FQuestUnblockedEvent>(TAG_StepGate_Gated, Listener.Get(), &UQuestStepGateTestListener::OnUnblocked);
+			Signals->SubscribeMessage<FQuestEndedEvent>(TAG_StepGate_Gated, Listener.Get(), &UQuestStepGateTestListener::OnEnded);
+			return true;
+		}
+
+		UQuestStep* AddStep(const FGameplayTag StepTag)
+		{
+			UQuestStep* Step = NewObject<UQuestStep>(Graph.Get());
+			FQuestStepGateTestAccess::SetObjectiveClass(Step, UQuestStepGateTestObjective::StaticClass());
+			FQuestStepGateTestAccess::AddNode(Graph.Get(), StepTag, Step);
+			return Step;
+		}
+
+		/** Registers the questline as a loaded one is registered. Set prerequisites and gate settings before this. */
+		void Register() { FQuestStepGateTestAccess::Register(Manager, Graph.Get()); }
+
+		/** Starts a Step the way Activate Quest does - a request on the bus - and checks it went Live. */
+		bool StartLive(FAutomationTestBase& Test, const UQuestStep* Step)
+		{
+			const FGameplayTag StepTag = Step->GetContextualTag();
+			RequestActivation(StepTag);
+			// A precondition, not a claim under test: every later "it didn't complete" would also pass for a Step that never ran.
+			return Test.TestTrue(*FString::Printf(TEXT("'%s' went Live when started"), *StepTag.ToString()), IsLive(StepTag));
+		}
+
+		/** Starts a Step through a Giver: registers one, starts the Step (it waits for the Giver), gives it, checks it runs. */
+		bool StartGiven(FAutomationTestBase& Test, const UQuestStep* Step)
+		{
+			const FGameplayTag StepTag = Step->GetContextualTag();
+			Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(StepTag));
+			RequestActivation(StepTag);
+			if (!Test.TestTrue(*FString::Printf(TEXT("'%s' waits for its Giver once started"), *StepTag.ToString()),
+				FQuestLifecycleQuery::IsPendingGiver(WorldState, StepTag)))
+			{
+				return false;
+			}
+			Signals->PublishMessage(Tag_Channel_QuestGiven, FQuestGivenEvent(StepTag));
+			return Test.TestTrue(*FString::Printf(TEXT("'%s' went Live when given"), *StepTag.ToString()), IsLive(StepTag))
+				&& Test.TestTrue(*FString::Printf(TEXT("'%s' counts as given"), *StepTag.ToString()), Step->IsGiverGated());
+		}
+
+		bool IsLive(const FGameplayTag Tag) const      { return FQuestLifecycleQuery::IsLive(WorldState, Tag); }
+		bool IsCompleted(const FGameplayTag Tag) const { return FQuestLifecycleQuery::IsCompleted(WorldState, Tag); }
+		bool IsBlocked(const FGameplayTag Tag) const   { return FQuestLifecycleQuery::IsBlocked(WorldState, Tag); }
+		bool IsHolding(const FGameplayTag Tag) const   { return FQuestStepGateTestAccess::IsHoldingCompletion(Manager, Tag); }
+
+		UQuestStepGateTestObjective* ObjectiveOf(const UQuestStep* Step) const
+		{
+			return Cast<UQuestStepGateTestObjective>(Step->GetLiveObjective());
+		}
+
+		void RequestActivation(const FGameplayTag Tag)
+		{
+			Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(Tag, FQuestObjectiveActivationParams()));
+		}
+		void FireTrigger(const FGameplayTag Tag) { Signals->PublishMessage(Tag, FQuestTriggerFiredEvent(nullptr)); }
+		void Block(const FGameplayTag Tag)
+		{
+			Signals->PublishMessage(Tag_Channel_QuestBlockRequest, FQuestBlockRequestEvent(Tag, EDeactivationSource::External));
+		}
+		void ClearBlock(const FGameplayTag Tag)
+		{
+			Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest, FQuestClearBlockRequestEvent(Tag, EDeactivationSource::External));
+		}
+		void Deactivate(const FGameplayTag Tag)
+		{
+			Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(Tag, EDeactivationSource::External));
+		}
+
+		/** Completes a Step's objective on its own, as one that takes no input from a Trigger component does. */
+		bool CompleteObjective(FAutomationTestBase& Test, const UQuestStep* Step)
+		{
+			UQuestStepGateTestObjective* Objective = ObjectiveOf(Step);
+			if (!Test.TestNotNull(TEXT("the Step's live test objective"), Objective)) return false;
+			Objective->CompleteNow(TAG_StepGate_Done);
+			return true;
+		}
+	};
+}
+
+/**
+ * A Step's completion waits for its prerequisites under either gate setting. The objective completes on its own, never through
+ * a Trigger component - the case Gate Progression used to let through, because its only check was on trigger fires.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_CompletionWaitsUnderEitherSetting,
+	"SimpleQuest.StepGate.CompletionWaitsForPrerequisitesUnderEitherSetting", QuestStepGateTest::Flags)
+bool FQuestStepGate_CompletionWaitsUnderEitherSetting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const EPrerequisiteGateMode Mode : { EPrerequisiteGateMode::GatesProgression, EPrerequisiteGateMode::GatesCompletion })
+	{
+		const FString Setting = StaticEnum<EPrerequisiteGateMode>()->GetNameStringByValue(static_cast<int64>(Mode));
+		const auto Label = [&Setting](const TCHAR* Claim) { return FString::Printf(TEXT("%s: %s"), *Setting, Claim); };
+
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::SetGateMode(F.Gated, Mode);
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+
+		TestFalse(*Label(TEXT("Gated completed while its prerequisite was unmet")), F.IsCompleted(TAG_StepGate_Gated));
+		TestTrue(*Label(TEXT("the manager holds Gated's completion")), F.IsHolding(TAG_StepGate_Gated));
+		TestEqual(*Label(TEXT("COMPLETED events for Gated while its prerequisite was unmet")), F.Listener->Count(TEXT("Ended")), 0);
+
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestTrue(*Label(TEXT("Gated completed once its prerequisite held")), F.IsCompleted(TAG_StepGate_Gated));
+		TestEqual(*Label(TEXT("COMPLETED events for Gated")), F.Listener->Count(TEXT("Ended")), 1);
+	}
+	return true;
+}
+
+/**
+ * A given Step keeps gating after the give. The give checked its prerequisites once; when they stop holding while it runs,
+ * Gate Progression refuses its Trigger component fires again, exactly as it would for a Step no Giver offered.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GivenStepRefusesFires,
+	"SimpleQuest.StepGate.GivenStepRefusesFiresAfterPrerequisitesLapse", QuestStepGateTest::Flags)
+bool FQuestStepGate_GivenStepRefusesFires::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::SetGateMode(F.Gated, EPrerequisiteGateMode::GatesProgression);
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);   // met, so the give is accepted
+	if (!F.StartGiven(*this, F.Gated)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	F.FireTrigger(TAG_StepGate_Gated);
+	TestEqual(TEXT("trigger fires that reached Gated's objective after its prerequisite lapsed"), Objective->FiresReceived, 0);
+	TestEqual(TEXT("Progress Refused events for Gated naming an unmet prerequisite"),
+		F.Listener->RefusalsFor(EQuestActivationBlocker::PrereqUnmet), 1);
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	const int32 FiresBeforeRetry = Objective->FiresReceived;
+	F.FireTrigger(TAG_StepGate_Gated);
+	TestEqual(TEXT("trigger fires that reached Gated's objective once its prerequisite held again"),
+		Objective->FiresReceived - FiresBeforeRetry, 1);
+	return true;
+}
+
+/** The same for completion: a given Step whose prerequisites lapse holds what its objective completes on its own. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GivenStepCompletionWaits,
+	"SimpleQuest.StepGate.GivenStepCompletionWaitsAfterPrerequisitesLapse", QuestStepGateTest::Flags)
+bool FQuestStepGate_GivenStepCompletionWaits::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::SetGateMode(F.Gated, EPrerequisiteGateMode::GatesCompletion);
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!F.StartGiven(*this, F.Gated)) return false;
+
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	TestFalse(TEXT("Gated completed after its prerequisite lapsed"), F.IsCompleted(TAG_StepGate_Gated));
+	TestTrue(TEXT("the manager holds Gated's completion"), F.IsHolding(TAG_StepGate_Gated));
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("Gated completed once its prerequisite held again"), F.IsCompleted(TAG_StepGate_Gated));
+	return true;
+}
+
+/**
+ * A completion held on another Step's outcome waits for that Step's hold too. Source completing meets the prerequisite, but a
+ * hold on Source pauses what flows out of it, so the prerequisite reads as held, not met. Releasing the hold is what lets
+ * Gated complete - no other event is coming to wake it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_HeldSourceKeepsCompletionWaiting,
+	"SimpleQuest.StepGate.HeldSourceKeepsTheCompletionWaiting", QuestStepGateTest::Flags)
+bool FQuestStepGate_HeldSourceKeepsCompletionWaiting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName());
+	F.Register();
+	if (!F.StartLive(*this, F.Gated) || !F.StartLive(*this, F.Source)) return false;
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestTrue(TEXT("the manager holds Gated's completion before Source completes"), F.IsHolding(TAG_StepGate_Gated))) return false;
+
+	const FQuestAdvancementHold Hold = FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Source);
+	if (!F.CompleteObjective(*this, F.Source)) return false;
+	// A precondition: a hold pauses what flows out of Source, not Source itself.
+	if (!TestTrue(TEXT("Source completed while a hold named it"), F.IsCompleted(TAG_StepGate_Source))) return false;
+	TestFalse(TEXT("Gated completed while Source was held"), F.IsCompleted(TAG_StepGate_Gated));
+	TestTrue(TEXT("the manager holds Gated's completion while Source is held"), F.IsHolding(TAG_StepGate_Gated));
+
+	FQuestStepGateTestAccess::Release(F.Manager, Hold);
+	TestTrue(TEXT("Gated completed once the hold on Source was released"), F.IsCompleted(TAG_StepGate_Gated));
+	return true;
+}
+
+/**
+ * A held completion that something else ended never fires. TryFireAllDeferredCompletions walks a snapshot of the held Steps,
+ * and one Step's chain can deactivate another partway through the walk; the walk still reaches it. This asks for the dropped
+ * Step's completion directly, which is what the walk does.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_DroppedCompletionNeverFires,
+	"SimpleQuest.StepGate.DroppedCompletionNeverFires", QuestStepGateTest::Flags)
+bool FQuestStepGate_DroppedCompletionNeverFires::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestTrue(TEXT("the manager holds Gated's completion"), F.IsHolding(TAG_StepGate_Gated))) return false;
+
+	F.Deactivate(TAG_StepGate_Gated);
+	TestFalse(TEXT("the manager holds Gated's completion after Gated was deactivated"), F.IsHolding(TAG_StepGate_Gated));
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	FQuestStepGateTestAccess::TryFireHeldCompletion(F.Manager, TAG_StepGate_Gated);
+	TestFalse(TEXT("Gated completed after its held completion was dropped"), F.IsCompleted(TAG_StepGate_Gated));
+	TestEqual(TEXT("COMPLETED events for Gated"), F.Listener->Count(TEXT("Ended")), 0);
+	return true;
+}
+
+/**
+ * Blocked means no progress at all. A Blocked Step refuses its Trigger component fires, and whatever its objective completes
+ * on its own waits too. Clearing the block releases the completion, after the UNBLOCKED event.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockedStepCompletesOnlyAfterClear,
+	"SimpleQuest.StepGate.BlockedStepCompletesOnlyAfterClear", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockedStepCompletesOnlyAfterClear::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	if (!F.StartLive(*this, F.Gated)) return false;
+	F.Block(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated))) return false;
+
+	F.FireTrigger(TAG_StepGate_Gated);
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+	TestEqual(TEXT("trigger fires that reached Gated's objective while it was Blocked"), Objective->FiresReceived, 0);
+	TestEqual(TEXT("Progress Refused events for Gated naming Blocked"), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 1);
+
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	TestFalse(TEXT("Gated completed while Blocked"), F.IsCompleted(TAG_StepGate_Gated));
+	TestTrue(TEXT("the manager holds Gated's completion while it is Blocked"), F.IsHolding(TAG_StepGate_Gated));
+	TestTrue(TEXT("Gated is Live while Blocked"), F.IsLive(TAG_StepGate_Gated));
+
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestTrue(TEXT("Gated completed once the block was cleared"), F.IsCompleted(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("ProgressRefused, Unblocked, Ended")));
+	return true;
+}
+
+/** A completion held by both a block and a prerequisite waits for both, whichever clears first. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockAndPrerequisitesMustBothClear,
+	"SimpleQuest.StepGate.BlockAndPrerequisitesMustBothClear", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockAndPrerequisitesMustBothClear::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	// Both orders start the same: a completion held on an unmet prerequisite, then the Step is Blocked on top of it.
+	const auto HoldThenBlock = [this](FFixture& F) -> bool
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+		if (!TestTrue(TEXT("the manager holds Gated's completion before the block"), F.IsHolding(TAG_StepGate_Gated))) return false;
+		F.Block(TAG_StepGate_Gated);
+		return TestTrue(TEXT("Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated));
+	};
+
+	{
+		FFixture F;
+		if (!HoldThenBlock(F)) return false;
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestFalse(TEXT("prerequisite first: Gated completed while still Blocked"), F.IsCompleted(TAG_StepGate_Gated));
+		TestTrue(TEXT("prerequisite first: the manager holds Gated's completion"), F.IsHolding(TAG_StepGate_Gated));
+		F.ClearBlock(TAG_StepGate_Gated);
+		TestTrue(TEXT("prerequisite first: Gated completed once the block was cleared"), F.IsCompleted(TAG_StepGate_Gated));
+	}
+	{
+		FFixture F;
+		if (!HoldThenBlock(F)) return false;
+		F.ClearBlock(TAG_StepGate_Gated);
+		TestFalse(TEXT("block first: Gated completed with its prerequisite unmet"), F.IsCompleted(TAG_StepGate_Gated));
+		TestTrue(TEXT("block first: the manager holds Gated's completion"), F.IsHolding(TAG_StepGate_Gated));
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestTrue(TEXT("block first: Gated completed once its prerequisite held"), F.IsCompleted(TAG_StepGate_Gated));
+	}
+	return true;
+}
+
+/** Under NOT(fact), the fact going away is what meets the prerequisite, so a held completion has to wake on a removal too. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_NotPrerequisiteWakesOnRemoval,
+	"SimpleQuest.StepGate.NotPrerequisiteWakesOnFactRemoval", QuestStepGateTest::Flags)
+bool FQuestStepGate_NotPrerequisiteWakesOnRemoval::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FPrerequisiteExpression& Prerequisites = FQuestStepGateTestAccess::Prerequisites(F.Gated);
+	const int32 NotIndex = Prerequisites.AddNot();
+	Prerequisites.AddCombinatorChild(NotIndex, Prerequisites.AddFactLeaf(TAG_StepGate_DoorOpen));
+	Prerequisites.RootIndex = NotIndex;
+	F.Register();
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestTrue(TEXT("the manager holds Gated's completion while the door is open"), F.IsHolding(TAG_StepGate_Gated))) return false;
+
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("Gated completed once the door was closed"), F.IsCompleted(TAG_StepGate_Gated));
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
+

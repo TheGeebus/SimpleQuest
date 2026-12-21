@@ -24,6 +24,9 @@ class SIMPLEQUEST_API UQuestStep : public UQuestNodeBase
 
 	friend class FQuestlineGraphCompiler; 
 
+	/** Test-only: the step-gate tests set the objective class, gate mode, and prerequisites a compile would. */
+	friend class FQuestStepGateTestAccess;
+
 public:
 	DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnNodeProgress, UQuestStep*, Step, FQuestObjectiveTriggerContext, ProgressData);
 	FOnNodeProgress OnNodeProgress;

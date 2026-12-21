@@ -26,8 +26,8 @@ void USetBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
 					Signals->PublishMessage(Tag_Channel_QuestBlockRequest,
 						FQuestBlockRequestEvent(Tag, EDeactivationSource::Internal));
 
-					// Block is purely a re-entry gate by default — leaves any in-flight lifecycle on the target alone.
-					// Designers opt into interrupting in-flight quests via the bAlsoDeactivateTargets toggle.
+					// By default a running target stays running, held where it is until the block clears. Designers opt into
+					// ending it via the bAlsoDeactivateTargets toggle.
 					if (bAlsoDeactivateTargets)
 					{
 						Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest,

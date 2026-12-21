@@ -122,6 +122,9 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	/** Run-teardown tests. Same reason: the teardown is private, and the hold API it exercises is protected. */
 	friend class FQuestRunTeardownTestAccess;
 
+	/** Step-gate tests. Registers a questline built in code and reads the held completions to check what holds them. */
+	friend class FQuestStepGateTestAccess;
+
 	/** Deferred activations ask whether a hold applies before going live. */
 	friend class UQuestNodeBase;
 	
@@ -984,12 +987,20 @@ private:
 
 	void DeferChainToNextNodes(UQuestStep* Step, FGameplayTag OutcomeTag, FName PathIdentity);
 	void OnDeferredCompletionPrereqAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event);
+	void OnDeferredCompletionPrereqRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
 	void OnDeferredCompletionPrereqResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);
 	void OnDeferredCompletionPrereqEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event);
 	void TryFireDeferredCompletion(FGameplayTag StepTag);
 
 	/** Shared body for all OnDeferredCompletionPrereq*** handlers: try every deferred completion. */
 	void TryFireAllDeferredCompletions();
+
+	/**
+	 * Why a Step's completion has to wait right now, or nullptr if nothing holds it: the Step is Blocked, or its
+	 * prerequisites are unmet or held for advancement. HandleOnNodeCompleted asks before anything is written, and
+	 * TryFireDeferredCompletion asks again on every wake, so the two can never disagree about what holds a completion.
+	 */
+	const TCHAR* GetCompletionHoldReason(const UQuestStep* Step) const;
 
 	
 	/*------------------------------------------------------------------------------------------------------------------

@@ -108,6 +108,9 @@ class SIMPLEQUEST_API UQuestlineGraph : public UObject
     friend class FQuestlineGraphCompiler;
     friend class UQuestManagerSubsystem;
 
+    /** Test-only: the step-gate tests write the compiled fields the compiler would, to build a questline in code. */
+    friend class FQuestStepGateTestAccess;
+
 private:
     /**
      * The tags representing the quests on this graph. Used for runtime lookups and event dispatch. Uses FName because we will

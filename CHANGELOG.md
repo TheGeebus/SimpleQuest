@@ -31,6 +31,12 @@ and an import now says when it skips a value it can't read. The README is
 now a short introduction, with the full reference moved to pages under
 `Docs/`.
 
+A Step's prerequisites now hold back its completion under either Gate
+setting, and so does a block. Before, both refused only Trigger component
+fires, so an objective that completes on its own input, such as a signal, a
+fact, or a timer, ignored them. A Step a Giver offered now keeps to its Gate
+setting after the give, too.
+
 ### Added
 
 - **The questline editor has the Blueprint editor's node layout commands.**
@@ -136,6 +142,35 @@ now a short introduction, with the full reference moved to pages under
   register, which the import now keeps (see Fixes). The warnings count in the
   import's summary. Before, creating a questline skipped such a value without
   a word, and a re-import plan showed it as no change.
+
+- **A Step never completes while its prerequisites are unmet, under either
+  Gate setting.** Gate Completion already worked this way. Gate Progression,
+  the default, refused Trigger component fires while the prerequisites were
+  unmet but let everything else through, so an objective that completes on
+  its own input, such as a signal, a World State fact, or a timer, completed
+  and moved the questline on regardless. Now its completion waits, and goes
+  through the moment the prerequisites hold. Gate Progression is now Gate
+  Completion plus the refused Trigger component fires, and the setting's
+  tooltips say so.
+
+- **A Step a Giver offered keeps checking its prerequisites after the
+  give.** The give checks them once, and until now that was the only check:
+  once the Step was running, Gate Progression stopped refusing its Trigger
+  component fires and Gate Completion stopped holding back its completion,
+  even if the prerequisites stopped holding. A given Step now follows its Gate
+  setting like any other, so a refused fire publishes Progress Refused. Before,
+  the same Step was checked after a save was loaded but not before it, because
+  whether it had waited for a Giver isn't saved.
+
+- **A Blocked Step can't complete.** Block already refused a running Step's
+  Trigger component fires, but an objective that completes on its own input
+  still completed. Now the completion waits until the block is cleared. Clear
+  Blocked releases it, and subscribers hear the Step's UNBLOCKED event before
+  its COMPLETED. If its prerequisites are unmet too, it waits for both. Also
+  Deactivate Targets on Set Blocked still ends a running target outright. Its
+  tooltip, and the descriptions of Set Blocked and of a block request, said a
+  running target continued to its current resolution; they now say it stays
+  where it is until the block clears.
 
 ### Fixes
 
@@ -254,6 +289,25 @@ now a short introduction, with the full reference moved to pages under
   subclass now can. With Activation logging set to Verbose in Project
   Settings, a recipient that turns a grant down logs it, naming the class
   that decided.
+
+- **A completion held back by its prerequisites now waits out a hold on the
+  quest it depends on.** Say a Step on Gate Completion waits for another
+  quest's outcome, and game code holds that quest with `Hold Quest
+  Advancement`. When that quest finished, the waiting completion went through
+  at once, hold or no hold. It now waits until the hold is released.
+  Releasing the hold also lets a waiting completion go ahead. Before, one that
+  was waiting only on the hold, because the quest had already finished,
+  waited until something else woke it, or forever.
+
+- **A waiting completion no longer goes through after its Step has
+  ended.** When two Steps waited on the same prerequisite and the first to
+  complete deactivated or resolved the second, the second could still
+  complete in the same moment, with no outcome. It now stays ended.
+
+- **A completion waiting on a NOT prerequisite goes ahead when the fact is
+  removed.** Under NOT, removing the fact is what meets the prerequisite, but
+  the waiting completion listened only for facts being added. It waited until
+  some other prerequisite changed, or forever.
 
 ### Documentation
 

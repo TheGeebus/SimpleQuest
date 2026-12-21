@@ -20,8 +20,9 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(Tag_Channel_QuestBlockRequest)
  * FQuestBlockedEvent.Payload when the block is applied.
  *
  * Set bAlsoDeactivate=true to publish FQuestDeactivateRequestEvent alongside the block. Default false preserves
- * the Block / Deactivate orthogonality — Block is the re-entry gate, Deactivate is the lifecycle interrupt.
- * Mirrors the graph-driven SetBlocked node's bAlsoDeactivateTargets toggle.
+ * the Block / Deactivate orthogonality: Block refuses new starts and holds a running quest where it is - no progress,
+ * no completion - until cleared, while Deactivate ends it. Mirrors the graph-driven SetBlocked node's
+ * bAlsoDeactivateTargets toggle.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestBlockRequestEvent : public FQuestEventBase

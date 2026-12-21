@@ -297,7 +297,8 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
     // Manual Block gate - a Blocked step refuses trigger-driven progress. Block leaves the trigger active so the player
     // can poke it for feedback (Block doesn't disable targets - that's Deactivate's job), but it can't advance until
     // ClearBlocked. Distinct from the prerequisite gate below: this is the SetBlocked / SetQuestBlocked fact, not a
-    // prereq expression. Publishes ProgressRefused with Reason=Blocked so consumers can tell the two refusals apart.
+    // prereq expression. Publishes ProgressRefused with Reason=Blocked so consumers can tell the two refusals apart. An
+    // objective that completes without a trigger fire never reaches this check; HandleOnNodeCompleted holds that completion.
     if (FQuestLifecycleQuery::IsBlocked(WorldState, Step->GetContextualTag()))
     {
         FQuestActivationBlocker Blocker;
@@ -308,8 +309,8 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
         return;
     }
 
+    // A given Step is checked too. The give checked prerequisites once, but they can stop holding while the Step runs.
     if (Step->GetPrerequisiteGateMode() == EPrerequisiteGateMode::GatesProgression
-        && !Step->IsGiverGated()
         && !Step->PrerequisiteExpression.IsAlways())
     {
         // Leaf status is still built for the refusal payload - subscribers report WHICH leaves are unsatisfied. The
@@ -1626,16 +1627,21 @@ void UQuestManagerSubsystem::HandleOnNodeCompleted(UQuestNodeBase* Node, FGamepl
         *PathIdentity.ToString());
 
     UQuestStep* Step = Cast<UQuestStep>(Node);
-    // Anything other than Satisfied defers the chain. Indeterminate means a leaf's source is held - the completion is
-    // real and its fact is written, but its consequences have not been released, so this step's chain waits with it.
-    const auto IsSourceHeld = [this](FGameplayTag Source) { return IsQuestAdvancementHeld(Source); };
-    if (Step
-        && !Step->IsGiverGated()
-        && Step->GetPrerequisiteGateMode() == EPrerequisiteGateMode::GatesCompletion
-        && !Step->PrerequisiteExpression.IsAlways()
-        && Step->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld) != EPrereqTriState::Satisfied)
+    // *** A STEP NEVER COMPLETES WHILE IT IS BLOCKED OR ITS PREREQUISITES ARE UNMET - under either gate mode, and whether or
+    // not a Giver gave it. *** The mode decides only what ELSE waits: Gate Progression also refuses Trigger component fires
+    // before they reach the objective (CheckQuestObjectives). An objective that takes its input from anywhere else - a
+    // signal, a fact, a timer - never meets that check, so this is the only gate it has. When this checked Gate Completion
+    // alone, a Step like that on the default mode ignored its prerequisites entirely. A given Step is checked too: the give
+    // checked once, and prerequisites can stop holding afterwards. Block is the same: CheckQuestObjectives refuses a Blocked
+    // Step's fires, and this holds what its objective completes on its own.
+    //
+    // A held completion writes nothing yet: the Completed fact and the COMPLETED event both go out from ChainToNextNodes,
+    // which runs when TryFireDeferredCompletion releases it - on a prerequisite leaf change, a released advancement hold,
+    // or the block being cleared. GetCompletionHoldReason returns nullptr for anything that isn't a Step.
+    if (const TCHAR* HoldReason = GetCompletionHoldReason(Step))
     {
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleOnNodeCompleted: '%s' - prereqs unmet, deferring chain"), *Node->GetContextualTag().ToString());
+        UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleOnNodeCompleted: '%s' - %s, holding the completion (%s)"),
+            *Node->GetContextualTag().ToString(), HoldReason, *UEnum::GetValueAsString(Step->GetPrerequisiteGateMode()));
         DeferChainToNextNodes(Step, OutcomeTag, PathIdentity);
         return;
     }
@@ -2169,11 +2175,17 @@ void UQuestManagerSubsystem::ReleaseQuestAdvancement(const FQuestAdvancementHold
 
     RefreshHeldFact(Removed.QuestTag);
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("ReleaseQuestAdvancement: '%s' (id=%d, reason='%s') - %d hold(s) remain, %d parked"),
-        *Removed.QuestTag.ToString(), Hold.Id, *Removed.Reason.ToString(), ActiveHolds.Num(), ParkedActivations.Num());
+    UE_LOG(LogSimpleQuestActivation, Log,
+        TEXT("ReleaseQuestAdvancement: '%s' (id=%d, reason='%s') - %d hold(s) remain, %d parked, %d held completion(s)"),
+        *Removed.QuestTag.ToString(), Hold.Id, *Removed.Reason.ToString(), ActiveHolds.Num(), ParkedActivations.Num(), DeferredCompletions.Num());
 
     ReplayParkedActivations();
     RetryDeferredActivations();
+
+    // A completion held only because a prerequisite's source was held has no leaf event coming - every leaf already reads
+    // satisfied - so this release is the one thing that can tell it to look again. Re-evaluates rather than releasing
+    // blindly, for the reason RetryDeferredActivations gives: the prerequisites may have changed during the hold.
+    TryFireAllDeferredCompletions();
 }
 
 void UQuestManagerSubsystem::CheckForAbandonedHolds()
@@ -3575,6 +3587,11 @@ void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleClearBlockRequest: '%s' - Blocked fact cleared, FQuestUnblockedEvent published (source=%s)"),
         *QuestTag.ToString(),
         Event.Source == EDeactivationSource::External ? TEXT("External") : TEXT("Internal"));
+
+    // A Blocked Step may be holding a completion, and no leaf event is coming to wake it. Try it now, after the Unblocked
+    // publish above, so subscribers hear UNBLOCKED before COMPLETED. QuestTag is canonical, the key the hold was stored
+    // under; it completes only if its prerequisites hold too, and returns at once if nothing is held.
+    TryFireDeferredCompletion(QuestTag);
 }
 
 void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQuestResolveRequestEvent& Event)
@@ -3914,11 +3931,14 @@ void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestStep* Step, FGameplayTa
     const FGameplayTag StepTag = Step->GetContextualTag();
     DeferredCompletions.Add(StepTag, FQuestDeferredCompletion{ OutcomeTag, PathIdentity });
 
+    // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, and the one-way overload never hears it.
+    // A Step held only by its block has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
     TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(StepTag);
     FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
         Step->PrerequisiteExpression,
         this,
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded,
+        &UQuestManagerSubsystem::OnDeferredCompletionPrereqRemoved,
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqResolutionRecorded,
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqEntryRecorded,
         Handles);
@@ -3931,6 +3951,11 @@ void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestStep* Step, FGameplayTa
 }
 
 void UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)
+{
+    TryFireAllDeferredCompletions();
+}
+
+void UQuestManagerSubsystem::OnDeferredCompletionPrereqRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event)
 {
     TryFireAllDeferredCompletions();
 }
@@ -3957,15 +3982,50 @@ void UQuestManagerSubsystem::TryFireAllDeferredCompletions()
     }
 }
 
+const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestStep* Step) const
+{
+    if (!Step) return nullptr;
+
+    // *** BLOCKED MEANS NO PROGRESS, COMPLETION INCLUDED. *** CheckQuestObjectives refuses a Blocked Step's trigger fires;
+    // this holds whatever its objective completes on its own. Checked first so a Blocked Step reports the block, which only
+    // ClearBlocked lifts, rather than a prerequisite that may already be met.
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, Step->GetContextualTag())) return TEXT("the Step is Blocked");
+
+    if (Step->PrerequisiteExpression.IsAlways()) return nullptr;
+
+    // Hold-aware: the plain Evaluate reads a held source's leaf as satisfied, which would release a completion a hold is
+    // keeping. Indeterminate means a leaf's source is held, so this Step's chain waits with it.
+    const auto IsSourceHeld = [this](FGameplayTag Source) { return IsQuestAdvancementHeld(Source); };
+    switch (Step->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld))
+    {
+    case EPrereqTriState::Satisfied:     return nullptr;
+    case EPrereqTriState::Indeterminate: return TEXT("prerequisites held for advancement");
+    default:                             return TEXT("prerequisites unmet");
+    }
+}
+
 void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag StepTag)
 {
+    // *** CHECK THE ENTRY FIRST. *** TryFireAllDeferredCompletions walks a snapshot of the held Steps, and firing one Step's
+    // chain can deactivate or resolve another, which drops that Step's held completion. Without this check the walk still
+    // reaches it, finds nothing to copy, and runs ChainToNextNodes with an empty outcome for a Step that already ended.
+    if (!DeferredCompletions.Contains(StepTag)) return;
+
     TObjectPtr<UQuestNodeBase>* NodePtr = LoadedNodeInstances.Find(StepTag.GetTagName());
     if (!NodePtr) return;
 
     UQuestStep* Step = Cast<UQuestStep>(*NodePtr);
-    if (!Step || !Step->PrerequisiteExpression.Evaluate(WorldState, QuestStateSubsystem)) return;
+    if (!Step) return;
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("TryFireDeferredCompletion: '%s' - prereqs satisfied, resuming chain"), *StepTag.ToString());
+    // The same question HandleOnNodeCompleted asked. A leaf change or a released hold wakes every held Step, so most wakes
+    // end here with the completion still held.
+    if (const TCHAR* HoldReason = GetCompletionHoldReason(Step))
+    {
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("TryFireDeferredCompletion: '%s' - still holding: %s"), *StepTag.ToString(), HoldReason);
+        return;
+    }
+
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("TryFireDeferredCompletion: '%s' - nothing holds it now, resuming chain"), *StepTag.ToString());
 
     // Clean up subscriptions
     if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(StepTag))

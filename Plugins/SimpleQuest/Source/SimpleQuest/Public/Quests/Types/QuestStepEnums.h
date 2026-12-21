@@ -6,13 +6,22 @@
 #include "CoreMinimal.h"
 #include "QuestStepEnums.generated.h"
 
+/**
+ * What an unmet prerequisite holds back on a running Step. Under either mode the Step never completes while its
+ * prerequisites are unmet: the completion waits, and goes through the moment they hold. A Step with a Giver also has
+ * them checked at the give, and this setting keeps applying after it.
+ */
 UENUM(BlueprintType)
 enum class EPrerequisiteGateMode : uint8
 {
-	/** Trigger events are silently ignored while prerequisites are unmet. Player must interact again after prerequisites satisfy. */
+	/**
+	 * While prerequisites are unmet, a Trigger component's fire is refused before it reaches the objective, and Progress
+	 * Refused says why. The player fires again once they hold. An objective that takes its input from anywhere else isn't
+	 * refused; its completion waits instead, as under Gate Completion.
+	 */
 	GatesProgression	UMETA(DisplayName = "Gate Progression"),
 
-	/** Trigger events count normally. If completion conditions are already met when prerequisites satisfy, the step completes immediately. */
+	/** Every fire counts. Only the completion waits: if the objective is done before prerequisites hold, the Step completes the moment they do. */
 	GatesCompletion		UMETA(DisplayName = "Gate Completion"),
 };
 

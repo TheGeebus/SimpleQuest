@@ -22,6 +22,9 @@ struct FQuestDataRow
 	FString Key;
 	TMap<FString, FQuestDataValue> Cells;
 
+	// Declared external identities have their own spelling and namespace, even if they parse as a GUID.
+	bool bSemanticKey = false;
+
 	// Structural-column string accessor (class / graph / QuestlineID - always plain-string cells). Reads Scalar, the
 	// string field every provider populates for a string-valued cell.
 	FString Get(const FString& Col) const
@@ -51,6 +54,9 @@ struct FQuestDataEdge
 	FString From;
 	FString Type;
 	FString To;
+
+	/** In-place planning only. The wire formats continue to store the selector in Type. */
+	FGuid EntrySignalGuid;
 };
 
 // Everything a provider produces/consumes and the routing core emits/ingests. TablesByType is keyed by the snake_cased

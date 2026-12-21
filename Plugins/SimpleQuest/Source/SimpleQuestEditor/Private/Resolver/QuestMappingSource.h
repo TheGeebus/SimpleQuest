@@ -154,4 +154,23 @@ FQuestDataEndpoint QuestEndpointFromPlanSource(const FQuestPlanEndpoint& Source)
  * never has to know whether the data came from files or an asset. ForeignFile delegates to the format provider; DataTable
  * walks the row struct directly (no format, no I/O). Returns false with OutError set on any failure.
  */
-bool ReadEndpointBundle(const FQuestDataEndpoint& Endpoint, FQuestDataBundle& OutBundle, FString& OutError);
+bool ReadEndpointBundle(const FQuestDataEndpoint& Endpoint, FQuestDataBundle& OutBundle, FString& OutError,
+	FName KeyColumn = NAME_None);
+
+/** The table owns physical row names. Both directions must resolve the same typed semantic identity. */
+class FQuestTableKeys
+{
+public:
+	bool Index(const UDataTable& Table, FName Column, FString& Error, FString& Ambiguous);
+	const FString* KeyFor(FName Row) const { return ByRow.Find(Row); }
+	const FName* RowFor(const FString& Key) const
+	{
+		return bNameKey ? ByName.Find(FName(*Key)) : ByString.Find(Key);
+	}
+
+private:
+	bool bNameKey = true;
+	TMap<FName, FString> ByRow;
+	TMap<FName, FName> ByName;
+	TMap<FString, FName> ByString;
+};

@@ -16,6 +16,14 @@ struct FWorldStateFactRemovedEvent;
 class USignalSubsystem;
 class UWorldStateSubsystem;
 
+struct FObservedTagRenameConflict
+{
+	FName Property;
+	FName First;
+	FName Second;
+	FName Target;
+};
+
 
 /**
  * Which of a watched fact's two transitions this entry reacts to, and how far down the tag hierarchy it listens.
@@ -97,11 +105,12 @@ public:
 	UPROPERTY(BlueprintAssignable, BlueprintCallable, Category="Facts")
 	FOnFactRemoved OnFactRemoved;
 
+	/** Checks authored subscription keys without requiring destination tags to be registered yet. */
+	virtual bool FindTagRenameConflict(const TMap<FName, FName>& Renames, FObservedTagRenameConflict& OutConflict) const;
+
 	/**
-	 * Applies tag renames to authored tag containers that the editor-side reflection sweep cannot address - a TMap
-	 * with FGameplayTag KEYS, which needs remove-then-readd because TMap does not permit key mutation. Plain
-	 * FGameplayTag and FGameplayTagContainer properties are handled generically by the sweep and need no override.
-	 * Returns the number of individual tag swaps performed.
+	 * Rekeys authored subscriptions while keeping their own settings. If two entries in one map would share a key,
+	 * the whole component is left intact. Returns the number of individual tag swaps performed.
 	 *
 	 * *** AN OVERRIDE MUST CHAIN TO Super AND ADD ITS OWN COUNT. *** This implementation heals ObservedFacts, so a
 	 * subclass that replaces it without calling up silently stops healing the fact map on its own instances.
@@ -144,6 +153,52 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** Applies the registered renames after checking every authored subscription map on this component. */
+	virtual int32 ApplyValidatedTagRenames(const TMap<FName, FName>& Renames, bool& bModified);
+
+	template <typename SettingsType>
+	static bool FindTagRenameConflictIn(const TMap<FGameplayTag, SettingsType>& Entries, const TMap<FName, FName>& Renames,
+		FName Property, FObservedTagRenameConflict& OutConflict)
+	{
+		TMap<FName, FName> SourceByTarget;
+		SourceByTarget.Reserve(Entries.Num());
+		for (const auto& Entry : Entries)
+		{
+			const FName Source = Entry.Key.GetTagName();
+			const FName* Destination = Renames.Find(Source);
+			const FName Target = Destination ? *Destination : Source;
+			if (const FName* Prior = SourceByTarget.Find(Target))
+			{
+				OutConflict = {Property, *Prior, Source, Target};
+				return true;
+			}
+			SourceByTarget.Add(Target, Source);
+		}
+		return false;
+	}
+
+	template <typename SettingsType>
+	int32 RekeyObservedTags(TMap<FGameplayTag, SettingsType>& Entries, const TMap<FName, FName>& Renames, bool& bModified)
+	{
+		TMap<FGameplayTag, SettingsType> Rekeyed;
+		Rekeyed.Reserve(Entries.Num());
+		int32 Moved = 0;
+		for (const auto& [Key, Settings] : Entries)
+		{
+			const FName* Destination = Renames.Find(Key.GetTagName());
+			const FGameplayTag Target = Destination ? FGameplayTag::RequestGameplayTag(*Destination, false) : Key;
+			Moved += Target != Key;
+			Rekeyed.Add(Target, Settings);
+		}
+		if (Moved > 0)
+		{
+			if (!bModified) Modify(false);
+			bModified = true;
+			Entries = MoveTemp(Rekeyed);
+		}
+		return Moved;
+	}
 
 	/**
 	 * Registration. Deferred to the tick after BeginPlay, so the owning actor finishes its own initialization - its

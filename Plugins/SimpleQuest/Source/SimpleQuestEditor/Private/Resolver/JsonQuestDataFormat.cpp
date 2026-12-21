@@ -22,6 +22,7 @@ namespace
 	{
 		switch (V.Kind)
 		{
+		case EQuestDataValueKind::Null: return MakeShared<FJsonValueNull>();
 		case EQuestDataValueKind::Empty:
 			return nullptr;   // caller OMITS the key — JSON-natural absence
 
@@ -133,6 +134,7 @@ namespace
 		FQuestDataValue V;
 		if (!Json.IsValid() || Json->IsNull())
 		{
+			V.Kind = EQuestDataValueKind::Null;
 			return V;   // Kind::Empty
 		}
 
@@ -163,37 +165,26 @@ namespace
 			// An object with "src" = an FText { ns?, key?, src }. Reassemble via the NSLOCTEXT buffer + ReadFromBuffer.
 			const TSharedPtr<FJsonObject>& Obj = Json->AsObject();
 			FString Src, Ns, Key;
+			if (!Obj->HasTypedField<EJson::String>(TEXT("src")) ||
+				(Obj->HasField(TEXT("ns")) && !Obj->HasTypedField<EJson::String>(TEXT("ns"))) ||
+				(Obj->HasField(TEXT("key")) && !Obj->HasTypedField<EJson::String>(TEXT("key"))))
+			{
+				V.Kind = EQuestDataValueKind::Invalid;
+				V.StringForm = TEXT("expected a text object with string src");
+				return V;
+			}
 			Obj->TryGetStringField(TEXT("src"), Src);
-			Obj->TryGetStringField(TEXT("ns"),  Ns);
+			Obj->TryGetStringField(TEXT("ns"), Ns);
 			Obj->TryGetStringField(TEXT("key"), Key);
-
 			V.Kind = EQuestDataValueKind::Text;
-			FString Buffer;
-			if (!Ns.IsEmpty() || !Key.IsEmpty())
-			{
-				Buffer = FString::Printf(TEXT("NSLOCTEXT(\"%s\", \"%s\", \"%s\")"), *Ns, *Key, *Src.ReplaceCharWithEscapedChar());
-			}
-			else
-			{
-				Buffer = FString::Printf(TEXT("\"%s\""), *Src.ReplaceCharWithEscapedChar());
-			}
-			const TCHAR* BufPtr = *Buffer;
-			FText Parsed;
-			if (FTextStringHelper::ReadFromBuffer(BufPtr, Parsed))
-			{
-				V.Text = Parsed;
-			}
-			else
-			{
-				V.Text = FText::FromString(Src);
-			}
+			V.Text = FText::FromString(Src);
+			if (!Key.IsEmpty()) V.Text = FText::ChangeKey(Ns,Key,V.Text);
 			return V;
 		}
 		case EJson::Number:
 			{
-				// A native JSON number -> Kind::Number, carrying its EXACT digits as the string form (TryGetString on a
-				// number value returns the source text; AsString does the same). We do NOT read AsNumber() -> that would
-				// force a double and risk precision loss. The property types it on import via ImportText, same as String.
+				// With StoreNumbersAsStrings the reader retains the original token. TryGetString on a
+				// number value returns its source text without rounding through double.
 				V.Kind = EQuestDataValueKind::Number;
 				Json->TryGetString(V.StringForm);
 				return V;
@@ -303,7 +294,7 @@ bool FJsonQuestDataFormat::ReadBundle(const TMap<FString, FString>& Files, FQues
 
 	TSharedPtr<FJsonObject> Root;
 	const TSharedRef<TJsonReader<TCHAR>> Reader = TJsonReaderFactory<TCHAR>::Create(Text);
-	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	if (!FJsonSerializer::Deserialize(Reader, Root, FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Root.IsValid())
 	{
 		UE_LOG(LogSimpleQuestResolver, Warning, TEXT("JsonQuestDataFormat: failed to parse '%s' (%d character(s))."),
 			*BundleFileName(), Text.Len());
@@ -353,6 +344,11 @@ bool FJsonQuestDataFormat::ReadBundle(const TMap<FString, FString>& Files, FQues
 						{
 							Row.Cells.Add(CellPair.Key, ParseValueFromJson(CellPair.Value));
 						}
+					}
+					// The exporter omits default cells. A declared column still carries an empty cell, as in TSV.
+					for (const FString& Column : Table.Columns)
+					{
+						if (Column != Table.KeyColumn) Row.Cells.FindOrAdd(Column);
 					}
 					Table.Rows.Add(MoveTemp(Row));
 				}

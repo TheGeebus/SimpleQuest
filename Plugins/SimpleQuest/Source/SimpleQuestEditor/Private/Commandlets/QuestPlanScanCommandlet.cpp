@@ -6,6 +6,7 @@
 #include "SimpleQuestLog.h"
 #include "Quests/QuestlineGraph.h"
 #include "Resolver/QuestDataBundle.h"
+#include "Resolver/QuestExportTransaction.h"
 #include "Resolver/QuestExportOutput.h"
 #include "Resolver/QuestImportMapping.h"
 #include "Resolver/QuestImportOperations.h"
@@ -37,6 +38,14 @@ namespace
 				UE_LOG(LogSimpleQuestResolver, Verbose, TEXT("QuestPlanScan: skipping engine scratch '%s'."), *File);
 				continue;
 			}
+			// Staging images are never independent exports.
+			const FString Parent = FPaths::GetPath(Normalized);
+			const FString Image = FPaths::GetCleanFilename(Parent);
+			FString Transaction;
+			FGuid Id;
+			if ((Image == TEXT("before") || Image == TEXT("next")) &&
+				FPaths::GetPath(Parent).Split(TEXT(".quest-"), nullptr, &Transaction, ESearchCase::IgnoreCase, ESearchDir::FromEnd) &&
+				FGuid::ParseExact(Transaction, EGuidFormats::Digits, Id)) continue;
 			Folders.Add(FPaths::GetPath(Normalized));
 		}
 		Folders.Sort();
@@ -114,11 +123,24 @@ int32 UQuestPlanScanCommandlet::Main(const FString& Params)
 	for (const FString& Folder : Folders)
 	{
 		FQuestExportMarker Marker;
-		if (!ReadQuestExportMarker(Folder, Marker))
 		{
-			UE_LOG(LogSimpleQuestResolver, Warning, TEXT("QuestPlanScan: '%s' had a marker a moment ago and does not "
-				"now. Skipped."), *Folder);
-			continue;
+			FQuestExportTransaction Publication(Folder);
+			FQuestExportTransaction::FReadView Source;
+			FString Error;
+			if (!Publication.OpenForRead(Source, Error))
+			{
+				FQuestPlanRunItem Refused;
+				Refused.Source.Folder = Folder;
+				Refused.Plan.Refusals.Add(Error);
+				Items.Add(MoveTemp(Refused));
+				continue;
+			}
+			if (!ReadQuestExportMarker(Source.MarkerFolder, Marker))
+			{
+				UE_LOG(LogSimpleQuestResolver, Warning, TEXT("QuestPlanScan: '%s' had a marker a moment ago and does not "
+					"now. Skipped."), *Folder);
+				continue;
+			}
 		}
 		// Owned is deliberately NOT consulted. It says whether an export may REPLACE this folder; reading one is
 		// something anybody may do, and a studio's own corpus declaring itself unowned is exactly who this is for.
@@ -184,7 +206,6 @@ int32 UQuestPlanScanCommandlet::Main(const FString& Params)
 		FQuestImportRequest Request;
 		Request.Endpoint = Endpoint;
 		Request.Mapping  = Mapping;
-		Request.Policies = QuestImport_ResolvePolicies(Mapping, /*bResetAbsent*/ false);
 
 		FQuestImportOutcome Outcome;
 		if (!QuestImport_RunInPlace(*Target, Request, /*bApply*/ false, Outcome))

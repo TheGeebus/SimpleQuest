@@ -4,6 +4,8 @@
 #include "Resolver/QuestDataFormatIO.h"
 
 #include "HAL/FileManager.h"
+#include "Resolver/QuestExportTransaction.h"
+#include "Misc/Crc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
@@ -45,26 +47,29 @@ namespace QuestDataFormatIO
 	{
 		OutError.Reset();
 		OutFiles.Reset();
+		FQuestExportTransaction Publication(SrcFolder);
+		FQuestExportTransaction::FReadView Source;
+		if (!Publication.OpenForRead(Source, OutError)) return false;
 
-		if (SrcFolder.IsEmpty() || !IFileManager::Get().DirectoryExists(*SrcFolder))
+		if (SrcFolder.IsEmpty() || !IFileManager::Get().DirectoryExists(*Source.MarkerFolder))
 		{
 			OutError = FString::Printf(TEXT("Source folder '%s' does not exist."), *SrcFolder);
 			return false;
 		}
 
-		TArray<FString> Found;
-		IFileManager::Get().FindFiles(Found, *(SrcFolder / FString::Printf(TEXT("*.%s"), *Extension)), true, false);
-
-		for (const FString& Name : Found)
+		TMap<FString, FString> Contents;
+		for (const auto& Pair : Source.Paths)
 		{
+			if (!FPaths::GetExtension(Pair.Key).Equals(Extension, ESearchCase::IgnoreCase)) continue;
 			FString Text;
-			if (!FFileHelper::LoadFileToString(Text, *(SrcFolder / Name)))
+			if (!FFileHelper::LoadFileToString(Text, *Pair.Value))
 			{
-				OutError = FString::Printf(TEXT("Could not read '%s'."), *(SrcFolder / Name));
+				OutError = FString::Printf(TEXT("Could not read '%s'."), *Pair.Value);
 				return false;
 			}
-			OutFiles.Add(Name, MoveTemp(Text));
+			Contents.Add(Pair.Key, MoveTemp(Text));
 		}
+		OutFiles = MoveTemp(Contents);
 		return true;
 	}
 	
@@ -79,8 +84,8 @@ namespace QuestDataFormatIO
 		{
 			// Name AND content both feed the hash: renaming a file changes what gets imported just as surely as
 			// editing one does, and a fingerprint that only covered contents would miss it.
-			Hash = HashCombine(Hash, GetTypeHash(Name));
-			Hash = HashCombine(Hash, GetTypeHash(Files[Name])); 
+			Hash = HashCombine(Hash, FCrc::StrCrc32(*Name));
+			Hash = HashCombine(Hash, FCrc::StrCrc32(*Files[Name]));
 		}
 		return Hash;
 	}

@@ -8,6 +8,7 @@
 // and the caller decides how to say them, which is what lets a panel show what a log used to be the only witness to.
 
 #include "CoreMinimal.h"
+#include "UObject/StrongObjectPtr.h"
 #include "QuestMappingSource.h"
 #include "Resolver/QuestImportMapping.h"
 #include "Resolver/QuestInPlacePlan.h"
@@ -23,8 +24,8 @@ struct FQuestImportRequest
 	/** Optional studio-shape translation. Absent means the source is already in our own shape. */
 	const UQuestImportMapping* Mapping = nullptr;
 
-	/** Resolved by the caller via QuestImport_ResolvePolicies, so it can report the mode before the run starts. */
-	FQuestAbsentPolicyResolver Policies;
+	/** Whether the caller explicitly requested Reset independently of the mapping asset. */
+	bool bResetAbsent = false;
 
 	/** Permit deletion of nodes the source no longer mentions. Ignored while planning; only an apply can delete. */
 	bool bDeleteOrphans = false;
@@ -52,6 +53,20 @@ struct FQuestImportOutcome
 	/** True when the run was asked to apply AND the plan permitted it. */
 	bool bApplied = false;
 };
+
+struct FQuestPreparedImport
+{
+	FQuestDataBundle Bundle;
+	TMap<FString, const FQuestDataRow*> NodeRowsByKey;
+};
+
+bool QuestImport_PrepareInPlace(UQuestlineGraph& Target, const FQuestImportRequest& Request,
+	FQuestPreparedImport& Prepared, FQuestImportOutcome& Out);
+bool QuestImport_MatchesPreview(const FQuestInPlacePlan& Reviewed, const FQuestInPlacePlan& Current);
+/** Replace a stale export preview and require a fresh confirmation before writing. */
+bool QuestExport_ConfirmReview(FQuestInPlacePlan& Reviewed, const FQuestInPlacePlan& Current);
+void QuestImport_ApplyInPlace(UQuestlineGraph& Target, const FQuestDataBundle& Bundle,
+	const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestImportOutcome& Out);
 
 /**
  * Read a source into a validated bundle. Shared by the in-place and fresh-create paths so the read pipeline - provider,
@@ -98,11 +113,22 @@ bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
  */
 struct FQuestCreateOutcome
 {
+	// Preserve the borrowed result for callers. Verification never publishes an
+	// asset, so the outcome itself owns the graph through the caller's last read.
+	void Adopt(TStrongObjectPtr<UQuestlineGraph>&& Result)
+	{
+		Owner = MoveTemp(Result);
+		Graph = Owner.Get();
+	}
 	UQuestlineGraph* Graph = nullptr;
 	FString AssetName;
 	FString AssetPath;
 	int32 NodeCount = 0;
 	bool bCompiled = false;
+	bool bVerifiedByNameOnly = false;
+
+private:
+	TStrongObjectPtr<UQuestlineGraph> Owner;
 };
 
 /**
@@ -120,7 +146,7 @@ bool QuestImport_CreateFromBundle(const FQuestDataBundle& Bundle,
 	const FString& AssetNameSuffix,
 	FQuestCreateOutcome& Out,
 	TArray<FString>& OutWarnings,
-	FString& OutError);
+	FString& OutError, const UQuestlineGraph* VerificationAuthor = nullptr);
 
 /** The in-place operation from an already-read bundle. QuestImport_RunInPlace is this plus the endpoint read. */
 bool QuestImport_RunInPlaceFromBundle(UQuestlineGraph& Target,

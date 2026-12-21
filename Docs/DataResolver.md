@@ -12,6 +12,10 @@ Progression data lives in `.uasset` graphs, and binary assets don't diff, don't 
 
 **In-place re-import** applies external edits to a questline that already exists. Each row is matched to its node by the row's key, not by where the row sits in the table. This is the case a real pipeline needs: a designer edits values in a spreadsheet, and each edit lands on its node in the existing asset. Node positions aren't in the tables, so the graph layout stays as you arranged it, and a blank cell keeps the node's current value unless a Mapping says otherwise.
 
+### Reconnecting custom nodes
+
+When an in-place edit creates or changes a custom node and connects a new wire to it, the planner needs the future pins at both ends. If the node can safely build pins on a temporary object without side effects, opt in with `UCLASS(meta=(QuestPreviewPins))`. Otherwise apply the property changes separately, then preview the connections with the updated pins. Editing an existing node without adding a wire does not require this opt-in.
+
 ## Nothing is written until you ask
 
 In-place re-import always produces a **plan** first - a read-only account of every node it would update, create, or orphan, every property that would change with its before and after values, and every wire it would add or remove. Applying is a separate, deliberate step.

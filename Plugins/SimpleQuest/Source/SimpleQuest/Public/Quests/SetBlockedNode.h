@@ -28,5 +28,6 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	bool bAlsoDeactivateTargets = false;
 
+	virtual bool ForwardsImmediately() const override { return true; }
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 };

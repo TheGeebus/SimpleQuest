@@ -59,6 +59,8 @@ FString ResolveQuestLevelToGuid(const FString& LevelName, const TMap<FString, FS
  */
 bool IsQuestInstancedBearing(const FProperty* Prop);
 
+FString ExportQuestChildMapKey(const FProperty& KeyProperty, const void* Key);
+
 /**
  * One child the instanced walk found. Two shapes, because two things are authored in place: a UObject subobject
  * (a reward) and the contents of a struct - an FInstancedStruct's (a generic reward's payload) or a plain struct that
@@ -101,7 +103,7 @@ void ForEachQuestInstancedChild(
 	int32 ArrayOrdinal = INDEX_NONE);
 
 /** Wire-edge verb for a source pin category. Every edge is written output->input, and the verbs read true in that direction. */
-FString QuestEdgeVerb(FName PinCategory);
+FString QuestEdgeVerb(FName PinCategory, FName TargetCategory = NAME_None);
 
 /**
  * Knot-collapsed wire edges leaving one node, appended to OutEdges. Every output pin's terminals via the traversal policy's
@@ -112,6 +114,8 @@ FString QuestEdgeVerb(FName PinCategory);
  * edges exactly as the writer does, or the two disagree about wiring that never changed.
  */
 void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraphTraversalPolicy& Policy, TArray<FQuestDataEdge>& OutEdges);
+
+FString QuestWireIdentity(const FQuestDataEdge& Edge);
 
 /**
  * Which wire edges would a re-import add, and which would it remove? Both sides are canonicalized through the key index
@@ -128,5 +132,7 @@ void CompareQuestEdges(
     const TMap<FString, FString>& GuidByKey,
     const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid,
     TArray<FQuestDataEdge>& OutAdded,
-    TArray<FQuestDataEdge>& OutRemoved);
+    TArray<FQuestDataEdge>& OutRemoved,
+    const TMap<FString, UQuestlineNodeBase*>* IncomingPinLayouts = nullptr,
+    TArray<FString>* OutRefusals = nullptr);
 

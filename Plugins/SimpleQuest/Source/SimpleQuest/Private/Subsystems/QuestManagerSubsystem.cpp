@@ -806,6 +806,45 @@ void UQuestManagerSubsystem::ResetQuestRunState(FGameplayTag QuestTag)
     }
 }
 
+// Synchronous dispatch frames are scoped to this manager. Ending one run revokes all
+// nested callers from its instance set, without cancelling a sibling or a subsequent start.
+struct UQuestManagerSubsystem::FContinuation
+{
+    UQuestManagerSubsystem& Manager;
+    TWeakObjectPtr<UObject> Owner;
+    FContinuation* Previous;
+    TGuardValue<FContinuation*> Scope;
+
+    FContinuation(UQuestManagerSubsystem& InManager, UObject* Source)
+        : Manager(InManager), Owner(Source), Previous(Manager.ActiveDispatch), Scope(Manager.ActiveDispatch, this)
+    {}
+
+    bool IsCurrent() const { return Owner.IsValid(); }
+
+    template <typename Range, typename Action>
+    bool Visit(const Range& Targets, Action&& Invoke) const
+    {
+        if (!IsCurrent()) return false;
+        for (const auto& Target : Targets)
+        {
+            Invoke(Target);
+            if (!IsCurrent()) return false;
+        }
+        return true;
+    }
+
+    template <typename Range>
+    bool Deactivate(const Range& Targets, EDeactivationSource Source = EDeactivationSource::Internal) const
+    {
+        return Visit(Targets, [&](FName Target)
+        {
+            const auto Canonical = Manager.ResolveToCanonicalTag(FGameplayTag::RequestGameplayTag(Target, false));
+            if (Canonical.IsValid()) Manager.SetQuestDeactivated(Canonical, Source);
+            else UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("Unresolved deactivation target '%s'"), *Target.ToString());
+        });
+    }
+};
+
 void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 {
     if (!Graph) return;
@@ -842,7 +881,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
     TArray<FGameplayTag> IdentityTags;
     if (IdentityTag.IsValid()) IdentityTags.Add(IdentityTag);
 
-    const FQuestRunTeardownTally Tally = TearDownRun(Instances, IdentityTags, true);
+    const FQuestRunTeardownTally Tally = TearDownRun(Instances, IdentityTags, true, Graph);
     UE_LOG(LogSimpleQuestActivation, Log,
         TEXT("EndQuestlineRun: '%s' - ended %d lifecycle(s), released %d objective(s), disarmed %d armed node(s), dropped %d parked ")
         TEXT("activation(s) and %d hold(s), cleared %d leftover fact(s). History kept: Started, Completed, and the resolution registry."),
@@ -856,7 +895,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 
     // The run is over; whether the questline can START again is its own setting, not this call's. Said here, where the
     // designer acted, and not only in the skip line a later Start Questline prints.
-    if (Graph->GetResettableReplay() != EResettableReplay::Enabled && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
+    if (!Graph->IsCompiledResettableReplay() && FQuestLifecycleQuery::IsStarted(WorldState, IdentityTag))
     {
         UE_LOG(LogSimpleQuestActivation, Log,
             TEXT("EndQuestlineRun: '%s' has Resettable Replay off, so a later Start Questline will skip it as already started. ")
@@ -938,7 +977,7 @@ void UQuestManagerSubsystem::HandleSnapshotApplied()
     }
 }
 
-UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish)
+UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish, UQuestlineGraph* Root)
 {
     FQuestRunTeardownTally Tally;
 
@@ -946,6 +985,15 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
     for (const UQuestNodeBase* Instance : Instances)
     {
         if (Instance) RunInstances.Add(Instance);
+    }
+
+    // Invalidate before the first teardown callback can start a replacement run on the same nodes.
+    for (FContinuation* Frame = ActiveDispatch; Frame; Frame = Frame->Previous)
+    {
+        if (!Root || Frame->Owner.Get() == Root || RunInstances.Contains(Cast<UQuestNodeBase>(Frame->Owner.Get())))
+        {
+            Frame->Owner.Reset();
+        }
     }
 
     // 1. PARKED ACTIVATIONS FIRST. Dropping a hold replays the whole parked queue (step 6), so an activation parked on this
@@ -1188,9 +1236,9 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     // fires exactly once per session and then stops, with only this log line to say so.
     const bool bAlreadyStarted = QuestlineTag.IsValid() && FQuestLifecycleQuery::IsStarted(WorldState, QuestlineTag);
     const bool bCurrentlyLive  = QuestlineTag.IsValid() && FQuestLifecycleQuery::IsLive(WorldState, QuestlineTag);
-    const bool bAuthoredReplay = Graph->GetResettableReplay() == EResettableReplay::Enabled;
+    const bool bPublishedReplay = Graph->IsCompiledResettableReplay();
 
-    if (bAlreadyStarted && !(bAuthoredReplay && !bCurrentlyLive))
+    if (bAlreadyStarted && !(bPublishedReplay && !bCurrentlyLive))
     {
         UE_LOG(LogSimpleQuestActivation, Log,
             TEXT("ActivateQuestlineGraph: '%s' already started (running or restored from a save) - skipping fresh activation. ")
@@ -1231,7 +1279,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     // runs again so gates wired from it re-gate honestly. Inner nodes need no explicit walk - each resets itself as the
     // inward cascade reaches it, exactly as ActivateNodeByTag does. The append-only Started and Completed anchors are
     // never touched; only the clearable projection. ResetQuestRunState no-ops on a Live quest as a second guard.
-    if (bAlreadyStarted && bAuthoredReplay)
+    if (bAlreadyStarted && bPublishedReplay)
     {
         ResetQuestRunState(QuestlineTag);
         UE_LOG(LogSimpleQuestActivation, Verbose,
@@ -1242,7 +1290,9 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     ActivatingGraphPaths.Add(GraphPath);
     ON_SCOPE_EXIT { ActivatingGraphPaths.Remove(GraphPath); };
 
+    FContinuation Operation(*this, Graph);
     RegisterQuestlineGraph(Graph);
+    if (!Operation.IsCurrent()) return;
 
     // Asset-level activation publish on the questline's own tag channel. Symmetric with PublishGraphResolutions's
     // close-out publish. Payload carries the questline's identity + forwards Instigator / CustomData from the caller's
@@ -1259,6 +1309,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             QuestSignalSubsystem->PublishMessage<FQuestActivatedEvent>(
                 QuestlineTag,
                 FQuestActivatedEvent(QuestlineTag, Payload, FQuestPrereqStatus{}));
+            if (!Operation.IsCurrent()) return;
 
             // Asset-level Started publish - parallel to the Activated above. For asset-level, scope entry IS the
             // Live transition (assets don't go through a giver gate), so Activated and Started fire together
@@ -1267,6 +1318,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             QuestSignalSubsystem->PublishMessage<FQuestStartedEvent>(
                 QuestlineTag,
                 FQuestStartedEvent(QuestlineTag, Payload, nullptr));
+            if (!Operation.IsCurrent()) return;
 
             // Clear a stale Deactivated before writing Live, mirroring what ActivateNodeByTag does for nodes: a
             // questline that was torn down and is being started again is re-entering, not resuming. Without this the
@@ -1278,6 +1330,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             if (WorldState)
             {
                 RemoveStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Deactivated);
+                if (!Operation.IsCurrent()) return;
             }
 
             // Asset-level Live fact write - symmetric with PublishGraphResolutions's Completed fact write at
@@ -1286,7 +1339,9 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             // (matching the close-out pattern) to handle alias forms; for top-level asset tags this is
             // effectively a single-tag write.
             AddStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Live);
+            if (!Operation.IsCurrent()) return;
             MarkQuestStarted(QuestlineTag);
+            if (!Operation.IsCurrent()) return;
 
             // Asset-level ENTRY record - the registry twin of the Started anchor written just above. A questline
             // started on its own is entered exactly as a node is, at a time and by somebody, and until this existed
@@ -1337,7 +1392,9 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
         Params.CustomData.IsValid() ? TEXT("populated") : TEXT("empty"),
         Params.Instigator.IsValid() ? *Params.Instigator->GetName() : TEXT("null"));
 
-    for (const FName& EntryTagName : Graph->GetEntryNodeTags())
+    // Root and nested entries both close their old targets before starting the new ones.
+    if (!Operation.Deactivate(Graph->GetEntryDeactivateNodeTags())) return;
+    Operation.Visit(Graph->GetEntryNodeTags(), [&](FName EntryTagName)
     {
         // Mirror of HandleActivationRequest / HandleGiveQuestEvent: stash Params on each entry Step's
         // PendingActivationContext before activation, so ActivateInternal merges them with the Step's authored
@@ -1353,7 +1410,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
         }
 
         ActivateNodeByTag(EntryTagName, EQuestActivationProvenance::InitialEntry);
-    }
+    });
 }
 
 void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
@@ -1783,6 +1840,8 @@ void UQuestManagerSubsystem::UnwireStepTriggerSubscriptions(FGameplayTag StepTag
 void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplayTag InContextualTag)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(UQuestManagerSubsystem_HandleOnNodeStarted);
+    if (!Node) return;
+    FContinuation Operation(*this, Node);
 
     if (Node->GetContextualTag().IsValid() && Node->IsStepNode())
     {
@@ -1791,6 +1850,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
         // FQuestStartedEvent below so subscribers see the activation, just without an accompanying intrinsic Live
         // fact write. The Live fact arrives later when an inner Step activates and walks up.
         SetQuestLive(Node->GetContextualTag());
+        if (!Operation.IsCurrent()) return;
     }
     if (QuestSignalSubsystem)
     {
@@ -1829,13 +1889,16 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                 // PrereqStatus carries the satisfied = true semantics. Adopters can still call
                 // QuestStateSubsystem::QueryQuestActivationBlockers if they want the live snapshot.
                 FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestActivatedEvent(Node->GetContextualTag(), Context, FQuestPrereqStatus{}));
+                if (!Operation.IsCurrent()) return;
             }
             FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestStartedEvent(Node->GetContextualTag(), Context, GiverActor));
+            if (!Operation.IsCurrent()) return;
             
             // Durable Started anchor on scope entry. Writing the anchor here - where the Started event already fires -
             // lets catch-up (which keys Activated/Started replay on Started) reconstruct an entered-but-never-Live
             // container. Idempotent: SetQuestLive's later call no-ops on it.
             MarkQuestStarted(Node->GetContextualTag());
+            if (!Operation.IsCurrent()) return;
         }
         else
         {
@@ -1920,11 +1983,12 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
         };
 
         // Always-activate Any-Outcome entries. Fire ONCE per OnNodeStarted, not per cascade.
-        for (const FName& StepTag : QuestNode->GetEntryStepTags())
+        if (!Operation.Deactivate(QuestNode->GetEntryDeactivateTags())) return;
+        if (!Operation.Visit(QuestNode->GetEntryStepTags(), [&](FName StepTag)
         {
             StampWithParams(StepTag, FirstCascade, AnyOutcomeChain);
             ActivateNodeByTag(StepTag, EQuestActivationProvenance::ChainCascade);
-        }
+        })) return;
 
         // Per-cascade outcome-specific routing. Each queued cascade fires its own entry routes - this is the
         // path that fan-in convergence patterns rely on (Q1's Victory and Q2's Defeat both routing into separate
@@ -1959,6 +2023,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                     CascadeContext.IncomingParams,
                     IncomingSourceTag,
                     CascadeContext.IncomingParams.OriginatingEventID);
+                if (!Operation.IsCurrent()) return;
                 UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleOnNodeStarted: recorded entry for '%s' source='%s' outcome='%s' provenance=%s path='%s'"),
                     *QuestNode->GetContextualTag().ToString(),
                     *CascadeContext.IncomingParams.OriginTag.ToString(),
@@ -1974,38 +2039,15 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                 InnerForwardChain.Add(QuestNode->GetContextualTag());
             }
 
-            // Outcome-specific, source-filtered entries.
-            if (IncomingOutcomeTag.IsValid())
+            TArray<FName> ActivateTargets;
+            TArray<FName> TargetsToDeactivate;
+            QuestNode->CollectEntryTargets(IncomingOutcomeTag, IncomingSourceTag, ActivateTargets, TargetsToDeactivate);
+            if (!Operation.Deactivate(TargetsToDeactivate)) return;
+            if (!Operation.Visit(ActivateTargets, [&](FName Target)
             {
-                if (const FQuestEntryRouteList* RouteList = QuestNode->GetEntryStepTagsByPath().Find(IncomingOutcomeTag.GetTagName()))
-                {
-                    for (const FQuestEntryDestination& Entry : RouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
-            }
-
-            // Any-outcome-from-source entries - bucket keyed by invalid FGameplayTag. Fires when the incoming
-            // source matches, regardless of which specific outcome triggered entry.
-            if (IncomingSourceTag != NAME_None)
-            {
-                if (const FQuestEntryRouteList* AnyRouteList = QuestNode->GetEntryStepTagsByPath().Find(NAME_None))
-                {
-                    for (const FQuestEntryDestination& Entry : AnyRouteList->Destinations)
-                    {
-                        if (Entry.SourceFilter == IncomingSourceTag)
-                        {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
-                        }
-                    }
-                }
-            }
+                StampWithParams(Target, CascadeContext, InnerForwardChain);
+                ActivateNodeByTag(Target, EQuestActivationProvenance::ChainCascade);
+            })) return;
         }
     }
 }
@@ -2038,6 +2080,7 @@ void UQuestManagerSubsystem::HandleProgressRefusedForRecord(FGameplayTag Channel
 void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
 {
     if (!Node) return;
+    FContinuation Operation(*this, Node);
 
     UE_LOG(LogSimpleQuestActivation, Verbose,
         TEXT("HandleOnNodeForwardActivated: '%s' - %d boundary completion(s), %d resolved graph(s), %d next node(s), %d to deactivate"),
@@ -2067,55 +2110,24 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
     // the wrapper's full outcome chain fires (including loop-back wires) - symmetric with ChainToNextNodes's
     // FireBoundaryCompletion lambda. Empty when the utility's forward output doesn't cross a wrapper Exit
     // (the common mid-graph utility chaining case).
-    for (const FQuestBoundaryCompletion& BC : Node->GetBoundaryCompletionsOnForward())
+    if (!Operation.Visit(Node->GetBoundaryCompletionsOnForward(), [&](const FQuestBoundaryCompletion& BC)
     {
-        UE_LOG(LogSimpleQuestActivation, Verbose,
-            TEXT("HandleOnNodeForwardActivated: firing boundary completion '%s' outcome='%s' (from utility '%s')"),
-            *BC.WrapperTagName.ToString(),
-            *BC.OutcomeTag.ToString(),
-            *Node->GetContextualTag().ToString());
-
         FireWrapperBoundaryCompletion(BC, InheritedEventID, Node->PendingActivationContext.IncomingParams);
-    }
+    })) return;
+    if (!Operation.Deactivate(Node->GetNextNodesToDeactivateOnForward())) return;
 
-    // Thread the source utility node's PendingActivationContext onto each downstream destination so any payload
-    // that arrived at the utility (via signal-driven self-stamp on UActivationGroupListenerNode, cascade, or direct
-    // upstream stamp) propagates through the forward chain. Mirrors ChainToNextNodes::StampAndActivate. Identity
-    // for utility nodes that don't carry payload (SetBlocked / ClearBlocked) - those fields stay zero-init either
-    // way so the stamp is a harmless overwrite. OriginatingEventID rides through this wholesale copy.
-
-    // Forward-path teardown, and it runs BEFORE the activation loop below on purpose. A utility that closes one
-    // route and opens another - the Activation Group Exit case - means the opening to be the end state, and a
-    // deactivation cascade (NextNodesToDeactivateOnDeactivation on each target) can reach nodes the activation
-    // loop is about to start. Tearing down first and starting second leaves what the author drew; the other order
-    // can silently undo the activation and leave the graph with nothing live.
-    // Mirrors CascadeDeactivation's DeactivateEach: each compile-time FName is in the source node's compile
-    // perspective, so it resolves to canonical before SetQuestDeactivated, whose visited guard breaks cycles.
-    for (const FName& Tag : Node->GetNextNodesToDeactivateOnForward())
-    {
-        const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
-        const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
-        if (!CanonicalTarget.IsValid())
-        {
-            UE_LOG(LogSimpleQuestActivation, Warning,
-                TEXT("HandleOnNodeForwardActivated: '%s' - forward deactivation target '%s' resolved to no canonical tag; skipped"),
-                *Node->GetContextualTag().ToString(), *Tag.ToString());
-            continue;
-        }
-        UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleOnNodeForwardActivated: '%s' deactivating '%s'"),
-            *Node->GetContextualTag().ToString(), *CanonicalTarget.ToString());
-        SetQuestDeactivated(CanonicalTarget, EDeactivationSource::Internal);
-    }
-
-    for (const FName& Tag : Node->GetNextNodesOnForward())
+    Operation.Visit(Node->GetNextNodesOnForward(), [&](FName Tag)
     {
         if (UQuestNodeBase* DestInstance = LoadedNodeInstances.FindRef(Tag))
         {
             DestInstance->PendingActivationContext = Node->PendingActivationContext;
         }
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade);
-    }
+        const auto& ForwardContext = Node->PendingActivationContext;
+        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade, ForwardContext.IncomingOutcomeTag,
+            ForwardContext.IncomingParams.OriginTag.GetTagName());
+    });
 }
+
 
 // -------------------------------------------------------------------------------------------------
 // Advancement holds
@@ -2804,6 +2816,7 @@ double UQuestManagerSubsystem::QuestNow() const
 void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward)
 {
     if (!Node) return;
+    FContinuation Operation(*this, Node);
 
     TRACE_CPUPROFILER_EVENT_SCOPE(UQuestManagerSubsystem_ChainToNextNodes);
 
@@ -2848,10 +2861,12 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     if (Node->GetContextualTag().IsValid())
     {
         SetQuestResolved(Node->GetContextualTag(), OutcomeTag, ResolvedPath, EQuestResolutionSource::Graph, OriginatingEventID);
+        if (!Operation.IsCurrent()) return;
         UnwireStepTriggerSubscriptions(Node->GetContextualTag());
     }
 
     PublishQuestEndedEvent(Node, OutcomeTag, EQuestResolutionSource::Graph, FQuestEventPayload(), InheritedForward);
+    if (!Operation.IsCurrent()) return;
 
     /**
      * Thread this node's compiled ContextualTag (as FName) forward as IncomingSourceTag so any Quest destination in the next layer
@@ -2909,53 +2924,26 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     // resolves, stop that node." Ordered ahead of the chain below so a completion that closes one branch and opens
     // another leaves the board clear before the new content arrives. SetQuestDeactivated's cascade-visited guard
     // makes a destination named by both the path and the Any-Outcome route a no-op the second time.
-    auto DeactivateEach = [this](const auto& TagNames)
-    {
-        for (const FName& Tag : TagNames)
-        {
-            const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
-            const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
-            if (CanonicalTarget.IsValid()) SetQuestDeactivated(CanonicalTarget, EDeactivationSource::Internal);
-        }
-    };
+    if (const auto* Path = Node->GetNextNodesToDeactivateByPath().Find(ResolvedPath))
+        if (!Operation.Deactivate(Path->NodeTags)) return;
+    if (!Operation.Deactivate(Node->GetNextNodesToDeactivateOnAnyOutcome())) return;
 
-    if (const FQuestNodeTagList* PathDeactivations = Node->GetNextNodesToDeactivateByPath().Find(ResolvedPath))
+    // An inner Entry can end the run synchronously. Its callers must also stop
+    // before publishing a boundary, a sibling target or the Any Outcome branch.
+    const auto Dispatch = [&](const auto& Resolutions, const auto& Boundaries, const auto& Targets)
     {
-        DeactivateEach(PathDeactivations->NodeTags);
-    }
-    DeactivateEach(Node->GetNextNodesToDeactivateOnAnyOutcome());
-
-    // Named-outcome path. PublishGraphResolutions fires unconditionally for the path's ExitedGraphTags - the
-    // earlier BC-empty gate was based on the premise that the wrapper's alias-publish would cover the inner
-    // asset's identity, but LinkedQuestline wrappers carry no alias to the inner asset identity in the current
-    // compile model (the wrapper sits at the outer compile level with empty AssetScopedAliasPrefixes). Each
-    // ChainToNextNodes layer publishes its own compile-context asset identity (Step → inner asset, wrapper →
-    // outer asset); the inner-first cascade ordering invariant is preserved by the natural top-down call order.
-    // Boundary completions fire next so wrapper Path facts exist before destination prereq evaluation runs;
-    // direct downstream destinations activate last.
-    if (const FQuestPathNodeList* PathList = Node->GetNextNodesByPath().Find(ResolvedPath))
-    {
-        PublishGraphResolutions(PathList->ResolvedGraphs, EQuestResolutionSource::Graph, ForwardPayload);
-        for (const FQuestBoundaryCompletion& BC : PathList->BoundaryCompletions)
+        if (!Operation.IsCurrent()) return;
+        PublishGraphResolutions(Resolutions, EQuestResolutionSource::Graph, ForwardPayload);
+        if (!Operation.Visit(Boundaries, [&](const FQuestBoundaryCompletion& BC)
         {
             FireWrapperBoundaryCompletion(BC, OriginatingEventID, ForwardPayload);
-        }
-        for (const FName& Tag : PathList->NodeTags)
-        {
-            StampAndActivate(Tag);
-        }
-    }
-
-    // Any-outcome path: same unconditional PublishGraphResolutions as the named-outcome branch.
-    PublishGraphResolutions(Node->GetResolvedGraphsOnAnyOutcome(), EQuestResolutionSource::Graph, ForwardPayload);
-    for (const FQuestBoundaryCompletion& BC : Node->GetBoundaryCompletionsOnAnyOutcome())
-    {
-        FireWrapperBoundaryCompletion(BC, OriginatingEventID, ForwardPayload);
-    }
-    for (const FName& Tag : Node->GetNextNodesOnAnyOutcome())
-    {
-        StampAndActivate(Tag);
-    }
+        })) return;
+        Operation.Visit(Targets, StampAndActivate);
+    };
+    if (const auto* Path = Node->GetNextNodesByPath().Find(ResolvedPath))
+        Dispatch(Path->ResolvedGraphs, Path->BoundaryCompletions, Path->NodeTags);
+    if (!Operation.IsCurrent()) return;
+    Dispatch(Node->GetResolvedGraphsOnAnyOutcome(), Node->GetBoundaryCompletionsOnAnyOutcome(), Node->GetNextNodesOnAnyOutcome());
 }
 
 TArray<FQuestRewardPreview> UQuestManagerSubsystem::ResolveAdvertisedRewards(FGameplayTag ContentTag, FName PathIdentity, AActor* Viewer, bool bIncludeAnyOutcome) const

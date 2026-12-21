@@ -29,6 +29,10 @@ protected:
 	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
 	TArray<FName> EntryStepTags;
 
+	/** Targets to deactivate when the ordinary Entered output fires. */
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	TArray<FName> EntryDeactivateTags;
+
 	/**
 	 * Per-path, source-filtered entry routing. When this quest is entered via a specific completion path identity from a
 	 * specific source, each FQuestEntryDestination in the matching list fires only if its SourceFilter matches the
@@ -58,6 +62,10 @@ protected:
 	 */
 	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
 	TMap<FName, FQuestReachableSteps> ReachableStepsByActivatePin;
+
+	/** Reachability from each destination, shared by arrivals that select different routes. */
+	UPROPERTY()
+	TMap<FName, FQuestReachableSteps> ReachableStepsByEntryTarget;
 	
 	/**
 	 * Per-cascade activation snapshots. Each call to UQuestManagerSubsystem::ActivateNodeByTag for this Quest
@@ -97,6 +105,9 @@ protected:
 
 public:
 	FORCEINLINE const TArray<FName>& GetEntryStepTags() const { return EntryStepTags; }
+	const TArray<FName>& GetEntryDeactivateTags() const { return EntryDeactivateTags; }
+	void CollectEntryTargets(FGameplayTag Outcome, FName Source, TArray<FName>& Activate, TArray<FName>& Deactivate) const;
+	TArray<FGameplayTag> GetReachableStepsForEntry(FGameplayTag Outcome, FName Source) const;
 	FORCEINLINE const TMap<FName, FQuestEntryRouteList>& GetEntryStepTagsByPath() const { return EntryStepTagsByPath; }
 	FORCEINLINE const TArray<FGameplayTag>& GetInnerStepTags() const { return InnerStepTags; }
 	FORCEINLINE const TMap<FName, FQuestReachableSteps>& GetReachableStepsByActivatePin() const { return ReachableStepsByActivatePin; }

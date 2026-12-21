@@ -129,6 +129,15 @@ struct SIMPLEQUEST_API FPrerequisiteExpressionNode
 	UPROPERTY() bool bResettableRead = false;
 
 	UPROPERTY() TArray<int32> ChildIndices;
+
+	/** Optional source for an Entry leaf, using the same routing identity recorded with the arrival. */
+	UPROPERTY() FName LeafEntrySource;
+
+#if WITH_EDITORONLY_DATA
+	/** The compiler binds this name with the candidate's registered tags before publication. */
+	UPROPERTY(Transient) FName PendingQuestTagName;
+	UPROPERTY(Transient) FName PendingFactTagName;
+#endif
 };
 
 
@@ -287,6 +296,7 @@ struct SIMPLEQUEST_API FPrerequisiteExpression
 	int32 AddResolutionLeaf(FName NodeTagName, const FGameplayTag& OutcomeTag);
 	int32 AddPathLeaf(FName NodeTagName, FName PathIdentity, bool bResettable = false);
 	int32 AddEntryLeaf(FName NodeTagName, const FGameplayTag& OutcomeTag);
+	int32 AddEntryLeafFromSource(FName NodeTagName, const FGameplayTag& OutcomeTag, FName EntrySource);
 	int32 AddOutcomeLeaf(const FGameplayTag& OutcomeTag);
 	int32 AddCombinator(EPrerequisiteExpressionType Type);  // expects And or Or; child indices wired by caller
 	int32 AddNot();                                         // child index wired by caller via AddCombinatorChild

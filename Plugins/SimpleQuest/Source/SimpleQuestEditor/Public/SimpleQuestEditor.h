@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include "Containers/Ticker.h"
 #include "CoreMinimal.h"
 #include "ISimpleQuestEditorModule.h"
+#include "Utilities/QuestlineGraphTraversalPolicy.h"
 #include "Modules/ModuleInterface.h"
 #include "NativeGameplayTags.h"
 
@@ -28,7 +30,14 @@ public:
 	virtual void UnregisterCompilerFactory() override;
 	virtual TUniquePtr<FQuestlineGraphCompiler> CreateCompiler() const override;
 	virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) override;
+	/** Makes compiled names available to native transaction records before post-undo graph reconciliation. */
+	void RegisterTagsForUndoRedo(const TSet<FName>& TagNames);
+	virtual void RecordCompiledTagRenames(UQuestlineGraph& Graph, const TMap<FName, FName>& Renames) override;
+	virtual bool HasPendingTagRenameSource(FName Tag) const override;
+	virtual bool IsTagRenameAwaitingPublication(const UQuestlineGraph& Graph, FName CurrentName) const override;
 	virtual void BeginCompileBatch() override;
+	virtual bool BeginStandaloneCompileBatch() override;
+	virtual void BeginSaveCompileBatch() override;
 	virtual void EndCompileBatch() override;
 	TMap<FString, TArray<FName>> CompiledTagRegistry; // keyed by graph package path
 	
@@ -86,7 +95,51 @@ public:
 	FSimpleMulticastDelegate& OnCompiledTagsRegistered() { return CompiledTagsRegisteredDelegate; }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	void BeginPublicationTest(class FAutomationTestBase* Test);
+	void EndPublicationTest(class FAutomationTestBase* Test);
+	TUniqueFunction<void()> RestorePublication;
+#endif
 	TSharedPtr<FQuestlineGraphAssetTypeActions> QuestlineGraphAssetTypeActions;
+
+	/** Renames from an in-memory compile whose package has yet to save successfully. */
+	TMap<TWeakObjectPtr<UQuestlineGraph>, TMap<FName, FName>> UnsavedTagRenames;
+	struct FSavedQuestCompilation
+	{
+		TArray<FName> Tags;
+		FString DisplayID;
+		TArray<FString> DisplayRecords;
+	};
+	TMap<FString, FSavedQuestCompilation> SavedQuestCompilations;
+
+	/** Candidate tags needed by the working editor graph, excluded from the generated INI until save success. */
+	TMap<FString, TArray<FName>> UnpublishedTagsByPackage;
+	struct FPendingTagRename
+	{
+		TWeakObjectPtr<UQuestlineGraph> Graph;
+		FGuid PlacementGuid;
+		FName Destination;
+		TSharedPtr<struct FQuestTagRedirectTransaction> Transaction;
+		bool IsCurrent(FName Source) const;
+	};
+	TMap<FName, FPendingTagRename> PendingRedirectWrites;
+	TSet<FName> BatchTagRenameSources;
+	TSet<FName> AttemptedTagRenameRetries;
+	TSharedPtr<struct FQuestTagRedirectTransaction> BatchRenameTransaction;
+	void QueueTagRenames(UQuestlineGraph& Graph, const TMap<FName, FName>& Renames, bool bPartOfCompile);
+	void PublishTagRenames(const TMap<FName, FName>& Renames, const TSharedPtr<FQuestTagRedirectTransaction>& Transaction, bool bLate);
+	void FlushTagRenames();
+	void OnQuestUndoRedo();
+	FTSTicker::FDelegateHandle SavedCompilationTicker;
+	FTSTicker::FDelegateHandle RenameRecoveryTicker;
+	void BeforeAssetSave(UObject* Asset, class FObjectPreSaveContext Context);
+	bool RecoverSavedRenames(float);
+	FDelegateHandle TagReferencePreSaveHandle;
+	FDelegateHandle TagReferenceAssetLoadedHandle;
+	TArray<FName> UndoRedoTagNames;
+	void OnQuestPackageSaved(const FString& Filename, UPackage* Package, class FObjectPostSaveContext Context);
+	bool FlushSavedCompilations(float DeltaTime);
+	void ApplySavedCompilations();
 
 	/**
 	 * Every other SimpleQuest asset's browser identity, registered together and unregistered together so the two
@@ -99,6 +152,7 @@ private:
 	TSharedPtr<FSlateStyleSet> StyleSet;
 	
 	FQuestlineCompilerFactoryDelegate CompilerFactory;
+
 	
 	TArray<TUniquePtr<FNativeGameplayTag>> CompiledNativeTags;
 
@@ -126,24 +180,6 @@ private:
 	 */
 	void ReconcileGeneratedDataAgainstAssets();
 	
-	/**
-	 * Bound to FCoreUObjectDelegates::OnAssetLoaded in StartupModule. When any asset loads, scans it for top-level FGameplayTag /
-	 * FGameplayTagContainer UPROPERTYs whose stored FName matches a NewTagName on the active redirect map. A match indicates the
-	 * field MAY have been transparently rewritten by FGameplayTag::PostSerialize during deserialization - the asset's disk bytes
-	 * still reference the OldTagName, and UE doesn't mark the asset dirty for that hidden rewrite. Marking dirty here surfaces the
-	 * asset in the Content Browser so Save All persists the healed value and the redirect can later be cleaned up without orphaning
-	 * unloaded-at-rename-time assets.
-	 *
-	 * Inspection target depends on asset class: UBlueprint loads expose their FGameplayTag fields on the generated-class CDO; other
-	 * asset types (UDataAsset, UDataTable, adopter custom asset classes) hold their fields on the asset object itself. The dirty
-	 * mark always goes on the loaded asset (the thing UE will serialize), regardless of where the matching field lived.
-	 *
-	 * Heuristic accepts false positives - an asset whose FGameplayTag was already at the redirect's NewTagName on disk gets a no-op
-	 * save, which UE handles cleanly.
-	 */
-	void MarkDirtyOnRedirectedTagLoad(UObject* LoadedAsset);
-	FDelegateHandle OnAssetLoadedHandle;
-
 	/**
 	 * Bound to USimpleQuestSettings::OnPickerCategoriesChanged in StartupModule. Walks every open Blueprint
 	 * editor and calls ReconstructNode on K2 nodes whose pickers consult the changed settings, so existing
@@ -199,6 +235,7 @@ private:
 	TMap<FString, TArray<FString>> PendingDisplaySections;
 
 	bool bBatchActive = false;
+	bool bWaitForPackageSave = false;
 	bool bBatchHasStaleTags = false;
 	bool bBatchAddedNewTag = false;
 };

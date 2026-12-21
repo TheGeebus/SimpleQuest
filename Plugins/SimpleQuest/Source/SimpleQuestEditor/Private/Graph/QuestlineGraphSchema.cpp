@@ -4,6 +4,8 @@
 #include "Graph/QuestlineGraphSchema.h"
 #include "Graph/QuestlineDrawingPolicyMixin.h"
 #include "BlueprintConnectionDrawingPolicy.h"
+#include "Graph/QuestTopology.h"
+#include "ISimpleQuestEditorModule.h"
 #include "Nodes/QuestlineNode_Entry.h"
 #include "Nodes/QuestlineNode_Knot.h"
 #include "Nodes/QuestlineNode_Quest.h"
@@ -226,7 +228,6 @@ TSharedPtr<FGraphPanelPinConnectionFactory> UQuestlineGraphSchema::MakeQuestline
  *---------------------------------------------------------------------------------------------------------*/
 
 UQuestlineGraphSchema::UQuestlineGraphSchema()
-	: TraversalPolicy(MakeUnique<FQuestlineGraphTraversalPolicy>())
 {
 }
 
@@ -439,7 +440,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 	const bool bInputIsPrereq  = (InputPin->PinType.PinCategory  == TEXT("QuestPrerequisite"));
 
 	// A QuestPrerequisite input pin may only carry one wire
-	if (bInputIsPrereq && InputPin->Direction == EGPD_Input && InputPin->LinkedTo.Num() > 0)
+	if (QuestTopology::ExceedsDefaultCapacity(*InputPin, InputPin->LinkedTo.Num() + 1))
 	{
 		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrerequisiteSingleInput",
 			"This prerequisite input already has a connection. Use an AND or OR node to combine conditions."));
@@ -478,7 +479,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 	// Prereq output to non-prereq input: only the Prerequisites pin on a content node
 	if (bOutputIsPrereq)
 	{
-		if (UQuestlineNodeBase::GetPinRoleOf(InputPin) == EQuestPinRole::PrereqIn && TraversalPolicy->IsContentNode(InputNode))
+		if (UQuestlineNodeBase::GetPinRoleOf(InputPin) == EQuestPinRole::PrereqIn && ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode))
 		{
 			// Check self-prerequisite: does this expression reference the target node's own outcomes?
 			TSet<const UEdGraphPin*> LeafSources;
@@ -502,7 +503,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 	// Non-prereq output to prereq input: only Quest outcome pins
 	const bool bIsQuestOutcome = OutputPin->PinType.PinCategory == TEXT("QuestOutcome")	|| IsAnyOutcomeSource(OutputPin);
 
-	if (bIsQuestOutcome && (TraversalPolicy->IsContentNode(OutputNode) || Cast<const UQuestlineNode_Entry>(OutputNode)))
+	if (bIsQuestOutcome && (ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(OutputNode) || Cast<const UQuestlineNode_Entry>(OutputNode)))
 	{
 		if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestDeactivate")))
 		{
@@ -518,7 +519,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(con
 			TSet<const UEdGraphPin*> IncomingSources;
 			{
 				TSet<const UEdGraphNode*> Visited;
-				TraversalPolicy->CollectEffectiveSources(OutputPin, IncomingSources, Visited);
+				ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(OutputPin, IncomingSources, Visited);
 			}
 			if (const FPinConnectionResponse R = CheckCombinatorSiblingDuplicate(IncomingSources, InputPin);
 				R.Response == CONNECT_RESPONSE_DISALLOW)
@@ -543,7 +544,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateDeactivationConnection(con
 	        return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqToDeactivate",
 	               "Prerequisite wires may not connect to a Deactivate pin"));
 	    }
-	    if (!TraversalPolicy->IsContentNode(InputNode))
+	    if (!ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode))
 	    {
 	        return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "DeactivateOnlyOnContent",
 	               "The Deactivate pin is only available on Quest and Step nodes"));
@@ -562,7 +563,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateDeactivationConnection(con
 	}
 
 	// QuestDeactivated output: may connect to Activate or Deactivate inputs, not Entry or Exit.
-	if (TraversalPolicy->IsExitNode(InputNode) || Cast<const UQuestlineNode_Entry>(InputNode))
+	if (ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsExitNode(InputNode) || Cast<const UQuestlineNode_Entry>(InputNode))
 	{
 	    return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "DeactivatedNotToEntryExit",
 	           "Deactivated may not connect to Start or Outcome nodes"));
@@ -594,7 +595,7 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateKnotConnection(const UEdGr
     }
 
 	// ---- Knot output → content node: enforce activate/deactivate/prereq conflict rules ----
-	if (bOutputIsKnot && !bInputIsKnot && TraversalPolicy->IsContentNode(InputNode))
+	if (bOutputIsKnot && !bInputIsKnot && ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode))
 	{
 	    const FName InputCat = InputPin->PinType.PinCategory;
 		if (UQuestlineNodeBase::GetPinRoleOf(InputPin) == EQuestPinRole::ExecIn	&& InputCat == TEXT("QuestActivation"))
@@ -659,10 +660,10 @@ FPinConnectionResponse UQuestlineGraphSchema::ValidateKnotConnection(const UEdGr
     // ---- Knot input: reachability, duplicate source, and parallel path checks ----
     if (bInputIsKnot)
     {
-        if (const UEdGraphPin* KnotOutPin = TraversalPolicy->GetPassThroughOutputPin(InputNode))
+        if (const UEdGraphPin* KnotOutPin = ISimpleQuestEditorModule::Get().GetTraversalPolicy().GetPassThroughOutputPin(InputNode))
         {
-            const FQuestlineGraphTraversalPolicy::FPinReachability From = TraversalPolicy->ComputeFullReachability(OutputPin, OutputNode);
-        	const FQuestlineGraphTraversalPolicy::FPinReachability To = TraversalPolicy->ComputeForwardReachability(KnotOutPin);
+            const FQuestlineGraphTraversalPolicy::FPinReachability From = ISimpleQuestEditorModule::Get().GetTraversalPolicy().ComputeFullReachability(OutputPin, OutputNode);
+            const FQuestlineGraphTraversalPolicy::FPinReachability To = ISimpleQuestEditorModule::Get().GetTraversalPolicy().ComputeForwardReachability(KnotOutPin);
         	if ((From.bReachesExit && To.bReachesContent) || (From.bReachesContent && To.bReachesExit))
         	{
         		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "KnotMergesMixed",
@@ -780,7 +781,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDuplicateSources(const UEdGra
 	TSet<const UEdGraphPin*> IncomingSources;
 	{
 		TSet<const UEdGraphNode*> Visited;
-		TraversalPolicy->CollectEffectiveSources(OutputPin, IncomingSources, Visited);
+		ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(OutputPin, IncomingSources, Visited);
 	}
 	if (IncomingSources.Num() == 0)
 	{
@@ -794,7 +795,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDuplicateSources(const UEdGra
 	{
 		TSet<const UEdGraphPin*> ExistingSources;
 		TSet<const UEdGraphNode*> Visited;
-		TraversalPolicy->CollectEffectiveSources(Existing, ExistingSources, Visited);
+		ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(Existing, ExistingSources, Visited);
 
 		const UEdGraphPin* CollisionA = nullptr;
 		const UEdGraphPin* CollisionB = nullptr;
@@ -839,7 +840,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckGroupSetterForwardReach(const
 		if (const UEdGraphPin* Forward = Getter->GetPinByRole(EQuestPinRole::ExecForwardOut))
         {
             TSet<const UEdGraphNode*> Visited;
-            TraversalPolicy->CollectActivationTerminals(Forward, ReachedTerminals, Visited);
+            ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectActivationTerminals(Forward, ReachedTerminals, Visited);
         }
     }
     if (ReachedTerminals.Num() == 0) return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
@@ -848,7 +849,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckGroupSetterForwardReach(const
     TSet<const UEdGraphPin*> NewSources;
     {
         TSet<const UEdGraphNode*> Visited;
-        TraversalPolicy->CollectEffectiveSources(OutputPin, NewSources, Visited);
+        ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(OutputPin, NewSources, Visited);
     }
     if (NewSources.Num() == 0) return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
 
@@ -859,7 +860,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckGroupSetterForwardReach(const
         {
             TSet<const UEdGraphPin*> ExistingSources;
             TSet<const UEdGraphNode*> Visited;
-            TraversalPolicy->CollectEffectiveSources(Existing, ExistingSources, Visited);
+            ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(Existing, ExistingSources, Visited);
 
             const UEdGraphPin* CollisionA = nullptr;
             const UEdGraphPin* CollisionB = nullptr;
@@ -902,7 +903,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckCombinatorSiblingDuplicate(co
 		{
 			TSet<const UEdGraphPin*> SiblingSources;
 			TSet<const UEdGraphNode*> Visited;
-			TraversalPolicy->CollectEffectiveSources(Existing, SiblingSources, Visited);
+			ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(Existing, SiblingSources, Visited);
 
 			const UEdGraphPin* CollisionA = nullptr;
 			const UEdGraphPin* CollisionB = nullptr;
@@ -924,7 +925,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDownstreamParallelPaths(const
 	TSet<const UEdGraphPin*> IncomingSources;
 	{
 		TSet<const UEdGraphNode*> Visited;
-		TraversalPolicy->CollectEffectiveSources(OutputPin, IncomingSources, Visited);
+		ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(OutputPin, IncomingSources, Visited);
 	}
 	if (IncomingSources.Num() == 0)
 	{
@@ -937,7 +938,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDownstreamParallelPaths(const
 	{
 		TSet<const UEdGraphNode*> V;
 		V.Add(KnotNode);
-		TraversalPolicy->CollectDownstreamTerminalInputs(TraversalPolicy->GetPassThroughOutputPin(KnotNode), DownstreamTerminals, V);
+		ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectDownstreamTerminalInputs(ISimpleQuestEditorModule::Get().GetTraversalPolicy().GetPassThroughOutputPin(KnotNode), DownstreamTerminals, V);
 	}
 
 	// For each terminal, compare the new upstream sources against every existing wire already feeding it.
@@ -947,7 +948,7 @@ FPinConnectionResponse UQuestlineGraphSchema::CheckDownstreamParallelPaths(const
 		{
 			TSet<const UEdGraphPin*> ExistingSources;
 			TSet<const UEdGraphNode*> Visited;
-			TraversalPolicy->CollectEffectiveSources(Existing, ExistingSources, Visited);
+			ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(Existing, ExistingSources, Visited);
 
 			const UEdGraphPin* CollisionA = nullptr;
 			const UEdGraphPin* CollisionB = nullptr;
@@ -983,14 +984,14 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
     const UEdGraphNode* OutputNode = OutputPin->GetOwningNode();
     const UEdGraphNode* InputNode  = InputPin->GetOwningNode();
 
-    const bool bOutputIsKnot = TraversalPolicy->IsPassThroughNode(OutputNode);
-    const bool bInputIsKnot  = TraversalPolicy->IsPassThroughNode(InputNode);
+    const bool bOutputIsKnot = ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsPassThroughNode(OutputNode);
+    const bool bInputIsKnot  = ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsPassThroughNode(InputNode);
 
 	// Self-loop: only outcome/any-outcome outputs may loop back to own Activate
 	if (OutputNode == InputNode && !bOutputIsKnot && !bInputIsKnot)
 	{
 		const FName OutputCategory = OutputPin->PinType.PinCategory;
-		if (TraversalPolicy->IsContentNode(OutputNode)
+		if (ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(OutputNode)
 			&& UQuestlineNodeBase::GetPinRoleOf(InputPin) == EQuestPinRole::ExecIn
 			&& (OutputCategory == TEXT("QuestOutcome") || OutputCategory == TEXT("QuestActivation")))
 		{
@@ -1057,7 +1058,7 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
 		TSet<const UEdGraphPin*> KnotSources;
 		{
 	    	TSet<const UEdGraphNode*> Visited;
-	    	TraversalPolicy->CollectEffectiveSources(OutputPin, KnotSources, Visited);
+            ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectEffectiveSources(OutputPin, KnotSources, Visited);
 		}
 		if (const FPinConnectionResponse R = CheckCombinatorSiblingDuplicate(KnotSources, InputPin);
 			R.Response == CONNECT_RESPONSE_DISALLOW)
@@ -1124,7 +1125,7 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
 	if (!bOutputIsKnot && !bInputIsKnot
 		&& UQuestlineNodeBase::GetPinRoleOf(InputPin) == EQuestPinRole::ExecIn
 		&& InputPin->PinType.PinCategory == TEXT("QuestActivation")
-		&& TraversalPolicy->IsContentNode(InputNode))
+		&& ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode))
 	{
 		if (AnySourceReachesCategory(OutputPin, InputNode, TEXT("QuestDeactivate")))
 		{
@@ -1134,17 +1135,17 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
 	}
 
 	// ---- Exit node enforcement ----
-    if (TraversalPolicy->IsExitNode(InputNode))
+    if (ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsExitNode(InputNode))
     {
     	TSet<UQuestlineNode_ContentBase*> QuestSources;
-	    { TSet<const UEdGraphNode*> V; TraversalPolicy->CollectSourceContentNodes(OutputPin, QuestSources, V); }
+	    { TSet<const UEdGraphNode*> V; ISimpleQuestEditorModule::Get().GetTraversalPolicy().CollectSourceContentNodes(OutputPin, QuestSources, V); }
     	for (UQuestlineNode_ContentBase* QuestSourceNode : QuestSources)
     	{
     		for (UEdGraphPin* SourcePin : QuestSourceNode->Pins)
     		{
     			if (SourcePin->Direction != EGPD_Output) continue;
     			TSet<const UEdGraphNode*> V;
-    			if (TraversalPolicy->LeadsToNode(SourcePin, InputNode, V))
+                if (ISimpleQuestEditorModule::Get().GetTraversalPolicy().LeadsToNode(SourcePin, InputNode, V))
     			{
     				return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "QuestAlreadyToExit",
 						"A quest node in the intended connection is already connected to this Questline end node."));
@@ -1165,7 +1166,7 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
     	const UQuestlineNodeBase* InputBase = Cast<const UQuestlineNodeBase>(InputNode);
     	const bool bIsUtility = InputBase && InputBase->IsUtilityNode();
     	const bool bIsGroupSetter = Cast<const UQuestlineNode_PortalEntryBase>(InputNode) != nullptr;
-    	if (!TraversalPolicy->IsContentNode(InputNode) && !bIsUtility && !bIsGroupSetter)
+        if (!ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode) && !bIsUtility && !bIsGroupSetter)
     	{
     		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "EntryOnlyToQuest", "Quest Start may only connect to a Quest node or utility node"));
     	}
@@ -1181,13 +1182,13 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
     }
 
 	// ---- Content node outputs ----
-	if (TraversalPolicy->IsContentNode(OutputNode))
+	if (ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(OutputNode))
 	{
 		const UQuestlineNodeBase* InputBase = Cast<const UQuestlineNodeBase>(InputNode);
 		const bool bIsGroupSetter = Cast<const UQuestlineNode_PortalEntryBase>(InputNode) != nullptr;
-		const bool bValidInput = TraversalPolicy->IsContentNode(InputNode)
-			|| TraversalPolicy->IsPassThroughNode(InputNode)
-			|| TraversalPolicy->IsExitNode(InputNode)
+		const bool bValidInput = ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsContentNode(InputNode)
+			|| ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsPassThroughNode(InputNode)
+			|| ISimpleQuestEditorModule::Get().GetTraversalPolicy().IsExitNode(InputNode)
 			|| (InputBase && InputBase->IsUtilityNode())
 			|| bIsGroupSetter;
 		if (!bValidInput)

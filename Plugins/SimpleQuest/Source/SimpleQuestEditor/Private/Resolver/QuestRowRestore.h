@@ -18,13 +18,17 @@ class FProperty;
  * diffs - so this tries the qualified form against our own script packages before falling back to the slow global search.
  */
 UClass* ResolveQuestBundleClass(const FString& ClassName);
+FString GetQuestBundleClassName(const UClass& Class);
 
 /**
  * Write one cell onto one property, returning whether it ACTUALLY WROTE. The return is the contract: a caller that
  * dirties a package or counts a change must gate on it, because several arms deliberately decline - an Empty cell, a
  * type mismatch, an array whose elements did not all land - and leave the destination at its existing value.
  */
-bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value);
+bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, FString* Error = nullptr);
+
+/** Stage a cell for export to a Data Table. Discard the scratch value on failure, including unresolved tags. */
+bool RestoreQuestCellForTable(const FProperty* Prop, void* Scratch, const FQuestDataValue& Value, FString* Error = nullptr);
 
 /**
  * RestoreQuestCell for an import, which also has to SAY what became of the cell. Adds a warning to OutWarnings for a value
@@ -33,7 +37,7 @@ bool RestoreQuestCell(const FProperty* Prop, void* ValuePtr, const FQuestDataVal
  * here, so the two report the same cells in the same words.
  */
 bool RestoreQuestCellForImport(const FProperty* Prop, void* ValuePtr, const FQuestDataValue& Value, const FString& RowKey,
-	const FString& Column, TArray<FString>& OutWarnings);
+	const FString& Column, TArray<FString>& OutWarnings, FString* Error = nullptr);
 
 /**
  * Whether a bundle column describes the ROW rather than a property on it: "class" and "struct" name the type the row

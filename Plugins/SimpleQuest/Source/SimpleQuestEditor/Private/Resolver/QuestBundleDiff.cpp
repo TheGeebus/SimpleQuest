@@ -3,10 +3,12 @@
 
 #include "Resolver/QuestBundleDiff.h"
 
+#include "Algo/AllOf.h"
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestDataValueBuilder.h"
 #include "Resolver/QuestInstancedChildren.h"
 #include "Resolver/QuestNodeIdentity.h"
+#include "Resolver/QuestReflectionUtils.h"
 #include "Resolver/QuestRowRestore.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
@@ -30,6 +32,24 @@ static FString DescribeValue(const FQuestDataValue& Value)
 	}
 	default: return Value.StringForm;
 	}
+}
+
+static FString DescribeRemovedChild(const FQuestInstancedChild& Child)
+{
+	if (!Child.Object) return Child.TypeName();
+	const UObject* Default = Child.Object->GetClass()->GetDefaultObject();
+	TArray<FString> Fields;
+	for (TFieldIterator<FProperty> It(Child.Layout()); It; ++It)
+	{
+		const FProperty* Property = *It;
+		if (!IsAuthoredConfigProperty(Property) || IsQuestInstancedBearing(Property)) continue;
+		const auto Data = BuildQuestDataValue(Property, Property->ContainerPtrToValuePtr<void>(Child.Object),
+			Property->ContainerPtrToValuePtr<void>(Default));
+		if (Data.Kind == EQuestDataValueKind::Empty) continue;
+		Fields.Add(Property->GetName() + TEXT("=") + DescribeValue(Data));
+	}
+	return Fields.IsEmpty() ? Child.TypeName()
+		: FString::Printf(TEXT("%s (%s)"), *Child.TypeName(), *FString::Join(Fields, TEXT(", ")));
 }
 
 void DiffQuestContainerAgainstRow(const UStruct* Layout, const void* Container, const FQuestDataRow& Row, const FString& PathPrefix,
@@ -83,19 +103,15 @@ void DiffQuestContainerAgainstRow(const UStruct* Layout, const void* Container, 
 		const void* SeedPtr = LivePtr;
 		if (bAbsent && Policy == EQuestAbsentFieldPolicy::Reset)
 		{
-			// Defaults come from the layout the property was RESOLVED on, not the one passed in - a property offset is
-			// only meaningful against the layout that declares it. The two layout kinds differ in exactly one way and
-			// nowhere else: a class HAS a default object to read from, a struct has to be constructed to produce one.
-			if (const UClass* OwnerClass = Prop->GetOwnerClass())
+			// Export omits values matching the concrete type's defaults. An inherited editable property may
+			// have a Blueprint default different from the default on the class that declared it.
+			if (const UClass* RowClass = Cast<UClass>(Layout))
 			{
-				SeedPtr = Prop->ContainerPtrToValuePtr<void>(OwnerClass->GetDefaultObject());
+				SeedPtr = Prop->ContainerPtrToValuePtr<void>(RowClass->GetDefaultObject());
 			}
-			else if (const UScriptStruct* OwnerStruct = Cast<UScriptStruct>(Prop->GetOwnerStruct()))
+			else if (const UScriptStruct* RowStruct = Cast<UScriptStruct>(Layout))
 			{
-				// Rebuilt per use rather than cached across the loop: properties on one row struct can be declared by
-				// different owners up an inheritance chain, and a single cached instance would quietly serve the wrong
-				// layout to the second one. It outlives SeedPtr's use below, which is all it has to do.
-				StructDefaults = MakeUnique<FStructOnScope>(OwnerStruct);
+				if (!StructDefaults) StructDefaults = MakeUnique<FStructOnScope>(RowStruct);
 				SeedPtr = Prop->ContainerPtrToValuePtr<void>(StructDefaults->GetStructMemory());
 			}
 		}
@@ -105,10 +121,18 @@ void DiffQuestContainerAgainstRow(const UStruct* Layout, const void* Container, 
 		void* Scratch = FMemory::Malloc(Prop->GetSize(), Prop->GetMinAlignment());
 		Prop->InitializeValue(Scratch);
 		Prop->CopyCompleteValue(Scratch, SeedPtr);
-		// Written the way creating the questline writes it, so the plan names the same cells: a value that doesn't read
-		// (which leaves Scratch at the seed, so it would otherwise show as no change and say nothing), and a tag the
-		// project doesn't register.
-		RestoreQuestCellForImport(Prop, Scratch, Cell.Value, Row.Key, Column, OutPlan.Warnings);
+		FString Issue;
+		const bool bRestored = bAbsent || (OutPlan.Direction == EQuestPlanDirection::IntoTable
+			? RestoreQuestCellForTable(Prop, Scratch, Cell.Value, &Issue)
+			: RestoreQuestCellForImport(Prop, Scratch, Cell.Value, Row.Key, Column, OutPlan.Warnings, &Issue));
+		if (!bRestored)
+		{
+			Prop->DestroyValue(Scratch);
+			FMemory::Free(Scratch);
+			OutPlan.Refusals.Add(FString::Printf(TEXT("row '%s' column '%s' cannot be read as %s (value '%s')"),
+				*Row.Key, *Column, *Prop->GetCPPType(), *(DescribeValue(Cell.Value) + (Issue.IsEmpty() ? FString() : TEXT(": ") + Issue))));
+			continue;
+		}
 		const bool bIdentical = Prop->Identical(Scratch, LivePtr, PPF_None);
 		const FQuestDataValue Incoming = BuildQuestDataValue(Prop, Scratch, nullptr);
 		Prop->DestroyValue(Scratch);
@@ -175,24 +199,44 @@ void DiffQuestInstancedChildren(const UStruct* Layout, const void* Container, co
 		if (!IsQuestInstancedBearing(Prop)) continue;
 
 		const FString PropPrefix = FString::Printf(TEXT("%s/%s"), *OwnerKey, *Prop->GetName());
-		if (!BundleDeclaresChildrenUnder(Bundle, PropPrefix)) continue;   // silence is not emptiness
+		TArray<FString> SourceOrder;
+		const auto* Array = CastField<FArrayProperty>(Prop);
+		const bool bLegacyArrayKeys = Array && CastField<FObjectProperty>(Array->Inner)
+			&& GetQuestChildArrayOrder(Bundle, OwnerKey, Prop->GetName(), SourceOrder);
+		if (SourceOrder.IsEmpty() && !BundleDeclaresChildrenUnder(Bundle, PropPrefix)) continue;
 
 		TSet<FString> LiveKeys;
+		TArray<FString> LiveOrder;
 		ForEachQuestInstancedChild(Prop, Prop->ContainerPtrToValuePtr<void>(Container), OwnerKey, Prop->GetName(),
 		[&](const FString& ChildKey, const FString& Path, const FQuestInstancedChild& Child, int32 ArrayOrdinal)
 		{
-			LiveKeys.Add(ChildKey);
+			const FString RowKey = bLegacyArrayKeys ? OwnerKey + TEXT(".") + Path : ChildKey;
+			LiveKeys.Add(RowKey);
+			if (!SourceOrder.IsEmpty()) LiveOrder.Add(RowKey);
 			const FString FullPath = PathUnderOwner(Path);
 			FString ChildClass;
-			const FQuestDataRow* ChildRow = FindQuestChildRow(Bundle, ChildKey, ChildClass);
+			const FQuestDataRow* ChildRow = FindQuestChildRow(Bundle, RowKey, ChildClass);
 			if (!ChildRow)
 			{
 				// The source DOES describe this property's contents, and this child is not among them.
 				FQuestPropertyChange Change;
 				Change.Property     = FullPath;
-				Change.CurrentText  = Child.TypeName();
+				Change.CurrentText  = DescribeRemovedChild(Child);
 				Change.Kind         = EQuestPropertyChangeKind::ChildRemoved;
 				Change.IncomingText = TEXT("<removed>");
+				Entry.Changes.Add(MoveTemp(Change));
+				return;
+			}
+			const FString DeclaredType = Child.IsStruct() ? ChildRow->Get(TEXT("struct")) : ChildClass;
+			const bool bChangesType = !DeclaredType.IsEmpty() && (Child.IsStruct()
+				? Child.TypeName() != DeclaredType : Child.Layout() != ResolveQuestBundleClass(DeclaredType));
+			if (bChangesType)
+			{
+				FQuestPropertyChange Change;
+				Change.Property = FullPath;
+				Change.Kind = EQuestPropertyChangeKind::ChildReplaced;
+				Change.CurrentText = Child.TypeName();
+				Change.IncomingText = DeclaredType;
 				Entry.Changes.Add(MoveTemp(Change));
 				return;
 			}
@@ -200,8 +244,17 @@ void DiffQuestInstancedChildren(const UStruct* Layout, const void* Container, co
 			// than against a UObject, so a struct child needs no special case here - only its own layout and memory.
 			const void* ChildContainer = Child.IsStruct() ? Child.Memory : static_cast<const void*>(Child.Object);
 			DiffQuestContainerAgainstRow(Child.Layout(), ChildContainer, *ChildRow, FullPath, Entry, OutPlan, Policies);
-			DiffQuestInstancedChildren(Child.Layout(), ChildContainer, ChildKey, FullPath, Bundle, Entry, OutPlan, Policies);   // a child can itself nest
+			DiffQuestInstancedChildren(Child.Layout(), ChildContainer, RowKey, FullPath, Bundle, Entry, OutPlan, Policies);
 		});
+		if (!SourceOrder.IsEmpty() && LiveOrder.Num() == SourceOrder.Num() && LiveOrder != SourceOrder
+			&& Algo::AllOf(SourceOrder, [&LiveKeys](const FString& Key) { return LiveKeys.Contains(Key); }))
+		{
+			FQuestPropertyChange& Change = Entry.Changes.AddDefaulted_GetRef();
+			Change.Property = PathUnderOwner(Prop->GetName());
+			Change.Kind = EQuestPropertyChangeKind::ChildReordered;
+			Change.CurrentText = FString::Join(LiveOrder, TEXT(", "));
+			Change.IncomingText = FString::Join(SourceOrder, TEXT(", "));
+		}
 
 		// Rows under this property with no live counterpart are additions.
 		const FString Indexed = PropPrefix + TEXT("[");
@@ -234,3 +287,33 @@ void DiffQuestInstancedChildren(const UObject* Owner, const FString& OwnerKey, c
 	DiffQuestInstancedChildren(Owner->GetClass(), Owner, OwnerKey, FString(), Bundle, Entry, OutPlan, Policies);
 }
 
+void ValidateQuestChildRows(const FQuestDataBundle& Bundle, const TMap<FString, const FQuestDataRow*>& NodeRows,
+	FQuestInPlacePlan& Plan, const FQuestAbsentPolicyResolver& Policies)
+{
+	for (const auto& Table : Bundle.TablesByType)
+	{
+		if (Table.Key == TEXT("questline_graph")) continue;
+		for (const FQuestDataRow& Row : Table.Value.Rows)
+		{
+			if (NodeRows.Contains(Row.Key)) continue;
+			const FString ClassName = Row.Get(TEXT("class"));
+			const FString StructName = Row.Get(TEXT("struct"));
+			if (ClassName.IsEmpty() && StructName.IsEmpty()) continue;
+			FQuestNodePlanEntry Scratch;
+			if (UClass* Class = ResolveQuestBundleClass(ClassName))
+			{
+				DiffQuestObjectAgainstRow(Class->GetDefaultObject(), Row, {}, Scratch, Plan, Policies);
+			}
+			else if (const UScriptStruct* Type = ResolveQuestBundleStruct(StructName))
+			{
+				FStructOnScope Defaults(Type);
+				DiffQuestContainerAgainstRow(Type, Defaults.GetStructMemory(), Row, {}, Scratch, Plan, Policies);
+			}
+			else
+			{
+				Plan.Refusals.Add(FString::Printf(TEXT("Unknown child type '%s' in row '%s'."),
+					*(ClassName.IsEmpty() ? StructName : ClassName), *Row.Key));
+			}
+		}
+	}
+}

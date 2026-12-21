@@ -35,5 +35,37 @@ struct FQuestResolverTestRow : public FTableRowBase
 
 	UPROPERTY()
 	FGameplayTag outcome;
+
+	// Set only during the row-publication test and only for its own table.
+	static inline const UDataTable* WatchImport = nullptr;
+	virtual void OnPostDataImport(const UDataTable* Table, const FName RowName, TArray<FString>& Problems) override
+	{
+		if (WatchImport && WatchImport == Table)
+		{
+			amount = -1;
+			Problems.Add(TEXT("Applying reviewed rows must not invoke a source-file import."));
+		}
+	}
 };
 
+USTRUCT()
+struct FQuestKeyedTestRow : public FQuestResolverTestRow
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FName id;
+};
+
+// Used by rename tests that exercise a container on a real DataTable row.
+USTRUCT()
+struct FQuestTagRenameTestRow : public FQuestResolverTestRow
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FGameplayTagContainer ReferencedTags;
+
+	UPROPERTY()
+	FGameplayTag Destinations[2];
+};

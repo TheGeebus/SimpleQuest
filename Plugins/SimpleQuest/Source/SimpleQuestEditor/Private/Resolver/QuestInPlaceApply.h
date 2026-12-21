@@ -3,7 +3,7 @@
 
 #pragma once
 
-// Execute a plan against the asset it was computed for: create, move, refresh, wire, delete, write - in that order,
+// Execute a plan against the asset it was computed for: create, move, refresh, disconnect, delete, write, connect - in that order,
 // because each pass depends on the previous one having finished. Refuses wholesale on any refusal or contested key
 // rather than applying the clean part, so a rejected import leaves the asset exactly as it was.
 
@@ -20,7 +20,7 @@ struct FQuestDataRow;
  * OutSkipped rather than counted, so the caller never reports work it did not do.
  */
 int32 ApplyQuestChangesToObject(UObject* Owner, const FString& OwnerKey, const TArray<FQuestPropertyChange>& Changes,
-								TArray<FString>& OutSkipped);
+								TArray<FString>& OutSkipped, const UQuestlineGraph* CompiledSource = nullptr);
 
 /**
  * Execute the whole plan against Target. THE CALLER OWNS THE TRANSACTION - this deliberately opens none, so a caller

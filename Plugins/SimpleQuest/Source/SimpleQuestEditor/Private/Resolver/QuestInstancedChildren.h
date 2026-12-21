@@ -3,15 +3,16 @@
 
 #pragma once
 
-// The bundle's instanced-child rows: find a child row by key, and rebuild an owner's instanced contents from the rows
-// describing them. Owns the declare-versus-silence contract that both the planner and the apply path depend on - a source
-// that DESCRIBES a property's children replaces them wholesale, and a source that says nothing leaves them alone, because
-// silence is not an assertion of emptiness.
+// A source that describes a property's children sets its membership. Silence leaves the property alone.
 
 #include "CoreMinimal.h"
 
 struct FQuestDataBundle;
 struct FQuestDataRow;
+
+UScriptStruct* ResolveQuestBundleStruct(const FString& StructName);
+
+enum class EQuestChildImportMode { Construct, Reconcile };
 
 /**
  * Find the row describing one instanced child, by its full key, and report the class its "class" cell names. Returns null
@@ -19,11 +20,14 @@ struct FQuestDataRow;
  */
 const FQuestDataRow* FindQuestChildRow(const FQuestDataBundle& Bundle, const FString& ChildKey, FString& OutClass);
 
+/** Keys in source array order. Legacy map children may use the dotted spelling. */
+bool GetQuestChildArrayOrder(const FQuestDataBundle& Bundle, const FString& OwnerKey, const FString& PropertyName,
+	TArray<FString>& OutKeys);
+
 /**
  * The one reattach primitive, used by both the self row (QuestlineRewards) and per-node rows (Rewards).
- * PROPERTY-DRIVEN (D2): walk the layout's instanced-bearing properties, rebuild each child from its child row (matched
- * by key), in array/map order. The child KEY carries the position (the layout already knows the property + container
- * type from reflection), so the only parse is extracting the trailing [index] / [mapkey] segment. Records every
+ * Walk the layout's instanced-bearing properties. Reconcile keeps children with matching identity and type;
+ * their values are handled by the caller's property change plan. Construct initializes children from source rows. Records every
  * child key it consumed into OutConsumed so P-final can cross-check against the contains edges (D1's completeness
  * property, kept as a tripwire rather than the reconstruction path).
  *
@@ -33,8 +37,10 @@ const FQuestDataRow* FindQuestChildRow(const FQuestDataBundle& Bundle, const FSt
  * is the owning UObject whichever container is being walked.
  */
 void ReattachQuestInstancedChildren(const UStruct* Layout, void* Container, UObject* Outer, const FString& OwnerKey,
-	const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings);
+	const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings,
+	EQuestChildImportMode Mode = EQuestChildImportMode::Construct);
 
 /** The UObject case - every caller today. Forwards to the general form with the object as both container and outer. */
-void ReattachQuestInstancedChildren(UObject* Owner, const FString& OwnerKey, const FQuestDataBundle& Bundle, TSet<FString>& OutConsumed, TArray<FString>& OutWarnings);
+void ReattachQuestInstancedChildren(UObject* Owner, const FString& OwnerKey, const FQuestDataBundle& Bundle,
+	TSet<FString>& OutConsumed, TArray<FString>& OutWarnings, EQuestChildImportMode Mode = EQuestChildImportMode::Construct);
 

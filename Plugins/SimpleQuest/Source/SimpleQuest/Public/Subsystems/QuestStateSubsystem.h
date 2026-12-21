@@ -160,6 +160,7 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     bool HasEnteredWith(FGameplayTag QuestTag, FGameplayTag IncomingOutcomeTag) const;
+    bool HasEnteredFrom(FGameplayTag QuestTag, FName EntrySource, FGameplayTag IncomingOutcomeTag) const;
 
     /** Convenience accessor: how many times this quest has been entered this session. */
     int32 GetEntryCount(FGameplayTag QuestTag) const;

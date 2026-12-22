@@ -218,8 +218,8 @@ TArray<FQuestActivationBlocker> FQuestPIEDebugChannel::QueryNodeGating(const UEd
 	}
 
 	// Prereq state is evaluated live rather than read from the state subsystem's blocker query, which sources its
-	// PrereqUnmet case from a cache populated only for giver-gated quests. Evaluating also fills the unsatisfied-leaf
-	// list accurately for nodes that query would have no entry for at all.
+	// PrereqUnmet case from a cache kept only for quests waiting for a giver and for running Steps. Evaluating also fills the
+	// unsatisfied-leaf list accurately for nodes that query would have no entry for at all.
 	FQuestPrereqStatus Status;
 	if (TryGetPrereqStatusForNode(EditorNode, Status) && !Status.bIsAlways && !Status.bSatisfied)
 	{

@@ -14,6 +14,7 @@
 #include "Events/QuestEnabledEvent.h"
 #include "Events/QuestEndedEvent.h"
 #include "Events/QuestGiveBlockedEvent.h"
+#include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestProgressEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
 #include "Events/QuestStartedEvent.h"
@@ -116,6 +117,15 @@ void UQuestObserverComponent::HandleQuestStarted(FGameplayTag Channel, const FQu
 		OnQuestStarted.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.GiverActor.Get());
 	}
 	BroadcastAnyQuestEvent(Event.GetQuestTag(), Channel, EQuestLifecycleEventType::Started, Event.Payload, FGameplayTag(), Event.GiverActor.Get());
+}
+
+void UQuestObserverComponent::HandleQuestPrerequisiteStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
+{
+	if (OnQuestPrerequisiteStatusFlipped.IsBound())
+	{
+		OnQuestPrerequisiteStatusFlipped.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.PrereqStatus);
+	}
+	BroadcastAnyQuestEvent(Event.GetQuestTag(), Channel, EQuestLifecycleEventType::PrerequisiteStatusFlipped, Event.Payload);
 }
 
 void UQuestObserverComponent::HandleQuestProgress(FGameplayTag Channel, const FQuestProgressEvent& Event)
@@ -406,6 +416,7 @@ void UQuestObserverComponent::RegisterSingleObservedTag(const FGameplayTag& Ques
 	if (Settings.bObserveDisabled)         Handles.Add(SignalSubsystem->SubscribeMessage<FQuestDisabledEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestDisabled, Settings.Routing));
 	if (Settings.bObserveGiveBlocked)      Handles.Add(SignalSubsystem->SubscribeMessage<FQuestGiveBlockedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestGiveBlocked, Settings.Routing));
 	if (Settings.bObserveStarted)          Handles.Add(SignalSubsystem->SubscribeMessage<FQuestStartedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestStarted, Settings.Routing));
+	if (Settings.bObservePrerequisiteStatusFlipped) Handles.Add(SignalSubsystem->SubscribeMessage<FQuestPrereqStatusFlippedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestPrerequisiteStatusFlipped, Settings.Routing));
 	if (Settings.bObserveProgress)         Handles.Add(SignalSubsystem->SubscribeMessage<FQuestProgressEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestProgress, Settings.Routing));
 	if (Settings.bObserveCompleted)        Handles.Add(SignalSubsystem->SubscribeMessage<FQuestEndedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestCompleted, Settings.Routing));
 	if (Settings.bObserveDeactivated)      Handles.Add(SignalSubsystem->SubscribeMessage<FQuestDeactivatedEvent>(QuestTag, this, &UQuestObserverComponent::HandleQuestDeactivated, Settings.Routing));

@@ -35,9 +35,9 @@ void UK2Node_ObserveQuestLifecycle::AllocateDefaultPins()
         }
     }
     
-    // Defensive: ensure the PrereqStatus pin exists when On Activated is exposed. Unique-to-one-delegate
-    // data params get dropped by some UE 5.6 paths during the unified pin pass.
-    if (bExposeOnActivated && !FindPin(TEXT("PrereqStatus")))
+    // Defensive: ensure the PrereqStatus pin exists when On Activated or On Prerequisite Status Flipped is exposed. Data
+    // params few delegates share get dropped by some UE 5.6 paths during the unified pin pass.
+    if ((bExposeOnActivated || bExposeOnPrerequisiteStatusFlipped) && !FindPin(TEXT("PrereqStatus")))
     {
         FCreatePinParams PinParams;
         UEdGraphPin* Pin = CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Struct,
@@ -124,21 +124,23 @@ void UK2Node_ObserveQuestLifecycle::AllocateDefaultPins()
             }
         }
     };
-    StripIfHidden(TEXT("OnActivated"),        bExposeOnActivated);
-    StripIfHidden(TEXT("OnEnabled"),          bExposeOnEnabled);
-    StripIfHidden(TEXT("OnDisabled"),         bExposeOnDisabled);
-    StripIfHidden(TEXT("OnGiveBlocked"),      bExposeOnGiveBlocked);
-    StripIfHidden(TEXT("OnActivationFailed"), bExposeOnActivationFailed);
-    StripIfHidden(TEXT("OnStarted"),          bExposeOnStarted);
-    StripIfHidden(TEXT("OnCompleted"),        bExposeOnCompleted);
-    StripIfHidden(TEXT("OnDeactivated"),      bExposeOnDeactivated);
-    StripIfHidden(TEXT("OnProgress"),         bExposeOnProgress);
-    StripIfHidden(TEXT("OnProgressRefused"),  bExposeOnProgressRefused);
-    StripIfHidden(TEXT("OnBlocked"),          bExposeOnBlocked);
-    StripIfHidden(TEXT("OnUnblocked"),        bExposeOnUnblocked);
+    StripIfHidden(TEXT("OnActivated"),                  bExposeOnActivated);
+    StripIfHidden(TEXT("OnEnabled"),                    bExposeOnEnabled);
+    StripIfHidden(TEXT("OnDisabled"),                   bExposeOnDisabled);
+    StripIfHidden(TEXT("OnGiveBlocked"),                bExposeOnGiveBlocked);
+    StripIfHidden(TEXT("OnActivationFailed"),           bExposeOnActivationFailed);
+    StripIfHidden(TEXT("OnStarted"),                    bExposeOnStarted);
+    StripIfHidden(TEXT("OnPrerequisiteStatusFlipped"),  bExposeOnPrerequisiteStatusFlipped);
+    StripIfHidden(TEXT("OnCompleted"),                  bExposeOnCompleted);
+    StripIfHidden(TEXT("OnDeactivated"),                bExposeOnDeactivated);
+    StripIfHidden(TEXT("OnProgress"),                   bExposeOnProgress);
+    StripIfHidden(TEXT("OnProgressRefused"),            bExposeOnProgressRefused);
+    StripIfHidden(TEXT("OnBlocked"),                    bExposeOnBlocked);
+    StripIfHidden(TEXT("OnUnblocked"),                  bExposeOnUnblocked);
     
     // Strip exec-unique data pins when their owning exec is hidden.
-    if (!bExposeOnActivated)
+    // PrereqStatus is shared by On Activated and On Prerequisite Status Flipped. Strip only when BOTH are hidden.
+    if (!bExposeOnActivated && !bExposeOnPrerequisiteStatusFlipped)
     {
         if (UEdGraphPin* Pin = FindPin(TEXT("PrereqStatus"))) RemovePin(Pin);
     }
@@ -191,23 +193,24 @@ void UK2Node_ObserveQuestLifecycle::ExpandNode(FKismetCompilerContext& CompilerC
             TempPinNames.Add(PinName);
         }
     };
-    EnsureExecPin(TEXT("OnActivated"),          bExposeOnActivated);
-    EnsureExecPin(TEXT("OnEnabled"),            bExposeOnEnabled);
-    EnsureExecPin(TEXT("OnDisabled"),           bExposeOnDisabled);
-    EnsureExecPin(TEXT("OnGiveBlocked"),        bExposeOnGiveBlocked);
-    EnsureExecPin(TEXT("OnActivationFailed"),   bExposeOnActivationFailed);
-    EnsureExecPin(TEXT("OnStarted"),            bExposeOnStarted);
-    EnsureExecPin(TEXT("OnCompleted"),          bExposeOnCompleted);
-    EnsureExecPin(TEXT("OnDeactivated"),        bExposeOnDeactivated);
-    EnsureExecPin(TEXT("OnProgress"),           bExposeOnProgress);
-    EnsureExecPin(TEXT("OnProgressRefused"),    bExposeOnProgressRefused);
-    EnsureExecPin(TEXT("OnBlocked"),            bExposeOnBlocked);
-    EnsureExecPin(TEXT("OnUnblocked"),          bExposeOnUnblocked);
+    EnsureExecPin(TEXT("OnActivated"),                  bExposeOnActivated);
+    EnsureExecPin(TEXT("OnEnabled"),                    bExposeOnEnabled);
+    EnsureExecPin(TEXT("OnDisabled"),                   bExposeOnDisabled);
+    EnsureExecPin(TEXT("OnGiveBlocked"),                bExposeOnGiveBlocked);
+    EnsureExecPin(TEXT("OnActivationFailed"),           bExposeOnActivationFailed);
+    EnsureExecPin(TEXT("OnStarted"),                    bExposeOnStarted);
+    EnsureExecPin(TEXT("OnPrerequisiteStatusFlipped"),  bExposeOnPrerequisiteStatusFlipped);
+    EnsureExecPin(TEXT("OnCompleted"),                  bExposeOnCompleted);
+    EnsureExecPin(TEXT("OnDeactivated"),                bExposeOnDeactivated);
+    EnsureExecPin(TEXT("OnProgress"),                   bExposeOnProgress);
+    EnsureExecPin(TEXT("OnProgressRefused"),            bExposeOnProgressRefused);
+    EnsureExecPin(TEXT("OnBlocked"),                    bExposeOnBlocked);
+    EnsureExecPin(TEXT("OnUnblocked"),                  bExposeOnUnblocked);
 
     // Same recreate for the unique-to-one-delegate data pins. Super's iteration also looks for the delegate's
     // parameter pins by name when expanding each handler; if PrereqStatus / Blockers / GiverActor / OutcomeTag
     // are missing, the per-delegate connection step fails the same way.
-    if (!bExposeOnActivated && !FindPin(TEXT("PrereqStatus")))
+    if (!bExposeOnActivated && !bExposeOnPrerequisiteStatusFlipped && !FindPin(TEXT("PrereqStatus")))
     {
         FCreatePinParams Params;
         CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Struct, FQuestPrereqStatus::StaticStruct(),
@@ -490,6 +493,18 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
                 "only once the quest is truly underway.");
             return;
         }
+        if (PinName == TEXT("OnPrerequisiteStatusFlipped"))
+        {
+            HoverTextOut = TEXT(
+                "On Prerequisite Status Flipped\n"
+                "Exec\n\n"
+                "Fires when the quest's prereqs as a whole become met, or stop being met. Branch on Prereq Status's "
+                "bSatisfied to tell which. Covers a quest waiting for its giver, and a running Step whatever its prereqs "
+                "gate. On Activated carries where they stand to start with, so wire both to keep something like a "
+                "'locked' light correct from the beginning. A block doesn't fire this: a Blocked quest can have every "
+                "prereq met.");
+            return;
+        }
         if (PinName == TEXT("OnProgress"))
         {
             HoverTextOut = TEXT(
@@ -612,8 +627,8 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "Prereq Status\n"
                 "Quest Prereq Status Structure\n\n"
-                "Only relevant to On Activated.\n\n"
-                "Snapshot of the quest's prereq evaluation at the moment On Activated fired. Leaves carries per-leaf "
+                "Relevant to On Activated and On Prerequisite Status Flipped.\n\n"
+                "Snapshot of the quest's prereq evaluation at the moment the event fired. Leaves carries per-leaf "
                 "evaluation detail (filter to !bSatisfied entries to know which prereqs are unmet). bIsAlways is true "
                 "when the quest has no prereq expression wired. This covers prereqs only: a Blocked quest can't be given "
                 "even when bSatisfied is true, so use On Enabled for that.");
@@ -747,7 +762,9 @@ void UK2Node_ObserveQuestLifecycle::GetNodeContextMenuActions(UToolMenu* Menu, U
         FToolMenuSection& Section = Menu->AddSection("ObserveQuestLifecycle_Run",
             NSLOCTEXT("ObserveQuestLifecycle", "RunPhase", "Exposed Events - Run Phase"));
         AddToggle(Section, NSLOCTEXT("ObserveQuestLifecycle", "OnStarted", "On Started"),
-            const_cast<bool*>(&bExposeOnStarted));
+        const_cast<bool*>(&bExposeOnStarted));
+        AddToggle(Section, NSLOCTEXT("ObserveQuestLifecycle", "OnPrerequisiteStatusFlipped", "On Prerequisite Status Flipped"),
+            const_cast<bool*>(&bExposeOnPrerequisiteStatusFlipped));
         AddToggle(Section, NSLOCTEXT("ObserveQuestLifecycle", "OnProgress", "On Progress"),
             const_cast<bool*>(&bExposeOnProgress));
         AddToggle(Section, NSLOCTEXT("ObserveQuestLifecycle", "OnProgressRefused", "On Progress Refused"),
@@ -783,18 +800,19 @@ FString UK2Node_ObserveQuestLifecycle::GetPinMetaData(FName InPinName, FName InK
 int32 UK2Node_ObserveQuestLifecycle::ComputeExposureMask() const
 {
     int32 Mask = 0;
-    if (bExposeOnActivated)         Mask |= static_cast<int32>(EQuestEventTypes::Activated);
-    if (bExposeOnEnabled)           Mask |= static_cast<int32>(EQuestEventTypes::Enabled);
-    if (bExposeOnDisabled)          Mask |= static_cast<int32>(EQuestEventTypes::Disabled);
-    if (bExposeOnGiveBlocked)       Mask |= static_cast<int32>(EQuestEventTypes::GiveBlocked);
-    if (bExposeOnActivationFailed)  Mask |= static_cast<int32>(EQuestEventTypes::ActivationFailed);
-    if (bExposeOnStarted)           Mask |= static_cast<int32>(EQuestEventTypes::Started);
-    if (bExposeOnProgress)          Mask |= static_cast<int32>(EQuestEventTypes::Progress);
-    if (bExposeOnProgressRefused)   Mask |= static_cast<int32>(EQuestEventTypes::ProgressRefused);
-    if (bExposeOnCompleted)         Mask |= static_cast<int32>(EQuestEventTypes::Completed);
-    if (bExposeOnDeactivated)       Mask |= static_cast<int32>(EQuestEventTypes::Deactivated);
-    if (bExposeOnBlocked)           Mask |= static_cast<int32>(EQuestEventTypes::Blocked);
-    if (bExposeOnUnblocked)         Mask |= static_cast<int32>(EQuestEventTypes::Unblocked);
+    if (bExposeOnActivated)                 Mask |= static_cast<int32>(EQuestEventTypes::Activated);
+    if (bExposeOnEnabled)                   Mask |= static_cast<int32>(EQuestEventTypes::Enabled);
+    if (bExposeOnDisabled)                  Mask |= static_cast<int32>(EQuestEventTypes::Disabled);
+    if (bExposeOnGiveBlocked)               Mask |= static_cast<int32>(EQuestEventTypes::GiveBlocked);
+    if (bExposeOnActivationFailed)          Mask |= static_cast<int32>(EQuestEventTypes::ActivationFailed);
+    if (bExposeOnStarted)                   Mask |= static_cast<int32>(EQuestEventTypes::Started);
+    if (bExposeOnPrerequisiteStatusFlipped) Mask |= static_cast<int32>(EQuestEventTypes::PrerequisiteStatusFlipped);
+    if (bExposeOnProgress)                  Mask |= static_cast<int32>(EQuestEventTypes::Progress);
+    if (bExposeOnProgressRefused)           Mask |= static_cast<int32>(EQuestEventTypes::ProgressRefused);
+    if (bExposeOnCompleted)                 Mask |= static_cast<int32>(EQuestEventTypes::Completed);
+    if (bExposeOnDeactivated)               Mask |= static_cast<int32>(EQuestEventTypes::Deactivated);
+    if (bExposeOnBlocked)                   Mask |= static_cast<int32>(EQuestEventTypes::Blocked);
+    if (bExposeOnUnblocked)                 Mask |= static_cast<int32>(EQuestEventTypes::Unblocked);
     return Mask;
 }
 

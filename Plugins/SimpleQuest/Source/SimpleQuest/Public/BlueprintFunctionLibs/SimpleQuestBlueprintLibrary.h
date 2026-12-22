@@ -63,6 +63,8 @@ public:
      *
      *  Run phase:
      *   - On Started - quest entered Live state; objectives are bound and ticking.
+     *   - On Prerequisite Status Flipped - the prereqs became met, or stopped being met. Prereq Status says which. Covers
+     *     an offered quest too, from On Activated until it is given, and a running Step until it ends.
      *   - On Progress - objective progress tick.
      *   - On Progress Refused - a trigger fired at a Live quest whose gate isn't open. Run-phase partner to
      *     On Give Blocked, and it shares the same Blockers pin.
@@ -83,8 +85,9 @@ public:
      * immediately on bind, so late binders aren't left waiting on something that already happened. This covers
      * On Activated, On Enabled, On Started, On Completed, On Deactivated and On Blocked - the events backed by
      * a state fact that can be read back. The rest are transient: On Disabled, On Give Blocked, On Activation
-     * Failed, On Progress, On Progress Refused, and On Unblocked describe a moment rather than a state, so there
-     * is nothing to replay and they only ever fire live.
+     * Failed, On Prerequisite Status Flipped, On Progress, On Progress Refused, and On Unblocked describe a moment
+     * rather than a state, so there is nothing to replay and they only ever fire live. The replayed On Activated
+     * carries where the prereqs stand now in Prereq Status.
      *
      * Context output carries the full event payload - Triggered Actor, Instigator, Node Info, Custom Data -
      * so you don't need a separate lookup for who triggered the event or what payload came with it.

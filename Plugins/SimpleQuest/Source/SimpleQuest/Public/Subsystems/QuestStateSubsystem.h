@@ -51,8 +51,8 @@ DECLARE_MULTICAST_DELEGATE(FOnAnyRegistryChanged);
  *  - Entry records on quest start (RecordEntry) - carries Provenance + ActivationParamsSnapshot +
  *     PathIdentity alongside the existing cascade fields, capturing the merged final params delivered
  *     to the objective so save/load can reconstitute live questline state by-value.
- *  - Prereq status snapshots on giver-branch entry and enablement-watch transitions (UpdateQuestPrereqStatus).
- *  - Cache clears on quest leaving giver state (ClearQuestPrereqStatus).
+ *  - Prereq status snapshots while a quest waits for its giver, and while a Step with prereqs runs (UpdateQuestPrereqStatus).
+ *  - Cache clears when the quest is given or ends (ClearQuestPrereqStatus).
  *  - Container classification on graph activation (RegisterContainerTag).
  *
  * Reads are pure: blocker enumeration reads WorldState facts and the local CachedPrereqStatus map. No
@@ -282,7 +282,7 @@ public:
 	 */
 	const TMap<FGameplayTag, FQuestRuntimeRecord>& GetAllKnownQuests() const { return KnownQuests; }
 	
-    /** All quests currently in PendingGiver state with a cached prereq snapshot. Cleared on giver-state exit. */
+	/** The current prereq status of every quest waiting for its giver, and of every running Step that has prereqs. */
     const TMap<FGameplayTag, FQuestPrereqStatus>& GetAllCachedPrereqStatus() const { return CachedPrereqStatus; }
 
     /**
@@ -315,12 +315,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     TArray<FQuestActivationBlocker> QueryQuestActivationBlockers(FGameplayTag QuestTag) const;
 
-    /**
-     * Returns the cached prereq status for a quest in PendingGiver state. For quests not in PendingGiver
-     * state (or with no cached entry), returns a default-constructed status (bIsAlways=true, bSatisfied=true).
-     * Caller should branch on QueryQuestActivationBlockers' UnknownQuest / NotPendingGiver blockers to
-     * disambiguate "no prereqs to worry about" from "quest isn't currently in giver state."
-     */
+	/**
+	 * Where a quest's prereqs stand right now, for a quest waiting for its giver or a running Step. FQuestActivatedEvent carries
+	 * the same status when the quest starts being tracked, and FQuestPrereqStatusFlippedEvent fires when its answer changes.
+	 * Any other quest returns a default-constructed status (bIsAlways=true, bSatisfied=true), and so does one with no prereqs.
+	 * To tell "no prereqs to worry about" from "not offered or running", check GetQuestPhase.
+	 */
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     FQuestPrereqStatus GetQuestPrereqStatus(FGameplayTag QuestTag) const;
 
@@ -579,8 +579,10 @@ private:
 	 */
 	int32 NextEntrySequence = 1;
     
-    /** Cache of current prereq status per quest in PendingGiver state. Populated by the manager's giver branch
-     *  and updated on enablement-watch transitions. Cleared when the quest leaves giver state. */
+	/** 
+	 * Cache of current prereq status, for each quest waiting for its giver and each running Step that has prereqs. The manager
+	 * writes it on every re-check of the quest's enablement watch, and clears it when the quest is given or ends. 
+	 */
     TMap<FGameplayTag, FQuestPrereqStatus> CachedPrereqStatus;
 
     /** Manager calls these via friend access. */

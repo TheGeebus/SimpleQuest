@@ -154,7 +154,7 @@ public:
                     SNew(STextBlock)
                         .Text(QuestStateView_Style::FormatTime(Item->ResolutionTime))
                         .Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
-                ]);  // no tag — non-tag column, opts out of cell-aware copy
+                ]);  // no tag - non-tag column, opts out of cell-aware copy
         }
         if (ColumnName == QuestStateView_Resolutions_ColumnIDs::Source)
         {
@@ -164,7 +164,7 @@ public:
             return WithStripe(SNew(SBox).Padding(FMargin(6.f, 2.f)).HAlign(HAlign_Right)
                 [
                     SNew(STextBlock).Text(Label).Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
-                ]);  // no tag — non-tag column
+                ]);  // no tag - non-tag column
         }
         return SNullWidget::NullWidget;
     }
@@ -398,7 +398,7 @@ void SQuestStateView::Construct(const FArguments& InArgs)
 
     // Restore the previously-active tab if a persisted entry exists for this panel. Saved as a named string
     // ("Resolutions" / "Entries" / "PrereqStatus") under the same FactsPanel section that the SFactsPanel
-    // uses for view-selection persistence — keys are namespaced by PersistenceKey.
+    // uses for view-selection persistence - keys are namespaced by PersistenceKey.
     if (!PersistenceKey.IsNone())
     {
         FString SavedTab;
@@ -639,7 +639,7 @@ int32 SQuestStateView::GetEffectiveSessionIndex() const
 void SQuestStateView::HandleTabChanged(EQuestStateViewTab NewTab)
 {
     ActiveTab = NewTab;
-    // No data work — visibility lambdas swap which list shows; status / empty lambdas re-evaluate from bindings.
+    // No data work - visibility lambdas swap which list shows; status / empty lambdas re-evaluate from bindings.
 
     // Persist the active tab so the next construction (e.g., editor restart) restores it. Same per-panel key
     // namespace as SFactsPanel's view-selection persistence.
@@ -685,7 +685,7 @@ FText SQuestStateView::GetEmptyMessageText() const
     FQuestPIEDebugChannel* Channel = FSimpleQuestEditor::GetPIEDebugChannel();
     if (!Channel || GetEffectiveSessionIndex() == INDEX_NONE)
     {
-        return LOCTEXT("EmptyNotInPIE", "Not in PIE — start Play In Editor to inspect live Quest State.");
+        return LOCTEXT("EmptyNotInPIE", "Not in PIE - start Play In Editor to inspect live Quest State.");
     }
     const bool bUnfilteredEmpty =
         (ActiveTab == EQuestStateViewTab::Resolutions  && AllResolutions.IsEmpty()) ||
@@ -697,14 +697,14 @@ FText SQuestStateView::GetEmptyMessageText() const
         switch (ActiveTab)
         {
         case EQuestStateViewTab::Resolutions:
-            return bInFlight ? LOCTEXT("EmptyNoResolutions", "PIE active — no quests have resolved yet.")
-                             : LOCTEXT("EmptyNoResolutionsSnapshot", "SNAPSHOT — no quests resolved this session.");
+            return bInFlight ? LOCTEXT("EmptyNoResolutions", "PIE active - no quests have resolved yet.")
+                             : LOCTEXT("EmptyNoResolutionsSnapshot", "SNAPSHOT - no quests resolved this session.");
         case EQuestStateViewTab::Entries:
-            return bInFlight ? LOCTEXT("EmptyNoEntries",     "PIE active — no quests have been entered yet.")
-                             : LOCTEXT("EmptyNoEntriesSnapshot",     "SNAPSHOT — no quests entered this session.");
+            return bInFlight ? LOCTEXT("EmptyNoEntries",     "PIE active - no quests have been entered yet.")
+                             : LOCTEXT("EmptyNoEntriesSnapshot",     "SNAPSHOT - no quests entered this session.");
         case EQuestStateViewTab::PrereqStatus:
-            return bInFlight ? LOCTEXT("EmptyNoPrereqs",     "PIE active — no quests are currently in PendingGiver state.")
-                             : LOCTEXT("EmptyNoPrereqsSnapshot",     "SNAPSHOT — no quests in PendingGiver state at session end.");
+            return bInFlight ? LOCTEXT("EmptyNoPrereqs",     "PIE active - no quest waiting for a giver, and no running Step with prerequisites.")
+                             : LOCTEXT("EmptyNoPrereqsSnapshot",     "SNAPSHOT - no quest waiting for a giver, and no running Step with prerequisites, at session end.");
         }
     }
     return FText::Format(LOCTEXT("EmptyFilterMismatch", "No rows match filter '{0}'."), FText::FromString(FilterText));
@@ -733,12 +733,12 @@ FText SQuestStateView::GetStatusText() const
 
     if (Session->bInFlight)
     {
-        // Live readout — Channel->GetCurrentGameTimeSeconds() ticks every frame via the Text_Lambda binding.
-        return FText::Format(LOCTEXT("StatusActive", "DEBUG (PIE) — t={0} — {1}"),
+        // Live readout - Channel->GetCurrentGameTimeSeconds() ticks every frame via the Text_Lambda binding.
+        return FText::Format(LOCTEXT("StatusActive", "DEBUG (PIE) - t={0} - {1}"),
             QuestStateView_Style::FormatTime(Channel->GetCurrentGameTimeSeconds()), CountText);
     }
 
-    return FText::Format(LOCTEXT("StatusSnapshot", "SNAPSHOT — Session {0} ended at t={1} — {2}"),
+    return FText::Format(LOCTEXT("StatusSnapshot", "SNAPSHOT - Session {0} ended at t={1} - {2}"),
         FText::AsNumber(Session->SessionNumber),
         QuestStateView_Style::FormatTime(Session->EndedAtGameTime),
         CountText);
@@ -875,9 +875,9 @@ bool SQuestStateView::RefreshPrereqsFromChannel()
 
     const TMap<FGameplayTag, FQuestPrereqStatus>& Map = Channel->GetPrereqStatusForSession(EffectiveIndex);
 
-    // Always rebuild — prereq snapshots can mutate internally (bSatisfied flips, leaf counts shift) without
-    // changing the map size, so a count diff would miss those updates. Map is bounded by quests-in-PendingGiver
-    // count (typically small). If this becomes a hot path, hash the map's contents for the diff key.
+    // Always rebuild - prereq snapshots can mutate internally (bSatisfied flips, leaf counts shift) without
+    // changing the map size, so a count diff would miss those updates. The map holds the quests waiting for a giver
+    // and the running Steps that have prereqs (typically few). If this becomes a hot path, hash its contents for the diff key.
     AllPrereqs.Reset(Map.Num());
     for (const TPair<FGameplayTag, FQuestPrereqStatus>& Pair : Map)
     {
@@ -1063,7 +1063,7 @@ void SQuestStateView::ApplyResolutionsFilter()
     {
         if (!Row.IsValid()) continue;
 
-        // Same populated-value gating as ApplyEntriesFilter — designer-authored "None" tags should retain literal
+        // Same populated-value gating as ApplyEntriesFilter - designer-authored "None" tags should retain literal
         // meaning when typed into the filter rather than matching every row with a defaulted OutcomeTag.
         const bool bQuestMatches   = Row->QuestTag.IsValid()
             && Row->QuestTag.GetTagName().ToString().Contains(FilterText);
@@ -1088,7 +1088,7 @@ void SQuestStateView::ApplyEntriesFilter()
 
         // Each per-field predicate gates on a populated-value check before the substring test. Unpopulated fields
         // (invalid tag, NAME_None FName, Unknown provenance, empty giver name) are excluded from the filter so a
-        // designer-authored "None" tag retains literal meaning when typed into the filter — without this gating,
+        // designer-authored "None" tag retains literal meaning when typed into the filter - without this gating,
         // "none" would match every row with any defaulted field because the cell rendering falls back to the string
         // "None" / "(none)" for empty values.
         const bool bDestMatches       = Row->DestTag.IsValid()
@@ -1116,7 +1116,7 @@ void SQuestStateView::ApplyPrereqsFilter()
     Prereqs.Reset();
     if (FilterText.IsEmpty()) { Prereqs.Append(AllPrereqs); return; }
 
-    // Match Quest + Type. Status (Met/Unmet) and Unmet (leaf count) are dynamic state — filtering on them isn't a
+    // Match Quest + Type. Status (Met/Unmet) and Unmet (leaf count) are dynamic state - filtering on them isn't a
     // useful workflow and would surface noise as values flip between frames. Type label mirrors the row widget's
     // LOCTEXT keys so localized values stay in sync.
     for (const TSharedPtr<FQuestStatePrereqRow>& Row : AllPrereqs)

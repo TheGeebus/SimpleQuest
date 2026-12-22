@@ -363,10 +363,10 @@ TArray<FQuestActivationBlocker> UQuestStateSubsystem::QueryQuestActivationBlocke
 		Out.Add(Blocker);
 	}
 
-	// 5. PrereqUnmet - read cached prereq status. Manager pushes this on giver-branch entry and on enablement-
-	//    watch transitions, so the cache reflects the current evaluation. Walk canonicals so the cache entry from
-	//    whichever placement was activated is found, even when the give event fires against the standalone-form
-	//    alias and the inlined placement holds the cached status.
+	// 5. PrereqUnmet - read cached prereq status. The manager keeps it current while a quest waits for its giver and while a
+	//    Step with prereqs runs, so a running Step with unmet prereqs reports this beside AlreadyLive. Walk canonicals so the
+	//    cache entry from whichever placement was activated is found, even when the give event fires against the
+	//    standalone-form alias and the inlined placement holds the cached status.
 	for (const FGameplayTag& CanonicalTag : CanonicalTags)
 	{
 		const FQuestPrereqStatus* Cached = CachedPrereqStatus.Find(CanonicalTag);

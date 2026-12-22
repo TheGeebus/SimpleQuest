@@ -1004,20 +1004,25 @@ private:
 
 	
 	/*------------------------------------------------------------------------------------------------------------------
-	 * Enablement Watches: whether a give would succeed, tracked per giver-gated quest in PendingGiver state.
+	 * Enablement Watches: where a quest's prerequisites stand, and whether a give would succeed.
 	 *
-	 * Every offered quest has an entry. It is Enabled while its prerequisites are met and it isn't Blocked. The entry
-	 * subscribes to each prereq leaf on both Added AND Removed events, and HandleBlockRequest and HandleClearBlockRequest
-	 * re-check it when the block changes. Transitions fire FQuestEnabledEvent or FQuestDisabledEvent, and nothing else
-	 * publishes either one. Designers binding to both events get bidirectional UI sync.
+	 * Every offered quest has an entry, and so does every running Step that has prerequisites. The entry subscribes to each
+	 * prereq leaf on both Added AND Removed events. ReevaluateEnablementWatch is the only publisher of three events:
+	 *   - FQuestPrereqStatusFlippedEvent, when the prerequisites as a whole become met or stop being met.
+	 *   - FQuestEnabledEvent and FQuestDisabledEvent, for an offer only. An offer is Enabled while its prerequisites are met and
+	 *     it isn't Blocked, so HandleBlockRequest and HandleClearBlockRequest re-check it when the block changes.
 	 *
-	 * Entries persist for the entire PendingGiver lifetime, and RestoreQuestlineGraph rebuilds them after a load. Cleared
-	 * on give success, abandon, or Deinitialize.
+	 * A held completion subscribes to the same leaves later than its Step's entry did (DeferChainToNextNodes), which is why
+	 * subscribers hear a flip before the FQuestEndedEvent it releases.
+	 *
+	 * An entry is made when the quest is offered or the Step starts, and rebuilt by RestoreQuestlineGraph after a load. It is
+	 * cleared when the quest is given (a given Step gets a new one as it starts), when it ends, and at Deinitialize.
 	 *----------------------------------------------------------------------------------------------------------------*/
 
 	struct FEnablementWatch
 	{
 		FName NodeTagName;
+		bool bLastKnownSatisfied = false;
 		bool bLastKnownEnabled = false;
 	};
 
@@ -1068,7 +1073,11 @@ private:
 	 */
 	void PublishGraphResolutions(const TArray<FQuestGraphResolution>& Resolutions, EQuestResolutionSource Source, const FQuestObjectiveActivationParams& CompleterContext);
 	
-	void RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr, bool bInitialEnabled);
+	/**
+	 * Starts watching a quest's prerequisites. Publishes nothing itself: the two flags are what subscribers were last told, so
+	 * the first ReevaluateEnablementWatch after this reports whatever has changed since.
+	 */
+	void RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr, bool bInitialSatisfied, bool bInitialEnabled);
 	void OnEnablementLeafFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event);
 	void OnEnablementLeafFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
 	void OnEnablementLeafResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);

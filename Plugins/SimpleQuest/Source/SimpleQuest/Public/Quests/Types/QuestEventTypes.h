@@ -16,7 +16,7 @@ class AActor;
  * EQuestEventTypes (bitmask, uint16): multi-select EXPOSURE configuration. "Which
  * events do I want to subscribe to?" Used on the ObserveQuestLifecycle K2 node's
  * per-flag Details-panel checkboxes, on FObservedQuestEventSettings's per-event
- * bools, and on the proxy's ExposedEventsMask int32. The 12 flags (bits 0-11)
+ * bools, and on the proxy's ExposedEventsMask int32. The 13 flags (bits 0-12)
  * require uint16 storage, which precludes BlueprintType - adopters needing a
  * BP-typed event identifier reach for the companion enum below.
  *
@@ -26,7 +26,7 @@ class AActor;
  * one-for-one (minus the bitmask semantics).
  *
  * The two are intentionally kept distinct rather than collapsed because their
- * shapes serve incompatible roles - bitmask wide enough for 10 flags vs single-
+ * shapes serve incompatible roles - bitmask wide enough for 13 flags vs single-
  * value narrow enough for BP-typed reflection. ToEventTypeMask below bridges them
  * for adopter C++ that needs to test arrival identity against exposure config.
  */
@@ -50,11 +50,12 @@ enum class EQuestEventTypes : uint16
     Deactivated     = 1 << 7,
     Blocked         = 1 << 8,
     Unblocked       = 1 << 9,
-    // Refusal flags are appended rather than filed beside the phase they belong to. EQuestLifecycleEventType below
+    // The flags from here on are appended rather than filed beside the phase they belong to. EQuestLifecycleEventType below
     // mirrors this order and is a BlueprintType uint8 used as a struct field and BP Switch operand in adopter
     // graphs, so inserting mid-enum would renumber values already authored against. Order here follows that.
     ProgressRefused = 1 << 10,
     ActivationFailed = 1 << 11,
+    PrerequisiteStatusFlipped = 1 << 12,
 };
 
 ENUM_CLASS_FLAGS(EQuestEventTypes);
@@ -84,6 +85,7 @@ enum class EQuestLifecycleEventType : uint8
     Unblocked,
     ProgressRefused,
     ActivationFailed,
+    PrerequisiteStatusFlipped,
 };
 
 /** Convert a single-value lifecycle identifier to its bitmask equivalent. */
@@ -103,6 +105,7 @@ FORCEINLINE EQuestEventTypes ToEventTypeMask(EQuestLifecycleEventType Single)
         case EQuestLifecycleEventType::Unblocked:        return EQuestEventTypes::Unblocked;
         case EQuestLifecycleEventType::ProgressRefused:  return EQuestEventTypes::ProgressRefused;
         case EQuestLifecycleEventType::ActivationFailed: return EQuestEventTypes::ActivationFailed;
+        case EQuestLifecycleEventType::PrerequisiteStatusFlipped: return EQuestEventTypes::PrerequisiteStatusFlipped;
         default:                                         return EQuestEventTypes::None;
     }
 }
@@ -118,8 +121,8 @@ FORCEINLINE EQuestEventTypes ToEventTypeMask(EQuestLifecycleEventType Single)
  *   - GiverActor: populated on Started for giver-gated quests; nullptr otherwise
  *
  * Consumers needing richer event-specific payloads (Progress amounts, Block reasons, GiveBlocked blocker
- * arrays, etc.) bind the corresponding narrow delegate instead - those payloads stay on the per-type
- * delegates rather than bloating the catch-all into a union.
+ * arrays, whether a PrerequisiteStatusFlipped went to met or unmet, etc.) bind the corresponding narrow delegate
+ * instead - those payloads stay on the per-type delegates rather than bloating the catch-all into a union.
  */
 USTRUCT(BlueprintType)
 struct FQuestLifecycleEventReport

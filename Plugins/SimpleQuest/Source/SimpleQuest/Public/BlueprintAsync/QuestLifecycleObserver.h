@@ -20,6 +20,7 @@ struct FQuestProgressRefusedEvent;
 struct FQuestObjectiveTriggerContext;
 struct FQuestEnabledEvent;
 struct FQuestStartedEvent;
+struct FQuestPrereqStatusFlippedEvent;
 struct FQuestEndedEvent;
 struct FQuestDeactivatedEvent;
 struct FQuestBlockedEvent;
@@ -69,8 +70,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FQuestSubscriptionCompletedDelegat
     FGameplayTag, QuestTag, FGameplayTag, MatchedChannel, FGameplayTag, OutcomeTag, FQuestEventPayload, Context);
 
 /**
- * Activated variant - adds the PrereqStatus payload so designers don't need to query separately. See the
- * lifecycle-delegate doc comment for the QuestTag vs MatchedChannel contract.
+ * Activated variant, shared by OnActivated and OnPrerequisiteStatusFlipped - adds the PrereqStatus payload so designers
+ * don't need to query separately. See the lifecycle-delegate doc comment for the QuestTag vs MatchedChannel contract.
  */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FQuestSubscriptionActivatedDelegate,
     FGameplayTag, QuestTag, FGameplayTag, MatchedChannel, FQuestEventPayload, Context, FQuestPrereqStatus, PrereqStatus);
@@ -175,6 +176,13 @@ public:
     UPROPERTY(BlueprintAssignable)
     FQuestSubscriptionStartedDelegate  OnStarted;
 
+    /**
+     * Fires when an offered quest's or a running Step's prereqs become met, or stop being met. PrereqStatus says which. No
+     * catch-up; OnActivated carries where they stand to start with, and its catch-up carries where they stand now.
+     */
+    UPROPERTY(BlueprintAssignable)
+    FQuestSubscriptionActivatedDelegate OnPrerequisiteStatusFlipped;
+
     /** Fires on objective progress ticks during the Live phase. Transient: no catch-up. */
     UPROPERTY(BlueprintAssignable)
     FQuestSubscriptionLifecycleDelegate OnProgress;
@@ -246,6 +254,7 @@ private:
     FDelegateHandle GiveBlockedHandle;
     FDelegateHandle ActivationFailedHandle;
     FDelegateHandle StartedHandle;
+    FDelegateHandle PrerequisiteStatusFlippedHandle;
     FDelegateHandle ProgressHandle;
     FDelegateHandle ProgressRefusedHandle;
     FDelegateHandle EndedHandle;
@@ -265,8 +274,8 @@ private:
      * descendant firing live during the deferral window would suppress catch-up for every other descendant in
      * the fan-out - under-firing the historical recovery the §1.1 fix exists to deliver.
      *
-     * No sets for Disabled / GiveBlocked / Given / Progress / Unblocked - those are transient or don't have
-     * catch-up semantics.
+     * No sets for Disabled / GiveBlocked / Given / PrerequisiteStatusFlipped / Progress / Unblocked - those are transient
+     * or don't have catch-up semantics.
      */
     TSet<FGameplayTag> TagsWithLiveActivatedSeen;
     TSet<FGameplayTag> TagsWithLiveEnabledSeen;
@@ -281,6 +290,7 @@ private:
     void HandleGiveBlocked(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event);
     void HandleActivationFailed(FGameplayTag Channel, const FQuestActivationFailedEvent& Event);
     void HandleStarted(FGameplayTag Channel, const FQuestStartedEvent& Event);
+    void HandlePrerequisiteStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event);
     void HandleProgress(FGameplayTag Channel, const FQuestProgressEvent& Event);
     void HandleProgressRefused(FGameplayTag Channel, const FQuestProgressRefusedEvent& Event);
     void HandleEnded(FGameplayTag Channel, const FQuestEndedEvent& Event);

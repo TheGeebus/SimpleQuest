@@ -14,6 +14,7 @@
 #include "Events/QuestDeactivatedEvent.h"
 #include "Events/QuestEnabledEvent.h"
 #include "Events/QuestEndedEvent.h"
+#include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestProgressEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
@@ -61,7 +62,7 @@ void UQuestLifecycleObserver::Activate()
 
     // Subscribe only to the channels the K2 node has exposed. Each guard saves both the SubscribeMessage cost and
     // a per-event broadcast call when the corresponding pin doesn't exist on the consumer side. Routing applies
-    // uniformly to all twelve subscriptions - designer chose at the ObserveQuestLifecycle call site whether they want
+    // uniformly to all thirteen subscriptions - designer chose at the ObserveQuestLifecycle call site whether they want
     // hierarchical (Descendants) or narrow (ExactMatch) delivery for this subscription instance.
 
     // Offer phase
@@ -90,6 +91,10 @@ void UQuestLifecycleObserver::Activate()
     if (IsExposed(EQuestEventTypes::Started))
     {
         StartedHandle = Signals->SubscribeMessage<FQuestStartedEvent>(QuestTag, this, &UQuestLifecycleObserver::HandleStarted, Routing);
+    }
+    if (IsExposed(EQuestEventTypes::PrerequisiteStatusFlipped))
+    {
+        PrerequisiteStatusFlippedHandle = Signals->SubscribeMessage<FQuestPrereqStatusFlippedEvent>(QuestTag, this, &UQuestLifecycleObserver::HandlePrerequisiteStatusFlipped, Routing);
     }
     if (IsExposed(EQuestEventTypes::Progress))
     {
@@ -223,6 +228,15 @@ void UQuestLifecycleObserver::HandleStarted(FGameplayTag Channel, const FQuestSt
     }
 }
 
+void UQuestLifecycleObserver::HandlePrerequisiteStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
+{
+    if (bCancelled) return;
+    if (OnPrerequisiteStatusFlipped.IsBound())
+    {
+        OnPrerequisiteStatusFlipped.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.PrereqStatus);
+    }
+}
+
 void UQuestLifecycleObserver::HandleEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)
 {
     if (bCancelled) return;
@@ -267,22 +281,23 @@ void UQuestLifecycleObserver::UnbindAll()
 {
     USignalSubsystem* Signals = ResolveSignalSubsystem();
     if (!Signals) return;
-    if (ActivatedHandle.IsValid())          Signals->UnsubscribeMessage(QuestTag, ActivatedHandle);
-    if (EnabledHandle.IsValid())            Signals->UnsubscribeMessage(QuestTag, EnabledHandle);
-    if (DisabledHandle.IsValid())           Signals->UnsubscribeMessage(QuestTag, DisabledHandle);
-    if (GiveBlockedHandle.IsValid())        Signals->UnsubscribeMessage(QuestTag, GiveBlockedHandle);
-    if (ActivationFailedHandle.IsValid())   Signals->UnsubscribeMessage(QuestTag, ActivationFailedHandle);
-    if (StartedHandle.IsValid())            Signals->UnsubscribeMessage(QuestTag, StartedHandle);
-    if (ProgressHandle.IsValid())           Signals->UnsubscribeMessage(QuestTag, ProgressHandle);
-    if (ProgressRefusedHandle.IsValid())    Signals->UnsubscribeMessage(QuestTag, ProgressRefusedHandle);
-    if (EndedHandle.IsValid())              Signals->UnsubscribeMessage(QuestTag, EndedHandle);
-    if (DeactivatedHandle.IsValid())        Signals->UnsubscribeMessage(QuestTag, DeactivatedHandle);
-    if (BlockedHandle.IsValid())            Signals->UnsubscribeMessage(QuestTag, BlockedHandle);
-    if (UnblockedHandle.IsValid())          Signals->UnsubscribeMessage(QuestTag, UnblockedHandle);
+    if (ActivatedHandle.IsValid())                  Signals->UnsubscribeMessage(QuestTag, ActivatedHandle);
+    if (EnabledHandle.IsValid())                    Signals->UnsubscribeMessage(QuestTag, EnabledHandle);
+    if (DisabledHandle.IsValid())                   Signals->UnsubscribeMessage(QuestTag, DisabledHandle);
+    if (GiveBlockedHandle.IsValid())                Signals->UnsubscribeMessage(QuestTag, GiveBlockedHandle);
+    if (ActivationFailedHandle.IsValid())           Signals->UnsubscribeMessage(QuestTag, ActivationFailedHandle);
+    if (StartedHandle.IsValid())                    Signals->UnsubscribeMessage(QuestTag, StartedHandle);
+    if (PrerequisiteStatusFlippedHandle.IsValid())  Signals->UnsubscribeMessage(QuestTag, PrerequisiteStatusFlippedHandle);
+    if (ProgressHandle.IsValid())                   Signals->UnsubscribeMessage(QuestTag, ProgressHandle);
+    if (ProgressRefusedHandle.IsValid())            Signals->UnsubscribeMessage(QuestTag, ProgressRefusedHandle);
+    if (EndedHandle.IsValid())                      Signals->UnsubscribeMessage(QuestTag, EndedHandle);
+    if (DeactivatedHandle.IsValid())                Signals->UnsubscribeMessage(QuestTag, DeactivatedHandle);
+    if (BlockedHandle.IsValid())                    Signals->UnsubscribeMessage(QuestTag, BlockedHandle);
+    if (UnblockedHandle.IsValid())                  Signals->UnsubscribeMessage(QuestTag, UnblockedHandle);
     ActivatedHandle = EnabledHandle = DisabledHandle = GiveBlockedHandle = FDelegateHandle();
     ActivationFailedHandle = ProgressRefusedHandle = FDelegateHandle();
     StartedHandle = ProgressHandle = EndedHandle = DeactivatedHandle = FDelegateHandle();
-    BlockedHandle = UnblockedHandle = FDelegateHandle();
+    BlockedHandle = UnblockedHandle = PrerequisiteStatusFlippedHandle = FDelegateHandle();
 }
 
 void UQuestLifecycleObserver::RunCatchUp(USignalSubsystem* Signals, UWorldStateSubsystem* WorldState)

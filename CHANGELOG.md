@@ -37,6 +37,9 @@ fires, so an objective that completes on its own input, such as a signal, a
 fact, or a timer, ignored them. A Step a Giver offered now keeps to its Gate
 setting after the give, too. And a Blocked quest no longer looks ready to
 give: ENABLED now waits for the block to clear as well as the prerequisites.
+A new event, PREREQUISITE STATUS FLIPPED, says when a quest's prerequisites
+become met or stop being met, whether it is waiting for a Giver or, for a
+Step, already running.
 
 ### Added
 
@@ -103,6 +106,20 @@ give: ENABLED now waits for the block to clear as well as the prerequisites.
   set of facts instead of an empty one. `CallWhenStateReady` lets your own
   code wait the same way. Nothing takes a hold on its own, so a game that
   doesn't call these registers exactly as before.
+
+- **An event for prerequisites becoming met, or no longer met.** PREREQUISITE
+  STATUS FLIPPED is published when a quest's prerequisites, taken as a whole,
+  become met or stop being met. It covers a quest that is waiting for its
+  Giver, and a running Step until the Step ends. Before, only an offered quest
+  announced such a change, through ENABLED and DISABLED. For a running Step, a
+  lever that lights up while it can be used had nothing to listen for. Turn on
+  On Prerequisite Status Flipped on the Observe Quest Lifecycle node, or
+  Observe Prerequisite Status Flipped on a tag in the Quest Observer
+  component; both are off by default. In C++, subscribe to
+  `FQuestPrereqStatusFlippedEvent`. Prereq Status says which way it went and
+  where each prerequisite stands. ACTIVATED carries the answer to start from.
+  The event itself is not replayed to an actor that arrives late, but the
+  ACTIVATED it receives carries the current answer.
 
 ### Changed
 
@@ -338,6 +355,22 @@ give: ENABLED now waits for the block to clear as well as the prerequisites.
   was already running. It's now refused with Activation Failed, reason
   Blocked, as it already was without a Giver.
 
+- **ACTIVATED no longer says a Step's prerequisites are met when they
+  aren't.** A Step with no Giver starts whatever its prerequisites say, and
+  they gate its progress or completion while it runs. But its ACTIVATED always
+  reported them as met and listed none, so a listener that showed a Step as
+  locked or ready showed it as ready. ACTIVATED now carries where each one
+  stands, both as the Step starts and when it is replayed to an actor that
+  arrives late.
+
+- **A running Step's prerequisites can be read while it runs.** Get Quest
+  Prereq Status answered only for a quest waiting for its Giver, and reported
+  a running Step's prerequisites as met whatever they were. It now answers for
+  both, also after a save is loaded. Query Quest Activation Blockers lists a
+  running Step's unmet prerequisites beside Already Live, and the Prereq
+  Status tab of the Quest State view lists running Steps that have
+  prerequisites.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to
@@ -376,6 +409,10 @@ give: ENABLED now waits for the block to clear as well as the prerequisites.
   reaches the recipients that exist when it is granted, and one that spawns or
   streams in later never sees it. The Giver, Observer, and Trigger components
   do catch up, as the page said.
+
+- **Reacting to Quest Events now lists every pin on the Observe Quest
+  Lifecycle node.** The page left out On Activation Failed and On Progress
+  Refused, and listed On Completed under the wrong phase.
 
 ---
 

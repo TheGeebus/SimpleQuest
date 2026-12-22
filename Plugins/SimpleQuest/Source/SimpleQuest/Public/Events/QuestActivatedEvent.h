@@ -14,12 +14,11 @@
  * first activation-wire arrival, regardless of prereq state.
  *
  * Three activation paths fire this event:
- *   - Giver-gated paths fire it at the giver-gate decision (PendingGiver state reached). PrereqStatus carries
- *     the actually-evaluated leaf snapshot, for showing which prerequisites are still unmet.
+ *   - Giver-gated paths fire it at the giver-gate decision (PendingGiver state reached).
  *   - Non-gated content-node paths fire it in HandleOnNodeStarted alongside FQuestStartedEvent (the cascade
  *     reached this node without a giver waypoint, so scope-entry and Live-transition collapse into a single
- *     call). PrereqStatus carries the default (bIsAlways=true, bSatisfied=true) — by definition the cascade only
- *     reached this node after upstream prereq deferral cleared.
+ *     call). Prerequisites aren't always met here: a Step with no giver starts whatever they say, and lets them
+ *     gate its progress or completion instead.
  *   - Asset-level activation publishes it on the questline's own tag channel at ActivateQuestlineGraph time,
  *     alongside FQuestStartedEvent. Symmetric with PublishGraphResolutions's close-out publish (§4.36).
  *     PrereqStatus carries the default; assets don't have a prereq concept (gating lives on individual content
@@ -57,8 +56,8 @@ struct FQuestActivatedEvent : public FQuestEventBase
 
 	/**
 	 * Snapshot of the quest's prerequisites at the moment this fires. Read PrereqStatus.Leaves for which ones the player still
-	 * needs to satisfy. It covers prerequisites only: a Blocked quest can't be given even with all of them met, so for "can be
-	 * given now", bind FQuestEnabledEvent.
+	 * needs to satisfy, and bind FQuestPrereqStatusFlippedEvent to hear the answer change. It covers prerequisites only: a Blocked
+	 * quest can't be given even with all of them met, so for "can be given now", bind FQuestEnabledEvent.
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	FQuestPrereqStatus PrereqStatus;

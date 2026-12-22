@@ -46,6 +46,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Pins|Run Phase", meta = (DisplayName = "On Started"))
 	bool bExposeOnStarted = true;
 
+	/** An offered quest's or a running Step's prereqs became met, or stopped being met. Prereq Status says which. */
+	UPROPERTY(EditAnywhere, Category = "Pins|Run Phase", meta = (DisplayName = "On Prerequisite Status Flipped"))
+	bool bExposeOnPrerequisiteStatusFlipped = false;
+
 	/** Objective progress tick during the Live phase. Context.CompletionContext carries CurrentCount / RequiredCount. */
 	UPROPERTY(EditAnywhere, Category = "Pins|Run Phase", meta = (DisplayName = "On Progress"))
 	bool bExposeOnProgress = false;

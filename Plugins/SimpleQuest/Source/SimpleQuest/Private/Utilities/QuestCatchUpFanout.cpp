@@ -106,7 +106,9 @@ namespace FQuestCatchUpFanout
 			}
 		}
 
-		if (Phase.Phase == EQuestPhase::Activated && QuestState)
+		// For the replayed ACTIVATED. Quest state keeps a status while a quest waits for its giver and while a Step with
+		// prerequisites runs. For anything else this is the default, which reads as met.
+		if (QuestState)
 		{
 			Out.PrereqStatus = QuestState->GetQuestPrereqStatus(CanonicalTag);
 		}

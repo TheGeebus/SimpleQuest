@@ -21,6 +21,7 @@ struct FQuestEnabledEvent;
 struct FQuestDisabledEvent;
 struct FQuestGiveBlockedEvent;
 struct FQuestStartedEvent;
+struct FQuestPrereqStatusFlippedEvent;
 struct FQuestProgressEvent;
 struct FQuestEndedEvent;
 struct FQuestDeactivatedEvent;
@@ -74,6 +75,10 @@ struct FObservedQuestEventSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveStarted = true;
 
+	/** An offered quest's or a running Step's prereqs became met, or stopped being met. PrereqStatus says which. No catch-up. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	bool bObservePrerequisiteStatusFlipped = false;
+
 	/** Per-step progress tick during Live phase. Transient; no catch-up. Opt-in (can be noisy). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveProgress = false;
@@ -126,7 +131,7 @@ struct FObservedQuestEventSettings
 /**
  * Per-actor lifecycle observer for a curated set of quest tags. Drop on any actor that needs to react to
  * specific quest state changes - UI receptionists, level-bound gameplay objects, world services. Each watched
- * tag's FObservedQuestEventSettings controls which of the twelve lifecycle events broadcast.
+ * tag's FObservedQuestEventSettings controls which of the thirteen lifecycle events broadcast.
  * 
  * Surface mirrors the ObserveQuestLifecycle K2 node's per-event delegates: same events, same payload shapes,
  * same catch-up semantics. The observer is the curated component-form alternative for designers who want
@@ -172,6 +177,7 @@ public:
 
 	// ── Run phase ────────────────────────────────────────────────────────────────────────────────
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams (FOnQuestStarted, FGameplayTag, QuestTag, FGameplayTag, MatchedChannel, FQuestEventPayload, Payload, AActor*, GiverActor);
+	DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams (FOnQuestPrerequisiteStatusFlipped, FGameplayTag, QuestTag, FGameplayTag, MatchedChannel, FQuestEventPayload, Payload, FQuestPrereqStatus, PrereqStatus);
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnQuestProgress, FGameplayTag, QuestTag, FGameplayTag, MatchedChannel, FQuestEventPayload, Payload);
 
 	// ── End phase ────────────────────────────────────────────────────────────────────────────────
@@ -211,6 +217,13 @@ public:
 	    Activate-input pulse - not just on first transition. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestStarted OnQuestStarted;
+
+	/**
+	 * Fires when an offered quest's or a running Step's prereqs become met, or stop being met. PrereqStatus says which. No
+	 * catch-up; OnQuestActivated carries where they stand to start with, and its catch-up carries where they stand now.
+	 */
+	UPROPERTY(BlueprintAssignable, BlueprintCallable)
+	FOnQuestPrerequisiteStatusFlipped OnQuestPrerequisiteStatusFlipped;
 
 	/** Fires on per-step progress ticks during the Live phase. Transient; no catch-up. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
@@ -276,6 +289,7 @@ protected:
 	virtual void HandleQuestDisabled			(FGameplayTag Channel, const FQuestDisabledEvent& Event);
 	virtual void HandleQuestGiveBlocked			(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event);
 	virtual void HandleQuestStarted				(FGameplayTag Channel, const FQuestStartedEvent& Event);
+	virtual void HandleQuestPrerequisiteStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event);
 	virtual void HandleQuestProgress			(FGameplayTag Channel, const FQuestProgressEvent& Event);
 	virtual void HandleQuestCompleted			(FGameplayTag Channel, const FQuestEndedEvent& Event);
 	virtual void HandleQuestDeactivated			(FGameplayTag Channel, const FQuestDeactivatedEvent& Event);

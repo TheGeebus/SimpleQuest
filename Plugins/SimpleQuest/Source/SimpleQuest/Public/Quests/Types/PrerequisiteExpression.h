@@ -174,8 +174,8 @@ struct SIMPLEQUEST_API FQuestPrereqLeafStatus
  * designer-facing UI (giver indicators, dialogue dynamic text) can render contextual information about what
  * the player still needs to do.
  *
- * Built by FPrerequisiteExpression::EvaluateWithLeafStatus. Populated as part of FQuestActivatedEvent's payload
- * when the lifecycle redesign lands; also used by the activation-blocker query API for the PrereqUnmet case.
+ * Built by FPrerequisiteExpression::EvaluateWithLeafStatus. FQuestActivatedEvent and FQuestPrereqStatusFlippedEvent carry one,
+ * and the activation-blocker query API reads one for the PrereqUnmet case.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestPrereqStatus

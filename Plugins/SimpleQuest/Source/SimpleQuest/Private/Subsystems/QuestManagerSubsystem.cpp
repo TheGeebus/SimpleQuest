@@ -29,6 +29,7 @@
 #include "Events/QuestEntryRecordedEvent.h"
 #include "Events/QuestBlockedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
+#include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
 #include "Events/QuestTriggerDeactivatedEvent.h"
 #include "Events/QuestTriggerResponseEvent.h"
@@ -1395,14 +1396,16 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         if (!NodeTag.IsValid()) continue;
 
         // A node waiting for its giver. Its facts came back with the save, but what the offer is waiting on isn't saved: the
-        // prerequisite status a give is checked against, and the watch that publishes ENABLED and DISABLED. Without them every
-        // restored offer reads as ready. Nothing is published here; catch-up tells late subscribers where the offer stands.
+        // prerequisite status a give is checked against, and the watch that reports it changing and publishes ENABLED and
+        // DISABLED. Without them every restored offer reads as ready. Nothing is published here; catch-up tells late subscribers
+        // where the offer stands.
         if (StateSubsystem && FQuestLifecycleQuery::IsPendingGiver(WorldState, NodeTag))
         {
             Node->bWasGiverGated = true;
-            StateSubsystem->UpdateQuestPrereqStatus(NodeTag, Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, StateSubsystem));
+            const FQuestPrereqStatus PrereqStatus = Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, StateSubsystem);
+            StateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
             const bool bEnabled = FQuestLifecycleQuery::IsEnabled(WorldState, StateSubsystem, NodeTag);
-            RegisterEnablementWatch(NodeTag, NodeTag.GetTagName(), Node->PrerequisiteExpression, bEnabled);
+            RegisterEnablementWatch(NodeTag, NodeTag.GetTagName(), Node->PrerequisiteExpression, PrereqStatus.bSatisfied, bEnabled);
             UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - '%s' is still waiting for its giver (enabled=%d)"),
                 *Graph->GetName(), *NodeTag.ToString(), bEnabled ? 1 : 0);
         }
@@ -1419,6 +1422,17 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
             UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("RestoreQuestlineGraph: '%s' - Step '%s' already has a live objective; skipping"),
                 *Graph->GetName(), *NodeTag.ToString());
             continue;
+        }
+
+        // Where a running Step's prerequisites stand isn't saved either, so work it out from the restored facts and go on
+        // reporting from there. As with an offer above, nothing is published here.
+        if (StateSubsystem && !Step->PrerequisiteExpression.IsAlways())
+        {
+            const FQuestPrereqStatus PrereqStatus = Step->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, StateSubsystem);
+            StateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
+            RegisterEnablementWatch(NodeTag, NodeTag.GetTagName(), Step->PrerequisiteExpression, PrereqStatus.bSatisfied, false);
+            UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - '%s' is still running (prereqs satisfied=%d)"),
+                *Graph->GetName(), *NodeTag.ToString(), PrereqStatus.bSatisfied ? 1 : 0);
         }
 
         FQuestObjectiveActivationParams IncomingParams;
@@ -1828,22 +1842,35 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
         const bool bIsWrapperReentry = Node->IsContainerNode() && FQuestLifecycleQuery::IsLive(WorldState, Node->GetContextualTag());
         if (!bIsWrapperReentry)
         {
-            // FQuestActivatedEvent - "this quest is now in scope." Originally fired only at the giver-gate
-            // path (where scope means PendingGiver state); broadened so adopters get a universal entry-point
-            // signal at every cascade waypoint. Giver-gated paths still fire Activated earlier at the
-            // GiverGateFire decision (with the actual evaluated PrereqStatus); skipping the publish here
-            // when bWasGiverGated avoids the double-fire. Non-gated paths get Activated alongside Started in
-            // the same call - adopters who care about the giver-gating distinction branch on the instance's
-            // bWasGiverGated flag or check PrereqStatus.bIsAlways.
+            const FGameplayTag NodeTag = Node->GetContextualTag();
+
+            // Where the prerequisites stand as the quest starts. Evaluated rather than assumed met: a Step with no giver starts
+            // whatever they say and lets them gate its progress or completion instead, and an activation can bypass them.
+            const FQuestPrereqStatus PrereqStatus = Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, QuestStateSubsystem);
+
+            // A Step's prerequisites go on mattering while it runs, so a Step that has any keeps its status current and reports
+            // every flip. A container's only decide whether it starts. Cached before anything is published, so a subscriber that
+            // asks for the status from inside ACTIVATED gets the one the event carries.
+            const bool bReportsFlips = Node->IsStepNode() && !PrereqStatus.bIsAlways;
+            if (bReportsFlips && QuestStateSubsystem) QuestStateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
+
+            // FQuestActivatedEvent - "this quest is now in scope." A giver-gated quest published it when it was offered (the
+            // GiverGateFire decision), so it isn't published twice. Everything else publishes it here, alongside Started.
             if (!Node->bWasGiverGated)
             {
-                // Non-gated paths reach HandleOnNodeStarted only after upstream prereq deferral cleared
-                // (DeferActivation gating). By definition prereqs are satisfied here; default-constructed
-                // PrereqStatus carries the satisfied = true semantics. Adopters can still call
-                // QuestStateSubsystem::QueryQuestActivationBlockers if they want the live snapshot.
-                FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestActivatedEvent(Node->GetContextualTag(), Context, FQuestPrereqStatus{}));
+                FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestActivatedEvent(NodeTag, Context, PrereqStatus));
             }
-            FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestStartedEvent(Node->GetContextualTag(), Context, GiverActor));
+
+            // Watch from what subscribers were last told: the status above or, for a given Step, that its prerequisites were met,
+            // since a give is refused otherwise. ReevaluateEnablementWatch then reports what changed since, even from inside
+            // ACTIVATED. A subscriber may also have ended the Step there, and an ended Step reports nothing.
+            if (bReportsFlips && FQuestLifecycleQuery::IsLive(WorldState, NodeTag))
+            {
+                const bool bLastToldSatisfied = Node->bWasGiverGated || PrereqStatus.bSatisfied;
+                RegisterEnablementWatch(NodeTag, NodeTag.GetTagName(), Node->PrerequisiteExpression, bLastToldSatisfied, false);
+                ReevaluateEnablementWatch(NodeTag);
+            }
+            FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestStartedEvent(NodeTag, Context, GiverActor));
             
             // Durable Started anchor on scope entry. Writing the anchor here - where the Started event already fires -
             // lets catch-up (which keys Activated/Started replay on Started) reconstruct an entered-but-never-Live
@@ -2666,15 +2693,16 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
             FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Instance, FQuestActivatedEvent(CanonicalTag, Context, PrereqStatus));
 
             // A subscriber may have answered ACTIVATED on the spot, by giving the quest or blocking it, so look again rather than
-            // trust the status read above. A quest that was given has left PendingGiver and needs no watch. One still waiting
-            // starts out not Enabled, and ReevaluateEnablementWatch publishes ENABLED: now, or once nothing stands in the way.
+            // trust the status read above. A quest that was given has left PendingGiver and needs no watch. One still waiting is
+            // watched from what ACTIVATED just told everyone, and starts out not Enabled. ReevaluateEnablementWatch reports what
+            // changed since, then publishes ENABLED: now, or once nothing stands in the way.
             const TCHAR* Detail = TEXT("not watched (a subscriber answered Activated on the spot)");
             if (FQuestLifecycleQuery::IsPendingGiver(WorldState, CanonicalTag))
             {
                 Detail = !PrereqStatus.bSatisfied ? TEXT("unmet (watching for satisfy)")
                     : FQuestLifecycleQuery::IsBlocked(WorldState, CanonicalTag) ? TEXT("satisfied, but Blocked (watching for the unblock)")
                     : TEXT("satisfied (Enabled fired)");
-                RegisterEnablementWatch(CanonicalTag, CanonicalTagName, Instance->PrerequisiteExpression, false);
+                RegisterEnablementWatch(CanonicalTag, CanonicalTagName, Instance->PrerequisiteExpression, PrereqStatus.bSatisfied, false);
                 ReevaluateEnablementWatch(CanonicalTag);
             }
 
@@ -2864,6 +2892,7 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     {
         SetQuestResolved(Node->GetContextualTag(), OutcomeTag, ResolvedPath, EQuestResolutionSource::Graph, OriginatingEventID);
         UnwireStepTriggerSubscriptions(Node->GetContextualTag());
+        ClearEnablementWatch(Node->GetContextualTag());   // it ended, so there is nothing left to report about its prerequisites
     }
 
     PublishQuestEndedEvent(Node, OutcomeTag, EQuestResolutionSource::Graph, FQuestEventPayload(), InheritedForward);
@@ -3168,7 +3197,7 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
         ClearQuestPendingGiver(QuestTag);
     }
 
-    // Enablement watch cleanup: Defensive against entry persisting after deactivation.
+    // Enablement watch cleanup: an offered quest has one, and so does a running Step with prerequisites.
     ClearEnablementWatch(QuestTag);
 
     // Active node cleanup: Use Node instead of redundant lookup
@@ -3607,7 +3636,8 @@ void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const
         Event.Source == EDeactivationSource::External ? TEXT("External") : TEXT("Internal"));
 
     // The block may have been the last thing between an offered quest and its give, and no leaf event is coming to say so.
-    // After the Unblocked publish above, so subscribers hear UNBLOCKED before ENABLED. Returns at once if nothing is offered.
+    // After the Unblocked publish above, so subscribers hear UNBLOCKED before ENABLED. Publishes nothing for a running Step: a
+    // block never changes whether prerequisites are met.
     ReevaluateEnablementWatch(QuestTag);
 
     // A Blocked Step may be holding a completion, and no leaf event is coming to wake it. Try it now, after the Unblocked
@@ -4566,12 +4596,14 @@ void UQuestManagerSubsystem::PublishGraphResolutions(const TArray<FQuestGraphRes
     }
 }
 
-void UQuestManagerSubsystem::RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr, bool bInitialEnabled)
+void UQuestManagerSubsystem::RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr,
+    bool bInitialSatisfied, bool bInitialEnabled)
 {
     if (!QuestSignalSubsystem) return;
 
     FEnablementWatch& Watch = EnablementWatches.FindOrAdd(QuestTag);
     Watch.NodeTagName = NodeTagName;
+    Watch.bLastKnownSatisfied = bInitialSatisfied;
     Watch.bLastKnownEnabled = bInitialEnabled;
 
     TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = EnablementWatchHandles.FindOrAdd(QuestTag);
@@ -4584,9 +4616,10 @@ void UQuestManagerSubsystem::RegisterEnablementWatch(FGameplayTag QuestTag, FNam
         &UQuestManagerSubsystem::OnEnablementLeafEntryRecorded,
         Handles);
 
-    UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("RegisterEnablementWatch: '%s' subscribed to %d channel(s), initial enabled=%d"),
+    UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("RegisterEnablementWatch: '%s' subscribed to %d channel(s), initial satisfied=%d enabled=%d"),
         *QuestTag.ToString(),
         Handles.Num(),
+        bInitialSatisfied ? 1 : 0,
         bInitialEnabled ? 1 : 0);
 }
 
@@ -4627,6 +4660,10 @@ void UQuestManagerSubsystem::ReevaluateEnablementWatch(FGameplayTag QuestTag)
     FEnablementWatch* Watch = EnablementWatches.Find(QuestTag);
     if (!Watch) return;
 
+    // Only a quest that is waiting for its giver or running has anything to report. An ending one loses that state a moment
+    // before its watch is cleared, and the facts written in between can land here.
+    if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag)) return;
+
     UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(Watch->NodeTagName);
     if (!Instance) return;
 
@@ -4643,15 +4680,34 @@ void UQuestManagerSubsystem::ReevaluateEnablementWatch(FGameplayTag QuestTag)
         StateSubsystem->UpdateQuestPrereqStatus(QuestTag, NewStatus);
     }
 
-    // Would a give succeed now? The watch only exists while the quest waits for its giver, so this is the rest of
-    // FQuestLifecycleQuery::IsEnabled: prerequisites met, and not Blocked.
-    const bool bBlocked = FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag);
-    const bool bEnabled = NewStatus.bSatisfied && !bBlocked;
+    if (!QuestSignalSubsystem) return;
+
+    // The prerequisites flipped, for an offer and a running Step alike. This goes out ahead of ENABLED and DISABLED, so
+    // subscribers hear the cause before its effect.
+    if (NewStatus.bSatisfied != Watch->bLastKnownSatisfied)
+    {
+        Watch->bLastKnownSatisfied = NewStatus.bSatisfied;
+
+        UE_LOG(LogSimpleQuestSubscription, Log, TEXT("ReevaluateEnablementWatch: '%s' - prereqs %s, publishing PrereqStatusFlipped"),
+            *QuestTag.ToString(),
+            NewStatus.bSatisfied ? TEXT("now satisfied") : TEXT("no longer satisfied"));
+        FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Instance, FQuestPrereqStatusFlippedEvent(QuestTag,
+            AssembleEventContext(Instance, FQuestObjectiveTriggerContext()), NewStatus));
+
+        // A subscriber may have given, blocked, or ended the quest on the spot, or flipped the prerequisites back. Any of those
+        // can remove the watch or replace it, so find it again and ask everything below afresh.
+        Watch = EnablementWatches.Find(QuestTag);
+        if (!Watch) return;
+    }
+
+    // ENABLED and DISABLED say whether a give would succeed, so they are only for a quest waiting for its giver. A running Step
+    // stops here.
+    if (!FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag)) return;
+
+    const bool bEnabled = FQuestLifecycleQuery::IsEnabled(WorldState, QuestStateSubsystem, QuestTag);
     if (bEnabled == Watch->bLastKnownEnabled) return;  // no transition
 
     Watch->bLastKnownEnabled = bEnabled;
-
-    if (!QuestSignalSubsystem) return;
     FQuestEventPayload Context = AssembleEventContext(Instance, FQuestObjectiveTriggerContext());
 
     if (bEnabled)
@@ -4664,7 +4720,7 @@ void UQuestManagerSubsystem::ReevaluateEnablementWatch(FGameplayTag QuestTag)
     {
         UE_LOG(LogSimpleQuestSubscription, Log, TEXT("ReevaluateEnablementWatch: '%s' - %s, publishing Disabled"),
             *QuestTag.ToString(),
-            bBlocked ? TEXT("Blocked") : TEXT("prereqs no longer satisfied"));
+            FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag) ? TEXT("Blocked") : TEXT("prereqs no longer satisfied"));
         FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Instance, FQuestDisabledEvent(QuestTag, Context));
     }
 }
@@ -4678,7 +4734,8 @@ void UQuestManagerSubsystem::ClearEnablementWatch(FGameplayTag QuestTag)
     }
     EnablementWatches.Remove(QuestTag);
 
-    // Clear cached prereq status. The quest is leaving giver state, the cache entry is no longer relevant.
+    // Clear the cached prereq status with it. The quest was given or has ended, and a Step that was just given caches a fresh
+    // one as it starts (HandleOnNodeStarted).
     if (UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr)
     {
         StateSubsystem->ClearQuestPrereqStatus(QuestTag);

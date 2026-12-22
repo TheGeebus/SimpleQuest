@@ -11,6 +11,7 @@
 #include "Events/QuestEnabledEvent.h"
 #include "Events/QuestEndedEvent.h"
 #include "Events/QuestGiveBlockedEvent.h"
+#include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
@@ -68,8 +69,13 @@ public:
 	}
 	void OnActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)
 	{
+		ActivatedStatuses.Add(Event.PrereqStatus);
 		Sequence.Add(TEXT("Activated"));
 		if (AnswerActivated) { AnswerActivated(); }
+	}
+	void OnPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
+	{
+		Sequence.Add(Event.PrereqStatus.bSatisfied ? TEXT("PrereqsMet") : TEXT("PrereqsUnmet"));
 	}
 	void OnEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)     { Sequence.Add(TEXT("Enabled")); }
 	void OnDisabled(FGameplayTag Channel, const FQuestDisabledEvent& Event)   { Sequence.Add(TEXT("Disabled")); }
@@ -95,6 +101,9 @@ public:
 	TArray<EQuestActivationBlocker> GiveRefusalReasons;
 	TArray<EQuestActivationBlocker> ActivationFailureReasons;
 	TArray<FString> Sequence;
+
+	/** The prerequisite status each ACTIVATED carried, in the order they arrived. */
+	TArray<FQuestPrereqStatus> ActivatedStatuses;
 
 	/** Runs inside the ACTIVATED callback, for a test that answers the offer on the spot. */
 	TFunction<void()> AnswerActivated;

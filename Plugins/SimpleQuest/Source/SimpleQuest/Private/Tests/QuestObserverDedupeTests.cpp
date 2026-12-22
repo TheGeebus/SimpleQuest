@@ -6,6 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "Components/QuestObserverComponent.h"
+#include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
@@ -197,6 +198,42 @@ bool FQuestObserverDedupe_SeparateTagsBothReport::RunTest(const FString& Paramet
 
 	TestEqual(TEXT("the first tag reported"),  Fixture.Sink->CountFor(TAG_ObsFixture_Child,   EQuestLifecycleEventType::Started), 1);
 	TestEqual(TEXT("the second tag reported"), Fixture.Sink->CountFor(TAG_ObsFixture_Sibling, EQuestLifecycleEventType::Started), 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The component's opt-in for PREREQUISITE STATUS FLIPPED. The manager's own tests listen on the bus
+// directly, so nothing in them would notice this path missing.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserver_ReportsPrerequisiteStatusFlipped,
+	"SimpleQuest.Observer.ReportsPrerequisiteStatusFlipped", ObsTestFlags)
+bool FQuestObserver_ReportsPrerequisiteStatusFlipped::RunTest(const FString& Parameters)
+{
+	FObsFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard Guard(Fixture.GameInstance);
+
+	FObservedQuestEventSettings OptedIn;
+	OptedIn.Routing = FSignalRoutingDefaults::ExactOnly;
+	OptedIn.bObservePrerequisiteStatusFlipped = true;
+
+	FObservedQuestEventSettings Default;
+	Default.Routing = FSignalRoutingDefaults::ExactOnly;
+
+	FQuestObserverDedupeTestAccess::SetObserved(Fixture.Observer,
+		{ { TAG_ObsFixture_Child, OptedIn }, { TAG_ObsFixture_Sibling, Default } });
+	FQuestObserverDedupeTestAccess::Register(Fixture.Observer);
+
+	for (const FGameplayTag Tag : { TAG_ObsFixture_Child, TAG_ObsFixture_Sibling })
+	{
+		Fixture.Signals->PublishMessage<FQuestPrereqStatusFlippedEvent>(Tag,
+			FQuestPrereqStatusFlippedEvent(Tag, FQuestEventPayload(), FQuestPrereqStatus()));
+	}
+
+	TestEqual(TEXT("reports for the tag that opted in"),
+		Fixture.Sink->CountFor(TAG_ObsFixture_Child, EQuestLifecycleEventType::PrerequisiteStatusFlipped), 1);
+	TestEqual(TEXT("reports for the tag left on its defaults"),
+		Fixture.Sink->CountFor(TAG_ObsFixture_Sibling, EQuestLifecycleEventType::PrerequisiteStatusFlipped), 0);
 	return true;
 }
 

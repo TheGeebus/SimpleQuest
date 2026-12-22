@@ -66,7 +66,7 @@ If you need custom orchestration logic (analytics, save integration, bespoke act
 
 ## 6. Inspect during PIE
 
-Start Play In Editor. The graph panel shows per-state colored halos on content nodes (active, completed, blocked, etc.). Open **Window > Developer Tools > Debug > Facts Panel** and pick a view: **World State** is a searchable live list of every asserted fact, including the per-node lifecycle facts the framework writes; **Quest State** holds the detail a fact can't - each resolution with its outcome, time, and source; each entry with where it came from; and the prerequisite status of anything waiting on a giver. Every menu invocation opens a fresh panel, so the two views can sit side by side. Hover any leaf in the Prereq Examiner to see whether it's satisfied, unsatisfied, or in-progress.
+Start Play In Editor. The graph panel shows per-state colored halos on content nodes (active, completed, blocked, etc.). Open **Window > Developer Tools > Debug > Facts Panel** and pick a view: **World State** is a searchable live list of every asserted fact, including the per-node lifecycle facts the framework writes; **Quest State** holds the detail a fact can't - each resolution with its outcome, time, and source; each entry with where it came from; and the prerequisite status of anything waiting on a giver, and of every running Step that has prerequisites. Every menu invocation opens a fresh panel, so the two views can sit side by side. Hover any leaf in the Prereq Examiner to see whether it's satisfied, unsatisfied, or in-progress.
 
 ## 7. Catch authoring drift
 

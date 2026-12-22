@@ -26,6 +26,7 @@
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Tests/QuestStepGateTestTypes.h"
+#include "Utilities/QuestCatchUpFanout.h"
 #include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
@@ -212,6 +213,13 @@ namespace QuestStepGateTest
 			Signals->SubscribeMessage<FQuestGiveBlockedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnGiveBlocked);
 			Signals->SubscribeMessage<FQuestStartedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnStarted);
 			Signals->SubscribeMessage<FQuestBlockedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnBlocked);
+		}
+
+		/** Also records Gated's prerequisites being met or no longer met. A test that wants it asks, for the same reason. */
+		void ListenToPrerequisites()
+		{
+			Signals->SubscribeMessage<FQuestPrereqStatusFlippedEvent>(TAG_StepGate_Gated, Listener.Get(),
+				&UQuestStepGateTestListener::OnPrereqStatusFlipped);
 		}
 
 		/** Starts a Step the way Activate Quest does - a request on the bus - and checks it went Live. */
@@ -733,6 +741,275 @@ bool FQuestStepGate_OfferSurvivesALoad::RunTest(const FString& Parameters)
 		TestEqual(TEXT("saved with a prerequisite unmet: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("GiveBlocked, Enabled, Started")));
 	}
+	return true;
+}
+
+/**
+ * ACTIVATED tells subscribers where a Step's prerequisites stand, and a Step with no Giver starts whatever they say. One that
+ * starts with a prerequisite unmet has to say so, to whoever hears it live and to whoever subscribes later.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ActivatedCarriesTheRealStatus,
+	"SimpleQuest.StepGate.ActivatedCarriesTheRealPrerequisiteStatus", QuestStepGateTest::Flags)
+bool FQuestStepGate_ActivatedCarriesTheRealStatus::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.ListenToTheOffer();
+	if (!F.StartLive(*this, F.Gated)) return false;
+
+	if (!TestEqual(TEXT("ACTIVATED events for Gated"), F.Listener->ActivatedStatuses.Num(), 1)) return false;
+	const FQuestPrereqStatus& Heard = F.Listener->ActivatedStatuses[0];
+	TestFalse(TEXT("ACTIVATED said Gated's prerequisites were met while the door was closed"), Heard.bSatisfied);
+	const bool bListsTheDoor = Heard.Leaves.ContainsByPredicate([](const FQuestPrereqLeafStatus& Leaf)
+	{
+		return Leaf.LeafTag == TAG_StepGate_DoorOpen && !Leaf.bSatisfied;
+	});
+	TestTrue(TEXT("ACTIVATED listed the closed door as unmet"), bListsTheDoor);
+
+	const FQuestCatchUpFanout::FTagReconstruction Late =
+		FQuestCatchUpFanout::ReconstructTag(TAG_StepGate_Gated, TAG_StepGate_Gated, F.WorldState, F.QuestState);
+	TestFalse(TEXT("ACTIVATED replayed to a late subscriber said Gated's prerequisites were met"), Late.PrereqStatus.bSatisfied);
+	return true;
+}
+
+/** A running Step tells its subscribers each time its prerequisites are met or stop being met, whichever setting they gate. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_LiveStepReportsPrerequisiteFlips,
+	"SimpleQuest.StepGate.LiveStepReportsPrerequisiteFlips", QuestStepGateTest::Flags)
+bool FQuestStepGate_LiveStepReportsPrerequisiteFlips::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const EPrerequisiteGateMode Mode : { EPrerequisiteGateMode::GatesProgression, EPrerequisiteGateMode::GatesCompletion })
+	{
+		const FString Setting = StaticEnum<EPrerequisiteGateMode>()->GetNameStringByValue(static_cast<int64>(Mode));
+
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::SetGateMode(F.Gated, Mode);
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		F.ListenToTheOffer();
+		F.ListenToPrerequisites();
+		if (!F.StartLive(*this, F.Gated)) return false;
+
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+		TestEqual(*FString::Printf(TEXT("%s: the events Gated's subscribers heard, in order"), *Setting), F.Listener->SequenceText(),
+			FString(TEXT("Activated, Started, PrereqsMet, PrereqsUnmet")));
+	}
+	return true;
+}
+
+/** The event is about the whole answer. With two prerequisites that must both be met, the first one says nothing. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OnePrerequisiteOfTwoIsNotAFlip,
+	"SimpleQuest.StepGate.OnePrerequisiteOfTwoIsNotAFlip", QuestStepGateTest::Flags)
+bool FQuestStepGate_OnePrerequisiteOfTwoIsNotAFlip::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FPrerequisiteExpression& Prerequisites = FQuestStepGateTestAccess::Prerequisites(F.Gated);
+	const int32 AndIndex = Prerequisites.AddCombinator(EPrerequisiteExpressionType::And);
+	Prerequisites.AddCombinatorChild(AndIndex, Prerequisites.AddFactLeaf(TAG_StepGate_DoorOpen));
+	Prerequisites.AddCombinatorChild(AndIndex, Prerequisites.AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName()));
+	Prerequisites.RootIndex = AndIndex;
+	F.Register();
+	F.ListenToPrerequisites();
+	if (!F.StartLive(*this, F.Gated) || !F.StartLive(*this, F.Source)) return false;
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("events Gated's subscribers heard with only the door open"), F.Listener->Sequence.Num(), 0);
+	if (!F.CompleteObjective(*this, F.Source)) return false;
+	TestEqual(TEXT("the events Gated's subscribers heard once both were met"), F.Listener->SequenceText(), FString(TEXT("PrereqsMet")));
+	return true;
+}
+
+/**
+ * While a Step waits for its Giver, the flip comes first and ENABLED or DISABLED follows, if it follows at all. A block changes
+ * whether the Step can be given, not whether its prerequisites are met, so it never publishes a flip.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OfferReportsFlipsBeforeEnabled,
+	"SimpleQuest.StepGate.OfferReportsFlipsBeforeEnabledAndDisabled", QuestStepGateTest::Flags)
+bool FQuestStepGate_OfferReportsFlipsBeforeEnabled::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.ListenToTheOffer();
+	F.ListenToPrerequisites();
+	F.Offer(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	F.Block(TAG_StepGate_Gated);
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);   // already not Enabled, so only the flip is news
+	F.ClearBlock(TAG_StepGate_Gated);                  // and still not Enabled, with the door closed
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Activated, PrereqsMet, Enabled, Blocked, Disabled, PrereqsUnmet, Unblocked, PrereqsMet, Enabled, PrereqsUnmet, Disabled")));
+	return true;
+}
+
+/** A given Step keeps reporting after the give. ENABLED and DISABLED don't come back with it: there is nothing left to give. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GivenStepKeepsReportingFlips,
+	"SimpleQuest.StepGate.GivenStepKeepsReportingFlips", QuestStepGateTest::Flags)
+bool FQuestStepGate_GivenStepKeepsReportingFlips::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.ListenToTheOffer();
+	F.ListenToPrerequisites();
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);   // met, so the give is accepted
+	if (!F.StartGiven(*this, F.Gated)) return false;
+
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Activated, Enabled, Started, PrereqsUnmet, PrereqsMet")));
+	return true;
+}
+
+/** When a flip releases a completion the Step was holding, subscribers hear the reason before the result. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_FlipComesBeforeTheCompletionItReleases,
+	"SimpleQuest.StepGate.FlipComesBeforeTheCompletionItReleases", QuestStepGateTest::Flags)
+bool FQuestStepGate_FlipComesBeforeTheCompletionItReleases::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.ListenToPrerequisites();
+	if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestTrue(TEXT("the manager holds Gated's completion"), F.IsHolding(TAG_StepGate_Gated))) return false;
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("PrereqsMet, Ended")));
+	return true;
+}
+
+/** Once a Step ends, by completing or by being deactivated, its prerequisites are nobody's news and nothing is kept about them. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_EndedStepStopsReportingFlips,
+	"SimpleQuest.StepGate.EndedStepStopsReportingFlips", QuestStepGateTest::Flags)
+bool FQuestStepGate_EndedStepStopsReportingFlips::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	// Both ways of ending start the same: a running Step whose door has just opened, which is the one flip it should report.
+	const auto StartAndOpenTheDoor = [this](FFixture& F) -> bool
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		F.ListenToPrerequisites();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		return true;
+	};
+	const auto CloseAndOpenTheDoor = [](FFixture& F)
+	{
+		F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	};
+
+	{
+		FFixture F;
+		if (!StartAndOpenTheDoor(F) || !F.CompleteObjective(*this, F.Gated)) return false;
+		if (!TestTrue(TEXT("completed: Gated completed"), F.IsCompleted(TAG_StepGate_Gated))) return false;
+		TestFalse(TEXT("completed: quest state still keeps a prerequisite status for Gated"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Gated));
+		CloseAndOpenTheDoor(F);
+		TestEqual(TEXT("completed: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("PrereqsMet, Ended")));
+	}
+	{
+		FFixture F;
+		if (!StartAndOpenTheDoor(F)) return false;
+		F.Deactivate(TAG_StepGate_Gated);
+		if (!TestFalse(TEXT("deactivated: Gated is Live"), F.IsLive(TAG_StepGate_Gated))) return false;
+		TestFalse(TEXT("deactivated: quest state still keeps a prerequisite status for Gated"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Gated));
+		CloseAndOpenTheDoor(F);
+		TestEqual(TEXT("deactivated: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("PrereqsMet")));
+	}
+	return true;
+}
+
+/**
+ * A subscriber can meet the prerequisites from inside ACTIVATED, which has just told everyone they're unmet. The flip still
+ * goes out, after ACTIVATED, or everyone who believed it would be left wrong.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_FlipInsideActivatedIsReported,
+	"SimpleQuest.StepGate.FlipInsideActivatedIsReported", QuestStepGateTest::Flags)
+bool FQuestStepGate_FlipInsideActivatedIsReported::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		F.ListenToTheOffer();
+		F.ListenToPrerequisites();
+		F.Listener->AnswerActivated = [&F]() { F.WorldState->AddFact(TAG_StepGate_DoorOpen); };
+		if (!F.StartLive(*this, F.Gated)) return false;
+		TestEqual(TEXT("with no Giver: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Activated, PrereqsMet, Started")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		F.ListenToTheOffer();
+		F.ListenToPrerequisites();
+		F.Listener->AnswerActivated = [&F]() { F.WorldState->AddFact(TAG_StepGate_DoorOpen); };
+		F.Offer(TAG_StepGate_Gated);
+		TestEqual(TEXT("with a Giver: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Activated, PrereqsMet, Enabled")));
+	}
+	return true;
+}
+
+/**
+ * A save keeps a running Step's facts, not where its prerequisites stood, so restoring its questline has to work that out again
+ * and go on reporting. Set up as a load leaves things: the facts are already in world state when the questline is restored.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_LiveStepReportsFlipsAfterALoad,
+	"SimpleQuest.StepGate.LiveStepReportsFlipsAfterALoad", QuestStepGateTest::Flags)
+bool FQuestStepGate_LiveStepReportsFlipsAfterALoad::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.WorldState->AddFact(FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::Started));
+	F.WorldState->AddFact(FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::Live));
+	F.Restore();
+	F.ListenToTheOffer();
+	F.ListenToPrerequisites();
+	if (!TestNotNull(TEXT("Gated's live test objective after the restore"), F.ObjectiveOf(F.Gated))) return false;
+	TestFalse(TEXT("quest state says Gated's prerequisites are met after the restore"),
+		F.QuestState->GetQuestPrereqStatus(TAG_StepGate_Gated).bSatisfied);
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("PrereqsMet, PrereqsUnmet")));
 	return true;
 }
 

@@ -431,10 +431,9 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "On Activated\n"
                 "Exec\n\n"
-                "Fires when execution reaches a giver-gated quest. Always fires on first wire arrival, "
-                "regardless of prereq state. Read PrereqStatus to decide UI affordance immediately - "
-                "branch on PrereqStatus.bSatisfied for ready-vs-locked indicators, or read PrereqStatus.Leaves "
-                "for contextual hints about which prereqs the player still needs to satisfy.");
+                "Fires when an activation reaches the quest, with or without a giver, whatever its prereqs say. Read "
+                "PrereqStatus.Leaves for hints about which prereqs the player still needs to satisfy. For whether the "
+                "quest can be given right now, use On Enabled, which also waits for any block to clear.");
             return;
         }
         if (PinName == TEXT("OnEnabled"))
@@ -442,10 +441,9 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "On Enabled\n"
                 "Exec\n\n"
-                "Fires when a giver-gated quest becomes accept-ready (Activated AND its prereqs satisfy). "
-                "Either fires same-tick as On Activated when prereqs are already met, or fires later as the "
-                "manager's enablement watch detects prereq satisfaction. Use this for UI that should appear "
-                "only when the player can actually take the quest.");
+                "Fires when a quest waiting for its giver can be given: its prereqs are satisfied and it isn't Blocked. "
+                "Fires right after On Activated when nothing is in the way, or later, once the last thing in the way "
+                "clears. Use this for UI that should appear only when the player can actually take the quest.");
             return;
         }
         if (PinName == TEXT("OnDisabled"))
@@ -453,10 +451,9 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "On Disabled\n"
                 "Exec\n\n"
-                "Fires when a previously accept-ready quest becomes no-longer-ready (sat → unsat transition). "
-                "Symmetric partner to On Enabled; rare in practice - typically only fires for NOT-prereq cases "
-                "where a fact gets added that inverts a NOT(...) clause. Bind alongside On Enabled for "
-                "bidirectional UI sync.");
+                "Fires when an offered quest can no longer be given: one of its prereqs stopped being satisfied, or the "
+                "quest was Blocked. The offer stands, and On Enabled fires again once nothing is in the way. Bind "
+                "alongside On Enabled for bidirectional UI sync.");
             return;
         }
         if (PinName == TEXT("OnGiveBlocked"))
@@ -616,10 +613,10 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
                 "Prereq Status\n"
                 "Quest Prereq Status Structure\n\n"
                 "Only relevant to On Activated.\n\n"
-                "Snapshot of the quest's prereq evaluation at the moment On Activated fired. bSatisfied tells "
-                "you if the quest is currently accept-ready; Leaves carries per-leaf evaluation detail "
-                "(designers filter to !bSatisfied entries to know which prereqs are unmet). bIsAlways is true "
-                "when the quest has no prereq expression wired.");
+                "Snapshot of the quest's prereq evaluation at the moment On Activated fired. Leaves carries per-leaf "
+                "evaluation detail (filter to !bSatisfied entries to know which prereqs are unmet). bIsAlways is true "
+                "when the quest has no prereq expression wired. This covers prereqs only: a Blocked quest can't be given "
+                "even when bSatisfied is true, so use On Enabled for that.");
             return;
         }
         if (PinName == TEXT("Blockers"))
@@ -627,8 +624,8 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "Blockers\n"
                 "Array of Quest Activation Blocker Structures\n\n"
-                "Only relevant to On Give Blocked.\n\n"
-                "Structured reasons the give attempt was refused. State-fact blockers (UnknownQuest, AlreadyLive, "
+                "Relevant to On Give Blocked and On Progress Refused.\n\n"
+                "Structured reasons the give or the trigger fire was refused. State-fact blockers (UnknownQuest, AlreadyLive, "
                 "Blocked, Deactivated, NotPendingGiver) come first; PrereqUnmet last with UnsatisfiedLeafTags "
                 "populated. Designer branches on Reason to produce contextual refusal dialogue.");
             return;

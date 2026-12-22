@@ -16,8 +16,8 @@
  *     redundant fire.
  *   - AlreadyPendingGiver: a Step is already in PendingGiver state; the diamond guard refused the redundant
  *     gate-fire.
- *   - Blocked: the quest's Blocked fact is set; the gate refused the actual SetQuestLive transition (giver-gated
- *     UI stays interactive on top of Block; only the Live transition is gated).
+ *   - Blocked: the quest's Blocked fact is set and no giver offers it. Clearing the block doesn't replay the refused
+ *     activation. A Blocked quest with a giver is still offered, and its give is refused with FQuestGiveBlockedEvent.
  *
  * Also fires at request-level when an FQuestActivationRequestEvent resolves to canonical tags that all fail the
  * LoadedNodeInstances lookup — covers the state-vs-cache desync case where the request was received but no node

@@ -1004,21 +1004,21 @@ private:
 
 	
 	/*------------------------------------------------------------------------------------------------------------------
-	 * Enablement Watches: bidirectional state tracker per giver-gated quest in PendingGiver state.
+	 * Enablement Watches: whether a give would succeed, tracked per giver-gated quest in PendingGiver state.
 	 *
-	 * When a giver-gated quest's activation wire arrives and its prereq expression is non-Always, an entry is
-	 * registered here that subscribes to each prereq leaf on both Added AND Removed events. On any leaf change,
-	 * the watch re-evaluates the prereq and compares to its last-known state. Transitions fire FQuestEnabledEvent
-	 * (unsatisfied to satisfied) or FQuestDisabledEvent (satisfied to unsatisfied). Designers binding to both events
-	 * get bidirectional UI sync.
+	 * Every offered quest has an entry. It is Enabled while its prerequisites are met and it isn't Blocked. The entry
+	 * subscribes to each prereq leaf on both Added AND Removed events, and HandleBlockRequest and HandleClearBlockRequest
+	 * re-check it when the block changes. Transitions fire FQuestEnabledEvent or FQuestDisabledEvent, and nothing else
+	 * publishes either one. Designers binding to both events get bidirectional UI sync.
 	 *
-	 * Entries persist for the entire PendingGiver lifetime. Cleared on give success, abandon, or Deinitialize.
+	 * Entries persist for the entire PendingGiver lifetime, and RestoreQuestlineGraph rebuilds them after a load. Cleared
+	 * on give success, abandon, or Deinitialize.
 	 *----------------------------------------------------------------------------------------------------------------*/
 
 	struct FEnablementWatch
 	{
 		FName NodeTagName;
-		bool bLastKnownSatisfied = false;
+		bool bLastKnownEnabled = false;
 	};
 
 	TMap<FGameplayTag, FEnablementWatch> EnablementWatches;
@@ -1068,7 +1068,7 @@ private:
 	 */
 	void PublishGraphResolutions(const TArray<FQuestGraphResolution>& Resolutions, EQuestResolutionSource Source, const FQuestObjectiveActivationParams& CompleterContext);
 	
-	void RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr, bool bInitialSatisfied);
+	void RegisterEnablementWatch(FGameplayTag QuestTag, FName NodeTagName, const FPrerequisiteExpression& Expr, bool bInitialEnabled);
 	void OnEnablementLeafFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event);
 	void OnEnablementLeafFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
 	void OnEnablementLeafResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);

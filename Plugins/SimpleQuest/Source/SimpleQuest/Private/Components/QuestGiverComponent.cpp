@@ -19,6 +19,7 @@
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
@@ -146,12 +147,7 @@ void UQuestGiverComponent::GiverCatchUpForQuest(FGameplayTag QuestTag)
 	if (!PendingFact.IsValid() || !WorldState->HasFact(PendingFact)) return;
 
 	ActivatedQuestTags.AddTag(QuestTag);
-	FQuestPrereqStatus PrereqStatus;
-	if (UQuestStateSubsystem* StateSubsystem = ResolveQuestStateSubsystem())
-	{
-		PrereqStatus = StateSubsystem->GetQuestPrereqStatus(QuestTag);
-	}
-	if (PrereqStatus.bSatisfied)
+	if (FQuestLifecycleQuery::IsEnabled(WorldState, ResolveQuestStateSubsystem(), QuestTag))
 	{
 		EnabledQuestTags.AddTag(QuestTag);
 	}

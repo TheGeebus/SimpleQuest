@@ -16,16 +16,16 @@
  *     side effects (Deactivated clear, cascade origin, IncomingOutcomeTag stamp,
  *     PendingEntryActivations append, Activate call). The Block check passed.
  *   - GiverGateFire: caller runs the giver-gate handler block (SetQuestPendingGiver +
- *     FQuestActivatedEvent / FQuestEnabledEvent publish + EnablementWatch register) and
- *     returns. Block is intentionally NOT pre-checked so giver-gated UI stays interactive
- *     while a quest is Blocked.
+ *     FQuestActivatedEvent publish + EnablementWatch register, which publishes
+ *     FQuestEnabledEvent) and returns. The node may be Blocked: Block refuses the give,
+ *     not the offer.
  *   - GiverGateSkipPathAware: caller logs the path-aware skip, then falls through to the
  *     post-gate side effects (Block was checked and passed).
  *   - Proceed: no diamond hit, no giver gate, not blocked — caller proceeds to the side
  *     effects directly.
  *
- * Decisions follow ActivateNodeByTag's gate sequence (diamond → giver → Block) so the
- * caller's switch reads top-to-bottom in flow order.
+ * Decisions follow the order the guard asks in: diamond, then the giver's offer, then
+ * Block, then the path-aware skip.
  */
 UENUM(BlueprintType)
 enum class EQuestActivationGuardDecision : uint8

@@ -50,7 +50,7 @@ struct SIMPLEQUEST_API FQuestPhaseSnapshot
 	UPROPERTY(BlueprintReadOnly)
 	EQuestPhase Phase = EQuestPhase::NotReached;
 
-	/** Activated phase only: prerequisites are satisfied, so a give would succeed now. The condition behind ENABLED. */
+	/** Activated phase only: a give would succeed now - prerequisites are met and it isn't Blocked. The condition behind ENABLED. */
 	UPROPERTY(BlueprintReadOnly)
 	bool bEnabled = false;
 

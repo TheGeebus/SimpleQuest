@@ -59,6 +59,12 @@ namespace FQuestLifecycleQuery
 	 */
 	SIMPLEQUEST_API bool IsHeld(const UWorldStateSubsystem* WS, FGameplayTag QuestTag);
 
+	/**
+	 * True when a give would succeed now: the quest waits for its giver, its prerequisites are met, and it isn't Blocked. The
+	 * condition behind FQuestEnabledEvent. The prerequisite status is the one the manager keeps on QSS while a quest is offered.
+	 */
+	SIMPLEQUEST_API bool IsEnabled(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag);
+
     /**
      * True if the quest currently has an active lifecycle to interrupt - Live or PendingGiver. Used by
      * SetQuestDeactivated as the precondition to its cleanup work: an "active lifecycle" is the answer to

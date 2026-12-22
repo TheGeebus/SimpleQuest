@@ -46,7 +46,7 @@ struct FObservedQuestEventSettings
 {
 	GENERATED_BODY()
 
-	/** Quest is offerable - execution reached a giver-gated quest. PrereqStatus carries the current prereq snapshot. */
+	/** An activation reached the quest, with or without a giver. PrereqStatus lists its prereqs; it doesn't cover Block. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveActivated = false;
 
@@ -58,11 +58,11 @@ struct FObservedQuestEventSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveActivationFailed = false;
 	
-	/** Quest is offerable AND prereqs are satisfied (accept-ready). Most common opt-in for "show giver UI". */
+	/** An offered quest can be given now: prereqs satisfied and not Blocked. Most common opt-in for "show giver UI". */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveEnabled = true;
 
-	/** Quest was Enabled but a leaf change caused prereqs to no-longer-satisfy. Symmetric to Enabled; rare. */
+	/** An offered quest can no longer be given: a prereq stopped being satisfied, or the quest was Blocked. Symmetric to Enabled. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveDisabled = false;
 
@@ -184,7 +184,7 @@ public:
 	// ── Catch-all (any event) ────────────────────────────────────────────────────────────────────
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAnyQuestEvent, FQuestLifecycleEventReport, Report);
 	
-	/** Fires when execution reaches a giver-gated quest. PrereqStatus describes whether prereqs are currently satisfied. */
+	/** Fires when an activation reaches the quest, with or without a giver. PrereqStatus lists its prereqs; it doesn't cover Block. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestActivated OnQuestActivated;
 	
@@ -195,11 +195,11 @@ public:
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestActivationFailed OnQuestActivationFailed;
 
-	/** Fires when a giver-gated quest becomes accept-ready (Activated AND prereqs satisfy). */
+	/** Fires when a quest waiting for its giver can be given: its prereqs are satisfied and it isn't Blocked. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestEnabled OnQuestEnabled;
 
-	/** Fires when an accept-ready quest becomes no-longer-ready (NOT-prereq edge case; rare). */
+	/** Fires when an offered quest can no longer be given: a prereq stopped being satisfied, or the quest was Blocked. */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestDisabled OnQuestDisabled;
 

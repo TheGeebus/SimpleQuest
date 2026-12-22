@@ -101,8 +101,7 @@ bool FQuestActivationGuard_ContainerReentryWithGiver::RunTest(const FString& Par
     return true;
 }
 
-
-// Container reentry + Block - Block still refuses on reentry (giver gate didn't fire).
+// Container reentry + Block - Block refuses on reentry. BlockGatesTheGiveNotTheOffer covers a registered giver.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestActivationGuard_ContainerReentryBlocked,
     "SimpleQuest.ActivationGuard.ContainerReentryBlocked", ActivationGuardTestFlags)
 bool FQuestActivationGuard_ContainerReentryBlocked::RunTest(const FString& Parameters)
@@ -232,19 +231,37 @@ bool FQuestActivationGuard_Proceed::RunTest(const FString& Parameters)
 }
 
 
-// Giver gate preempts Block - registered giver + Blocked = GiverGateFire (intentional).
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestActivationGuard_GiverPreemptsBlock,
-    "SimpleQuest.ActivationGuard.GiverPreemptsBlock", ActivationGuardTestFlags)
-bool FQuestActivationGuard_GiverPreemptsBlock::RunTest(const FString& Parameters)
+// With a giver, Block gates the give and not the offer: a Blocked node is still offered, but an accepted give can't run it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestActivationGuard_BlockGatesTheGiveNotTheOffer,
+    "SimpleQuest.ActivationGuard.BlockGatesTheGiveNotTheOffer", ActivationGuardTestFlags)
+bool FQuestActivationGuard_BlockGatesTheGiveNotTheOffer::RunTest(const FString& Parameters)
 {
     FQuestActivationGuardInputs In;
     In.bHasRegisteredGiver = true;
     In.bIsBlocked = true;
 
     In.bIsContainer = false;
-    TestEqual(TEXT("Step + giver + Blocked -> GiverGateFire (Block doesn't preempt)"),
+    TestEqual(TEXT("Step + giver + Blocked"),
         FQuestActivationGuard::DecideFromInputs(In),
         EQuestActivationGuardDecision::GiverGateFire);
+
+    In.bBypassGiverGate = true;
+    TestEqual(TEXT("Step + giver + Blocked, give accepted (gate bypassed)"),
+        FQuestActivationGuard::DecideFromInputs(In),
+        EQuestActivationGuardDecision::RefuseBlocked);
+    In.bBypassGiverGate = false;
+
+    In.bIsContainer = true;
+    TestEqual(TEXT("Container + giver + Blocked, not all reachable Steps live"),
+        FQuestActivationGuard::DecideFromInputs(In),
+        EQuestActivationGuardDecision::GiverGateFire);
+
+    // The hole this closes: a Live container whose reachable Steps all run used to re-enter through the path-aware skip.
+    In.bIsLive = true;
+    In.bAllReachableStepsAlreadyLive = true;
+    TestEqual(TEXT("Live container + giver + Blocked, all reachable Steps live"),
+        FQuestActivationGuard::DecideFromInputs(In),
+        EQuestActivationGuardDecision::RefuseBlocked);
 
     return true;
 }

@@ -35,7 +35,8 @@ A Step's prerequisites now hold back its completion under either Gate
 setting, and so does a block. Before, both refused only Trigger component
 fires, so an objective that completes on its own input, such as a signal, a
 fact, or a timer, ignored them. A Step a Giver offered now keeps to its Gate
-setting after the give, too.
+setting after the give, too. And a Blocked quest no longer looks ready to
+give: ENABLED now waits for the block to clear as well as the prerequisites.
 
 ### Added
 
@@ -171,6 +172,17 @@ setting after the give, too.
   tooltip, and the descriptions of Set Blocked and of a block request, said a
   running target continued to its current resolution; they now say it stays
   where it is until the block clears.
+
+- **A Blocked quest no longer looks ready to give.** A Giver still offers a
+  Blocked quest, and the give is still refused. But ENABLED, the event that
+  says a give would succeed now, looked only at prerequisites, so it was
+  published even while the quest was Blocked. Now it waits for the block to
+  clear too. Blocking a quest that is already Enabled publishes BLOCKED, then
+  DISABLED; clearing the block publishes UNBLOCKED, then ENABLED if the
+  prerequisites are met. The Giver component's Enabled set, its On Give
+  Availability Changed event, and Get Quest Phase follow the same rule, and
+  C++ can ask it directly with `FQuestLifecycleQuery::IsEnabled`. Clearing a
+  block never replays a refused give; the player gives again.
 
 ### Fixes
 
@@ -308,6 +320,23 @@ setting after the give, too.
   removed.** Under NOT, removing the fact is what meets the prerequisite, but
   the waiting completion listened only for facts being added. It waited until
   some other prerequisite changed, or forever.
+
+- **An offered quest remembers what it's waiting for after a load.** A save
+  kept the offer, but not that its prerequisites were unmet. After loading,
+  the quest looked ready, its Giver could give it early, and no ENABLED or
+  DISABLED followed when its prerequisites changed. Loading now works out
+  again what each offer is waiting for.
+
+- **Giving or blocking a quest from On Activated no longer sends a wrong
+  ENABLED.** A quest given as soon as it was offered still published ENABLED,
+  after its STARTED, and one blocked at that moment published ENABLED while
+  Blocked. Now the first publishes none, and the second waits for the block to
+  clear.
+
+- **A Blocked quest can't restart through its Giver.** Activating a Blocked
+  quest again was let through when it had a Giver and every Step it leads to
+  was already running. It's now refused with Activation Failed, reason
+  Blocked, as it already was without a Giver.
 
 ### Documentation
 

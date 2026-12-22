@@ -137,19 +137,19 @@ class SIMPLEQUEST_API UQuestLifecycleObserver : public UBlueprintAsyncActionBase
 public:
     // ── Offer Phase ───────────────────────────────────────────────────────────────────────────────
     /**
-     * Fires when execution reaches a giver-gated quest. PrereqStatus describes whether the quest is
-     * currently accept-ready. Designers branch on PrereqStatus.bSatisfied to decide UI affordance.
+     * Fires when an activation reaches the quest, with or without a giver. PrereqStatus lists its prerequisites; it doesn't
+     * cover Block, so for "can be given now", bind OnEnabled.
      */
     UPROPERTY(BlueprintAssignable)
     FQuestSubscriptionActivatedDelegate OnActivated;
 
-    /** Fires when a giver-gated quest becomes accept-ready (Activated AND prereqs satisfy). */
+    /** Fires when a quest waiting for its giver can be given: its prerequisites are met and it isn't Blocked. */
     UPROPERTY(BlueprintAssignable)
     FQuestSubscriptionLifecycleDelegate OnEnabled;
 
     /**
-     * Fires when an accept-ready quest becomes no-longer-ready (satisfied to unsatisfied transition). Symmetric
-     * partner to OnEnabled; rare in practice.
+     * Fires when an offered quest can no longer be given: a prerequisite stopped being met, or the quest was Blocked.
+     * Symmetric partner to OnEnabled.
      */
     UPROPERTY(BlueprintAssignable)
     FQuestSubscriptionLifecycleDelegate OnDisabled;

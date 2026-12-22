@@ -4,8 +4,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Events/QuestActivatedEvent.h"
+#include "Events/QuestActivationFailedEvent.h"
+#include "Events/QuestBlockedEvent.h"
+#include "Events/QuestDisabledEvent.h"
+#include "Events/QuestEnabledEvent.h"
 #include "Events/QuestEndedEvent.h"
+#include "Events/QuestGiveBlockedEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
+#include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
 #include "Objectives/QuestObjective.h"
 #include "QuestStepGateTestTypes.generated.h"
@@ -35,7 +42,8 @@ protected:
 
 /**
  * Records what the bus tells one Step's subscribers, in the order it arrives. The bus holds listeners as weak UObject
- * pointers, so this has to be a UObject; its handlers need no UFUNCTION.
+ * pointers, so this has to be a UObject; its handlers need no UFUNCTION. The fixture subscribes the handlers every test
+ * needs; a test that listens for more subscribes them itself, so the sequence the other tests assert stays as it was.
  */
 UCLASS()
 class UQuestStepGateTestListener : public UObject
@@ -48,15 +56,31 @@ public:
 		for (const FQuestActivationBlocker& Blocker : Event.Blockers) { RefusalReasons.Add(Blocker.Reason); }
 		Sequence.Add(TEXT("ProgressRefused"));
 	}
+	void OnActivationFailed(FGameplayTag Channel, const FQuestActivationFailedEvent& Event)
+	{
+		ActivationFailureReasons.Add(Event.Reason);
+		Sequence.Add(TEXT("ActivationFailed"));
+	}
+	void OnGiveBlocked(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event)
+	{
+		for (const FQuestActivationBlocker& Blocker : Event.Blockers) { GiveRefusalReasons.Add(Blocker.Reason); }
+		Sequence.Add(TEXT("GiveBlocked"));
+	}
+	void OnActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)
+	{
+		Sequence.Add(TEXT("Activated"));
+		if (AnswerActivated) { AnswerActivated(); }
+	}
+	void OnEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)     { Sequence.Add(TEXT("Enabled")); }
+	void OnDisabled(FGameplayTag Channel, const FQuestDisabledEvent& Event)   { Sequence.Add(TEXT("Disabled")); }
+	void OnStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)     { Sequence.Add(TEXT("Started")); }
+	void OnBlocked(FGameplayTag Channel, const FQuestBlockedEvent& Event)     { Sequence.Add(TEXT("Blocked")); }
 	void OnUnblocked(FGameplayTag Channel, const FQuestUnblockedEvent& Event) { Sequence.Add(TEXT("Unblocked")); }
 	void OnEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)         { Sequence.Add(TEXT("Ended")); }
 
-	int32 RefusalsFor(const EQuestActivationBlocker Reason) const
-	{
-		int32 Total = 0;
-		for (const EQuestActivationBlocker Each : RefusalReasons) { if (Each == Reason) { ++Total; } }
-		return Total;
-	}
+	int32 RefusalsFor(const EQuestActivationBlocker Reason) const           { return CountOf(RefusalReasons, Reason); }
+	int32 GiveRefusalsFor(const EQuestActivationBlocker Reason) const       { return CountOf(GiveRefusalReasons, Reason); }
+	int32 ActivationFailuresFor(const EQuestActivationBlocker Reason) const { return CountOf(ActivationFailureReasons, Reason); }
 
 	int32 Count(const TCHAR* EventName) const
 	{
@@ -68,6 +92,19 @@ public:
 	FString SequenceText() const { return FString::Join(Sequence, TEXT(", ")); }
 
 	TArray<EQuestActivationBlocker> RefusalReasons;
+	TArray<EQuestActivationBlocker> GiveRefusalReasons;
+	TArray<EQuestActivationBlocker> ActivationFailureReasons;
 	TArray<FString> Sequence;
+
+	/** Runs inside the ACTIVATED callback, for a test that answers the offer on the spot. */
+	TFunction<void()> AnswerActivated;
+
+private:
+	static int32 CountOf(const TArray<EQuestActivationBlocker>& Reasons, const EQuestActivationBlocker Reason)
+	{
+		int32 Total = 0;
+		for (const EQuestActivationBlocker Each : Reasons) { if (Each == Reason) { ++Total; } }
+		return Total;
+	}
 };
 

@@ -54,9 +54,9 @@ public:
      * Available events organized by phase:
      *
      *  Offer phase:
-     *   - On Activated - quest reached a giver-gated waypoint. Prereq Status says whether prereqs are met.
-     *   - On Enabled - quest became accept-ready (Activated AND prereqs satisfy).
-     *   - On Disabled - accept-ready quest became no-longer-ready (NOT-prereq edge cases; rare).
+     *   - On Activated - an activation reached the quest, with or without a giver. Prereq Status lists its prereqs.
+     *   - On Enabled - a quest waiting for its giver can be given: its prereqs are met and it isn't Blocked.
+     *   - On Disabled - an offered quest can no longer be given: a prereq stopped being met, or the quest was Blocked.
      *   - On Give Blocked - a give attempt was refused. Blockers carries the structured reasons.
      *   - On Activation Failed - an activation attempt was refused. Reason says why; Attempted Tag Name is
      *     populated even when Quest Tag is empty, which is the stale-tag Unknown Quest case.

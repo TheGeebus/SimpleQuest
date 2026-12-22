@@ -22,15 +22,15 @@ class SIMPLEQUESTEDITOR_API UK2Node_ObserveQuestLifecycle : public UK2Node_Async
 	GENERATED_BODY()
 
 public:
-	/** Execution reached a giver-gated quest. Carries prereq evaluation in the lifecycle context. */
+	/** An activation reached the quest, with or without a giver. Carries its prereq evaluation in PrereqStatus. */
 	UPROPERTY(EditAnywhere, Category = "Pins|Offer Phase", meta = (DisplayName = "On Activated"))
 	bool bExposeOnActivated = true;
 
-	/** Quest is now accept-ready (Activated AND prereqs satisfy). */
+	/** A quest waiting for its giver can be given: its prereqs are satisfied and it isn't Blocked. */
 	UPROPERTY(EditAnywhere, Category = "Pins|Offer Phase", meta = (DisplayName = "On Enabled"))
 	bool bExposeOnEnabled = true;
 
-	/** Quest was accept-ready but prereqs flipped back unsatisfied. Rare; primarily NOT-prereq cases. */
+	/** An offered quest can no longer be given: a prereq stopped being satisfied, or the quest was Blocked. */
 	UPROPERTY(EditAnywhere, Category = "Pins|Offer Phase", meta = (DisplayName = "On Disabled"))
 	bool bExposeOnDisabled = false;
 

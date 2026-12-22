@@ -39,20 +39,20 @@ enum class EGiveAvailabilityChangeReason : uint8
 	Unknown,
 
 	/**
-	 * A quest reached this giver (entered Activated state). Tag appears in NewlyActivated;
-	 * usually also NewlyEnabled if prereqs are already satisfied.
+	 * A quest reached this giver (entered Activated state). Tag appears in NewlyActivated only. If it can
+	 * be given already, a second change follows at once with Reason Enabled.
 	 */
 	Activated,
 
 	/**
-	 * A quest's prereqs transitioned from unsatisfied to satisfied while the quest was already
-	 * Activated. Tag appears in NewlyEnabled only (not NewlyActivated).
+	 * A quest this giver already had can now be given: its prereqs are satisfied and it isn't Blocked.
+	 * Tag appears in NewlyEnabled only (not NewlyActivated).
 	 */
 	Enabled,
 
 	/**
-	 * A quest's prereqs transitioned from satisfied to unsatisfied while still Activated.
-	 * Tag appears in NewlyUnavailable only (not NewlyDeactivated).
+	 * A quest can't be given any more, though it is still Activated: a prereq stopped being satisfied, or
+	 * the quest was Blocked. Tag appears in NewlyUnavailable only (not NewlyDeactivated).
 	 */
 	Disabled,
 
@@ -221,8 +221,8 @@ public:
 	// ── State queries ────────────────────────────────────────────
 
 	/**
-	 * Activated set: every quest in QuestTagsToGive that has reached this giver, regardless of
-	 * whether prereqs are satisfied. Use for "this quest exists in this NPC's scope" UI.
+	 * Activated set: every quest in QuestTagsToGive that has reached this giver, whether or not it can be given
+	 * yet: a prerequisite may be unmet, or the quest may be Blocked. Use for "this quest exists in this NPC's scope" UI.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "QuestGiver")
 	const FGameplayTagContainer& GetActivatedQuests() const { return ActivatedQuestTags; }
@@ -235,7 +235,7 @@ public:
 
 	/**
 	 * Enabled set: activated AND prereqs satisfied AND not blocked. The quests this giver can
-	 * actually offer right now.
+	 * actually give right now.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "QuestGiver")
 	const FGameplayTagContainer& GetEnabledQuests() const { return EnabledQuestTags; }

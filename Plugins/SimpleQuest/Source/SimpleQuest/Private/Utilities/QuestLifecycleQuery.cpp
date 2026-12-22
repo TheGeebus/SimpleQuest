@@ -38,6 +38,11 @@ namespace FQuestLifecycleQuery
 		return IsCompleted(WS, QuestTag) || IsDeactivated(WS, QuestTag);
 	}
 
+	bool IsEnabled(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
+	{
+		return QSS && IsPendingGiver(WS, QuestTag) && !IsBlocked(WS, QuestTag) && QSS->GetQuestPrereqStatus(QuestTag).bSatisfied;
+	}
+
 	FQuestPhaseSnapshot GetPhase(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
 	{
 		FQuestPhaseSnapshot Out;
@@ -60,11 +65,8 @@ namespace FQuestLifecycleQuery
 		else if (Out.bHasStarted)  Out.Phase = EQuestPhase::Started;
 		else                       Out.Phase = EQuestPhase::NotReached;
 
-		if (QSS)
-		{
-			if (bPendingGiver)    Out.bEnabled      = QSS->GetQuestPrereqStatus(QuestTag).bSatisfied;
-			if (Out.bHasResolved) Out.LatestOutcome = QSS->GetLatestResolution(QuestTag).OutcomeTag;
-		}
+		Out.bEnabled = IsEnabled(WS, QSS, QuestTag);
+		if (QSS && Out.bHasResolved) Out.LatestOutcome = QSS->GetLatestResolution(QuestTag).OutcomeTag;
 		return Out;
 	}
 }

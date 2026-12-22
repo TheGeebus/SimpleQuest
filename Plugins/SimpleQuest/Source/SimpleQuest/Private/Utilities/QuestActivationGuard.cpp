@@ -25,28 +25,32 @@ namespace FQuestActivationGuard
 
         // Container reentry tracker - returned at the end if no other decision fires. A
         // re-entering container with a registered giver may still hit GiverGateFire or the
-        // path-aware skip; a re-entering container that's Blocked still falls through to
-        // the Block check below (Block remains a valid refusal even on container reentry).
+        // path-aware skip.
         const bool bContainerReentry = In.bIsContainer && (In.bIsLive || In.bIsPendingGiver);
 
-        // Giver gate. Bypass flag is set by the give-completion re-activation (player has
-        // already accepted, route past the gate). Otherwise, registered-giver tags route
-        // into either the path-aware skip or the gate fire.
-        if (!In.bBypassGiverGate && In.bHasRegisteredGiver)
+        // Is this activation the giver's to decide? Not when it is the give itself: an accepted give re-activates the node with
+        // the bypass flag set, to route past the gate.
+        const bool bGiverDecides = In.bHasRegisteredGiver && !In.bBypassGiverGate;
+
+        // Giver gate. Asked before Block, so a Blocked node is still offered and the player can reach its giver and be told no.
+        // Block gates the give instead, as unmet prerequisites do: the offer isn't Enabled, and HandleGiveQuestEvent refuses it.
+        if (bGiverDecides && !In.bAllReachableStepsAlreadyLive)
         {
-            if (In.bAllReachableStepsAlreadyLive)
-            {
-                return EQuestActivationGuardDecision::GiverGateSkipPathAware;
-            }
             return EQuestActivationGuardDecision::GiverGateFire;
         }
 
-        // Block gate. Reached only when the giver gate didn't fire - blocking a giver-
-        // gated quest still publishes FQuestActivatedEvent and keeps the giver visible /
-        // interactive (Block is a re-initiation gate, not a UI suppressor).
+        // Block gate. Past this point the node runs, and a Blocked node doesn't: not with no giver to offer it, not on an
+        // accepted give, and not by a container re-entering through the path-aware skip below. Block never defers, so clearing it
+        // replays nothing - the next activation is a fresh request. Holding one for later is what Hold Quest Advancement is for.
         if (In.bIsBlocked)
         {
             return EQuestActivationGuardDecision::RefuseBlocked;
+        }
+
+        // Path-aware skip. Every Step this activation reaches is already running, so the giver has nothing left to offer.
+        if (bGiverDecides)
+        {
+            return EQuestActivationGuardDecision::GiverGateSkipPathAware;
         }
 
         return bContainerReentry

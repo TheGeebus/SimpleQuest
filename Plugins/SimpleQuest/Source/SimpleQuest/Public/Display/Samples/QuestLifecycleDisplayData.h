@@ -12,8 +12,8 @@
 /**
  * Sequence of narrative beats for one lifecycle event. Wrapping TArray<FText> in this struct keeps the per-outcome
  * map (CompletedBeatsByOutcome below) editable as clean per-entry rows in the Details panel and gives the "this is
- * a multi-message narration sequence" semantic a name. Designers think in beats — short sequential text reveals
- * rather than single blurbs — and the SimpleUI Typewriter widget consumes the array naturally via QueueTexts.
+ * a multi-message narration sequence" semantic a name. Designers think in beats - short sequential text reveals
+ * rather than single blurbs - and the SimpleUI Typewriter widget consumes the array naturally via QueueTexts.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestNarrativeBeats
@@ -29,7 +29,7 @@ struct SIMPLEQUEST_API FQuestNarrativeBeats
  * the two one-shot UPROPERTYs (DisplayName / Description) on content nodes when adopters need per-event narrative
  * sequences rather than a single description blurb for the node as a whole.
  *
- * Ships under Display/Samples/ as both a working test surface and an adopter template — the UQuestDisplayData base
+ * Ships under Display/Samples/ as both a working test surface and an adopter template - the UQuestDisplayData base
  * class is a marker-only type, and concrete subclasses demonstrate how to organize richer data. Adopters can use
  * this class directly (for projects whose narrative needs match the shape) or fork it as a starting point.
  *
@@ -62,16 +62,18 @@ class SIMPLEQUEST_API UQuestLifecycleDisplayData : public UQuestDisplayData
 public:
 	// ── Offer phase ──────────────────────────────────────────────────────────────────────────────
 
-	/** Quest reached you — first-notice narration beats. Fires whenever the quest enters scope (giver-gated or not). */
+	/** Quest reached you - first-notice narration beats. Fires whenever the quest enters scope (giver-gated or not). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Narrative|Offer Phase", meta = (MultiLine = true))
 	TArray<FText> ActivatedBeats;
 
-	/** Quest is now accept-ready (Activated AND prereqs satisfy). Distinct from Activated for designers who want
-	 *  a "locked → ready" two-step UI flow. */
+	/** 
+	 * An offered quest can be given now: prereqs satisfied and not Blocked. Distinct from Activated for designers who want
+	 * a "locked → ready" two-step UI flow. 
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Narrative|Offer Phase", meta = (MultiLine = true))
 	TArray<FText> EnabledBeats;
 
-	/** Accept-ready quest became no-longer-ready (prereqs flipped back unsatisfied). Rare; NOT-prereq edge cases. */
+	/** An offered quest can no longer be given: a prereq stopped being satisfied, or the quest was Blocked. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Narrative|Offer Phase", meta = (MultiLine = true))
 	TArray<FText> DisabledBeats;
 
@@ -86,7 +88,7 @@ public:
 
 	// ── Run phase ────────────────────────────────────────────────────────────────────────────────
 
-	/** Quest entered Live state — objectives ticking. The "you took on the quest" narration moment. */
+	/** Quest entered Live state - objectives ticking. The "you took on the quest" narration moment. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Narrative|Run Phase", meta = (MultiLine = true))
 	TArray<FText> StartedBeats;
 

@@ -22,6 +22,7 @@
 #include "Quests/Types/QuestAdvancementHold.h"
 #include "Quests/Types/QuestStepEnums.h"
 #include "Subsystems/QuestManagerSubsystem.h"
+#include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Tests/QuestStepGateTestTypes.h"
@@ -48,6 +49,7 @@ public:
 	static FPrerequisiteExpression& Prerequisites(UQuestStep* Step)             { return Step->PrerequisiteExpression; }
 
 	static void Register(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)              { M->RegisterQuestlineGraph(Graph); }
+	static void Restore(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)               { M->RestoreQuestlineGraph(Graph); }
 	static FQuestAdvancementHold Hold(UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->HoldQuestAdvancement(Tag, TEXT("StepGateTest")); }
 	static void Release(UQuestManagerSubsystem* M, const FQuestAdvancementHold& Hold)    { M->ReleaseQuestAdvancement(Hold); }
 	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
@@ -124,6 +126,7 @@ namespace QuestStepGateTest
 
 		UQuestManagerSubsystem* Manager = nullptr;
 		UWorldStateSubsystem* WorldState = nullptr;
+		UQuestStateSubsystem* QuestState = nullptr;
 		USignalSubsystem* Signals = nullptr;
 		UQuestStep* Gated = nullptr;
 		UQuestStep* Source = nullptr;
@@ -140,9 +143,11 @@ namespace QuestStepGateTest
 			if (!Test.TestNotNull(TEXT("the test world's game instance"), GameInstance)) return false;
 			Manager    = GameInstance->GetSubsystem<UQuestManagerSubsystem>();
 			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			QuestState = GameInstance->GetSubsystem<UQuestStateSubsystem>();
 			Signals    = GameInstance->GetSubsystem<USignalSubsystem>();
 			if (!Test.TestNotNull(TEXT("the test world's quest manager"), Manager)
 				|| !Test.TestNotNull(TEXT("the test world's world state"), WorldState)
+				|| !Test.TestNotNull(TEXT("the test world's quest state"), QuestState)
 				|| !Test.TestNotNull(TEXT("the test world's signal bus"), Signals))
 			{
 				return false;
@@ -193,6 +198,22 @@ namespace QuestStepGateTest
 		/** Registers the questline as a loaded one is registered. Set prerequisites and gate settings before this. */
 		void Register() { FQuestStepGateTestAccess::Register(Manager, Graph.Get()); }
 
+		/** Brings the questline back as a save load does, in place of Register(). Put the saved facts in world state first. */
+		void Restore() { FQuestStepGateTestAccess::Restore(Manager, Graph.Get()); }
+
+		/** Also records what happens to Gated from its offer to its start. Not in Build, which would change the other tests' sequences. */
+		void ListenToTheOffer()
+		{
+			UQuestStepGateTestListener* Hears = Listener.Get();
+			Signals->SubscribeMessage<FQuestActivatedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnActivated);
+			Signals->SubscribeMessage<FQuestActivationFailedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnActivationFailed);
+			Signals->SubscribeMessage<FQuestEnabledEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnEnabled);
+			Signals->SubscribeMessage<FQuestDisabledEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnDisabled);
+			Signals->SubscribeMessage<FQuestGiveBlockedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnGiveBlocked);
+			Signals->SubscribeMessage<FQuestStartedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnStarted);
+			Signals->SubscribeMessage<FQuestBlockedEvent>(TAG_StepGate_Gated, Hears, &UQuestStepGateTestListener::OnBlocked);
+		}
+
 		/** Starts a Step the way Activate Quest does - a request on the bus - and checks it went Live. */
 		bool StartLive(FAutomationTestBase& Test, const UQuestStep* Step)
 		{
@@ -218,10 +239,22 @@ namespace QuestStepGateTest
 				&& Test.TestTrue(*FString::Printf(TEXT("'%s' counts as given"), *StepTag.ToString()), Step->IsGiverGated());
 		}
 
-		bool IsLive(const FGameplayTag Tag) const      { return FQuestLifecycleQuery::IsLive(WorldState, Tag); }
-		bool IsCompleted(const FGameplayTag Tag) const { return FQuestLifecycleQuery::IsCompleted(WorldState, Tag); }
-		bool IsBlocked(const FGameplayTag Tag) const   { return FQuestLifecycleQuery::IsBlocked(WorldState, Tag); }
-		bool IsHolding(const FGameplayTag Tag) const   { return FQuestStepGateTestAccess::IsHoldingCompletion(Manager, Tag); }
+		bool IsLive(const FGameplayTag Tag) const         { return FQuestLifecycleQuery::IsLive(WorldState, Tag); }
+		bool IsPendingGiver(const FGameplayTag Tag) const { return FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag); }
+		bool IsCompleted(const FGameplayTag Tag) const    { return FQuestLifecycleQuery::IsCompleted(WorldState, Tag); }
+		bool IsBlocked(const FGameplayTag Tag) const      { return FQuestLifecycleQuery::IsBlocked(WorldState, Tag); }
+		bool IsHolding(const FGameplayTag Tag) const      { return FQuestStepGateTestAccess::IsHoldingCompletion(Manager, Tag); }
+
+		/** The phase read a UI or a late subscriber gets: would a give succeed now? */
+		bool IsEnabled(const FGameplayTag Tag) const      { return FQuestLifecycleQuery::GetPhase(WorldState, QuestState, Tag).bEnabled; }
+
+		/** Registers a Giver for a Step and starts the Step, which puts it up for that Giver. */
+		void Offer(const FGameplayTag Tag)
+		{
+			Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(Tag));
+			RequestActivation(Tag);
+		}
+		void Give(const FGameplayTag Tag) { Signals->PublishMessage(Tag_Channel_QuestGiven, FQuestGivenEvent(Tag)); }
 
 		UQuestStepGateTestObjective* ObjectiveOf(const UQuestStep* Step) const
 		{
@@ -502,6 +535,204 @@ bool FQuestStepGate_NotPrerequisiteWakesOnRemoval::RunTest(const FString& Parame
 
 	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
 	TestTrue(TEXT("Gated completed once the door was closed"), F.IsCompleted(TAG_StepGate_Gated));
+	return true;
+}
+
+/** With no Giver, Block refuses the activation itself. Clearing the block replays nothing; only a fresh start makes the Step Live. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockRefusesActivationWithoutAGiver,
+	"SimpleQuest.StepGate.BlockRefusesActivationWithoutAGiver", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockRefusesActivationWithoutAGiver::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	F.Block(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated))) return false;
+
+	F.RequestActivation(TAG_StepGate_Gated);
+	TestEqual(TEXT("Activation Failed events for Gated naming Blocked"), F.Listener->ActivationFailuresFor(EQuestActivationBlocker::Blocked), 1);
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestFalse(TEXT("clearing the block made Gated Live"), F.IsLive(TAG_StepGate_Gated));
+
+	F.RequestActivation(TAG_StepGate_Gated);
+	TestTrue(TEXT("a fresh start after the clear makes Gated Live"), F.IsLive(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Blocked, ActivationFailed, Unblocked, Activated, Started")));
+	return true;
+}
+
+/**
+ * With a Giver, Block refuses the give and leaves the offer alone, as an unmet prerequisite does. A Step Blocked before it's
+ * offered still waits for its Giver, but isn't Enabled and can't be given. Clearing the block makes it ready, and the refused
+ * give stays refused: the player gives again.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockGatesTheGiveNotTheOffer,
+	"SimpleQuest.StepGate.BlockGatesTheGiveNotTheOffer", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockGatesTheGiveNotTheOffer::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	F.Block(TAG_StepGate_Gated);
+	F.Offer(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated waits for its Giver while Blocked"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+	TestFalse(TEXT("Gated reads as Enabled while Blocked"), F.IsEnabled(TAG_StepGate_Gated));
+
+	AddExpectedMessagePlain(TEXT("refused - "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	F.Give(TAG_StepGate_Gated);
+	TestEqual(TEXT("Give Blocked events for Gated naming Blocked"), F.Listener->GiveRefusalsFor(EQuestActivationBlocker::Blocked), 1);
+	TestTrue(TEXT("Gated still waits for its Giver after the refused give"), F.IsPendingGiver(TAG_StepGate_Gated));
+
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestTrue(TEXT("Gated reads as Enabled once the block is cleared"), F.IsEnabled(TAG_StepGate_Gated));
+	TestFalse(TEXT("clearing the block replayed the refused give"), F.IsLive(TAG_StepGate_Gated));
+
+	F.Give(TAG_StepGate_Gated);
+	TestTrue(TEXT("Gated went Live when given after the clear"), F.IsLive(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Blocked, Activated, GiveBlocked, Unblocked, Enabled, Started")));
+	return true;
+}
+
+/** Blocking a Step that is already offered and Enabled publishes DISABLED and keeps the offer. Clearing it publishes ENABLED again. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockingAnOfferDisablesIt,
+	"SimpleQuest.StepGate.BlockingAnOfferDisablesIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockingAnOfferDisablesIt::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	F.Offer(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated reads as Enabled once offered"), F.IsEnabled(TAG_StepGate_Gated))) return false;
+
+	F.Block(TAG_StepGate_Gated);
+	TestFalse(TEXT("Gated reads as Enabled while Blocked"), F.IsEnabled(TAG_StepGate_Gated));
+	TestTrue(TEXT("Gated still waits for its Giver while Blocked"), F.IsPendingGiver(TAG_StepGate_Gated));
+
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestTrue(TEXT("Gated reads as Enabled once the block is cleared"), F.IsEnabled(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Activated, Enabled, Blocked, Disabled, Unblocked, Enabled")));
+	return true;
+}
+
+/** An offer held by both a block and a prerequisite is Enabled only when neither is in the way, whichever clears first. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_EnabledWaitsForBlockAndPrerequisites,
+	"SimpleQuest.StepGate.EnabledWaitsForBlockAndPrerequisites", QuestStepGateTest::Flags)
+bool FQuestStepGate_EnabledWaitsForBlockAndPrerequisites::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.ListenToTheOffer();
+	F.Offer(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	F.Block(TAG_StepGate_Gated);
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestFalse(TEXT("prerequisite first: Gated reads as Enabled while still Blocked"), F.IsEnabled(TAG_StepGate_Gated));
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestTrue(TEXT("prerequisite first: Gated reads as Enabled once the block is cleared"), F.IsEnabled(TAG_StepGate_Gated));
+
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	F.Block(TAG_StepGate_Gated);
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestFalse(TEXT("block first: Gated reads as Enabled with its prerequisite unmet"), F.IsEnabled(TAG_StepGate_Gated));
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("block first: Gated reads as Enabled once its prerequisite is met"), F.IsEnabled(TAG_StepGate_Gated));
+
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Activated, Blocked, Unblocked, Enabled, Disabled, Blocked, Unblocked, Enabled")));
+	return true;
+}
+
+/** A subscriber can answer ACTIVATED on the spot. ENABLED goes by where that leaves the offer, not by how things stood before it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AnswerInsideActivated,
+	"SimpleQuest.StepGate.AnswerInsideActivated", QuestStepGateTest::Flags)
+bool FQuestStepGate_AnswerInsideActivated::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.ListenToTheOffer();
+		F.Listener->AnswerActivated = [&F]() { F.Block(TAG_StepGate_Gated); };
+		F.Offer(TAG_StepGate_Gated);
+		if (!TestTrue(TEXT("blocked on ACTIVATED: Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated))) return false;
+		F.ClearBlock(TAG_StepGate_Gated);
+		TestEqual(TEXT("blocked on ACTIVATED: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Activated, Blocked, Unblocked, Enabled")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.ListenToTheOffer();
+		F.Listener->AnswerActivated = [&F]() { F.Give(TAG_StepGate_Gated); };
+		F.Offer(TAG_StepGate_Gated);
+		if (!TestTrue(TEXT("given on ACTIVATED: Gated went Live"), F.IsLive(TAG_StepGate_Gated))) return false;
+		TestEqual(TEXT("given on ACTIVATED: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Activated, Started")));
+	}
+	return true;
+}
+
+/**
+ * A save keeps an offered Step's facts, not what the offer is waiting on, so restoring its questline has to work that out again.
+ * Each case is set up as a load leaves things: the facts are already in world state when the questline is restored.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OfferSurvivesALoad,
+	"SimpleQuest.StepGate.OfferSurvivesALoad", QuestStepGateTest::Flags)
+bool FQuestStepGate_OfferSurvivesALoad::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.WorldState->AddFact(FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::PendingGiver));
+		F.WorldState->AddFact(FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::Blocked));
+		F.Restore();
+		F.ListenToTheOffer();
+		F.ClearBlock(TAG_StepGate_Gated);
+		TestEqual(TEXT("saved while Blocked: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Unblocked, Enabled")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.WorldState->AddFact(FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::PendingGiver));
+		F.Restore();
+		F.ListenToTheOffer();
+		if (!TestFalse(TEXT("saved with a prerequisite unmet: Gated reads as Enabled"), F.IsEnabled(TAG_StepGate_Gated))) return false;
+
+		AddExpectedMessagePlain(TEXT("refused - "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		F.Give(TAG_StepGate_Gated);
+		TestEqual(TEXT("saved with a prerequisite unmet: Give Blocked events naming it"),
+			F.Listener->GiveRefusalsFor(EQuestActivationBlocker::PrereqUnmet), 1);
+
+		// No ACTIVATED in the sequence: the offer was announced before the save, and giving it doesn't announce it again.
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		F.Give(TAG_StepGate_Gated);
+		TestTrue(TEXT("saved with a prerequisite unmet: Gated went Live when given once it was met"), F.IsLive(TAG_StepGate_Gated));
+		TestEqual(TEXT("saved with a prerequisite unmet: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("GiveBlocked, Enabled, Started")));
+	}
 	return true;
 }
 

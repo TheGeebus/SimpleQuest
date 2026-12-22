@@ -8,20 +8,14 @@
 #include "QuestDisabledEvent.generated.h"
 
 /**
- * Symmetric partner to FQuestEnabledEvent. Published when a previously-Enabled giver-gated quest's prereqs
- * transition from satisfied → unsatisfied - typically the NOT-prereq case where a leaf fact gets added that
- * inverts a NOT(...) clause's result, or a refcounted fact decrements through zero.
+ * The way back from FQuestEnabledEvent: the quest is still waiting for its giver, but a give would no longer succeed. Either a
+ * prerequisite stopped being met (its fact was removed, or a fact under a NOT was added), or the quest was Blocked, in which
+ * case FQuestBlockedEvent arrives just before this. FQuestEnabledEvent fires again once nothing is in the way.
  *
- * Designers binding to OnQuestEnabled for "now ready" UI should also bind to OnQuestDisabled for the inverse
- * transition if their UI needs bidirectional sync (locked / unlocked indicator swap, dialogue tone revert,
- * etc.). Designers who only care about one direction can ignore the other event.
+ * Bind both for UI that shows whether the quest can be given right now, such as a locked and unlocked indicator.
  *
- * Lifecycle: fires only after the quest is Activated and has previously fired Enabled at least once. A quest
- * that's Activated but hasn't yet satisfied its prereqs never fires Disabled - the "starting state" is just
- * "not enabled," which is communicated via the absence of FQuestEnabledEvent rather than a Disabled fire.
- *
- * Can fire multiple times per quest lifetime if prereqs oscillate (satisfied → unsatisfied → satisfied → unsatisfied ...).
- * Pairs symmetrically with FQuestEnabledEvent on each transition.
+ * A quest offered with something already in the way doesn't publish this. It just hasn't published FQuestEnabledEvent yet.
+ * Giving the quest or ending it doesn't publish this either.
  */
 USTRUCT(BlueprintType)
 struct FQuestDisabledEvent : public FQuestEventBase

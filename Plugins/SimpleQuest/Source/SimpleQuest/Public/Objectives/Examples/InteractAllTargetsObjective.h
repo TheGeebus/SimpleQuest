@@ -17,20 +17,20 @@
  *
  * Discovery: target set is populated at OnObjectiveActivated time via QSS GetTriggersTargetingThisStep, using
  * the OwningStepTag cached by the framework at activation dispatch. Adopters place Trigger Components in the
- * scene with StepTagsToTrigger including the Step's tag; the Objective auto-discovers them at runtime — no
+ * scene with StepTagsToTrigger including the Step's tag; the Objective auto-discovers them at runtime - no
  * authoring on the Step beyond the objective class assignment. Targeting actors are visible at edit time on
  * the Step's content-node Slate widget alongside the Givers.
  *
  * Use cases:
- *   - "Interact with N specific NPCs" — investigation, dialogue gating, evidence collection.
- *   - "Visit N locations" — exploration, scouting.
- *   - "Trigger N volumes in a level" — environmental puzzles.
+ *   - "Interact with N specific NPCs" - investigation, dialogue gating, evidence collection.
+ *   - "Visit N locations" - exploration, scouting.
+ *   - "Trigger N volumes in a level" - environmental puzzles.
  *
  * Adopter wiring on each target actor:
  *   1. Add a UQuestTriggerComponent (or subclass) with StepTagsToTrigger including the Step's tag.
  *   2. Call SendTriggerEvent from interaction code (BeginOverlap, Interact key, etc.).
  *   3. Optionally bind OnQuestTriggerSatisfied on the target actor's Trigger Component to drive per-target
- *      visual disable. Skipping the binding is fine — adopters who don't need the visual aren't forced to wire it.
+ *      visual disable. Skipping the binding is fine - adopters who don't need the visual aren't forced to wire it.
  */
 UCLASS()
 class SIMPLEQUEST_API UInteractAllTargetsObjective : public UQuestObjective

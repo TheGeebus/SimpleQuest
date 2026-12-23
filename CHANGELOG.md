@@ -32,11 +32,14 @@ now a short introduction, with the full reference moved to pages under
 `Docs/`.
 
 A Step's prerequisites now hold back its completion under either Gate
-setting, and so does a block. Before, both refused only Trigger component
-fires, so an objective that completes on its own input, such as a signal, a
-fact, or a timer, ignored them. A Step a Giver offered now keeps to its Gate
-setting after the give, too. And a Blocked quest no longer looks ready to
-give: ENABLED now waits for the block to clear as well as the prerequisites.
+setting, and a Blocked Step now refuses all progress, its completion
+included. Before, both refused only Trigger component fires, so an objective
+that takes its own input, such as a signal, a fact, or a timer, ignored them.
+Request Progress, new for such objectives, has the Step count or refuse each
+unit of that input like a Trigger component's fire. A Step a Giver offered
+now keeps to its Gate setting after the give, too. And a Blocked quest no
+longer looks ready to give: ENABLED now waits for the block to clear as well
+as the prerequisites.
 A new event, PREREQUISITE STATUS FLIPPED, says when a quest's prerequisites
 become met or stop being met, whether it is waiting for a Giver or, for a
 Step, already running.
@@ -121,6 +124,17 @@ Step, already running.
   The event itself is not replayed to an actor that arrives late, but the
   ACTIVATED it receives carries the current answer.
 
+- **Request Progress, for objectives that take their own input.** An
+  objective that counts something other than Trigger component fires, such as
+  a signal, a World State fact, or a timer, can now send each unit through
+  Request Progress. The Step answers by the same rules as a fire: it refuses
+  the unit while it is Blocked and, under Gate Progression, while its
+  prerequisites are unmet. If the unit passes, Try Complete Objective runs and
+  counts it, so one override handles both kinds of input. If not, nothing is
+  counted, Progress Refused says why, and the node returns false. Add Progress
+  on a counting objective now asks the same question before it counts. A C++
+  objective that keeps its own count can ask with `PassesProgressGate`.
+
 ### Changed
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
@@ -168,8 +182,8 @@ Step, already running.
   its own input, such as a signal, a World State fact, or a timer, completed
   and moved the questline on regardless. Now its completion waits, and goes
   through the moment the prerequisites hold. Gate Progression is now Gate
-  Completion plus the refused Trigger component fires, and the setting's
-  tooltips say so.
+  Completion plus refused input: Trigger component fires, and whatever the
+  objective sends through Request Progress. The setting's tooltips say so.
 
 - **A Step a Giver offered keeps checking its prerequisites after the
   give.** The give checks them once, and until now that was the only check:
@@ -180,15 +194,22 @@ Step, already running.
   the same Step was checked after a save was loaded but not before it, because
   whether it had waited for a Giver isn't saved.
 
-- **A Blocked Step can't complete.** Block already refused a running Step's
-  Trigger component fires, but an objective that completes on its own input
-  still completed. Now the completion waits until the block is cleared. Clear
-  Blocked releases it, and subscribers hear the Step's UNBLOCKED event before
-  its COMPLETED. If its prerequisites are unmet too, it waits for both. Also
-  Deactivate Targets on Set Blocked still ends a running target outright. Its
-  tooltip, and the descriptions of Set Blocked and of a block request, said a
-  running target continued to its current resolution; they now say it stays
-  where it is until the block clears.
+- **A Blocked Step makes no progress, and can't complete.** Block already
+  refused a running Step's Trigger component fires, but an objective that
+  takes its own input kept counting, publishing PROGRESS, and completing. Now
+  a Blocked Step refuses all of it: input to a counting objective, changes to
+  its count, progress reports, and the completion. Each refusal publishes
+  Progress Refused with Blocked as the reason. Clearing the block replays
+  nothing. After a refused completion the objective keeps running, and it
+  completes the next time it tries once the block is cleared. An objective
+  whose input comes only once, such as a one-shot timer, has to try again
+  itself. A completion that was already waiting on prerequisites when the
+  block landed isn't lost; it waits for both, and subscribers hear UNBLOCKED
+  before COMPLETED. Add Progress returns true only if the completion was
+  accepted. Also Deactivate Targets on Set Blocked still ends a running target
+  outright. Its tooltip, and the descriptions of Set Blocked and of a block
+  request, said a running target continued to its current resolution; they now
+  say its progress is refused until the block clears.
 
 - **A Blocked quest no longer looks ready to give.** A Giver still offers a
   Blocked quest, and the give is still refused. But ENABLED, the event that
@@ -371,6 +392,10 @@ Step, already running.
   Status tab of the Quest State view lists running Steps that have
   prerequisites.
 
+- **Interact All Targets could be left with no way to finish.** If the last
+  target the player hadn't reached was destroyed, nothing was left that could
+  complete the Step. Firing any target that already counted now completes it.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to
@@ -413,6 +438,10 @@ Step, already running.
 - **Reacting to Quest Events now lists every pin on the Observe Quest
   Lifecycle node.** The page left out On Activation Failed and On Progress
   Refused, and listed On Completed under the wrong phase.
+
+- **The docs said Add Progress publishes exactly one event per call. It
+  doesn't.** It reports progress each time, and at the threshold it completes
+  as well. Objectives and the function's own description now say so.
 
 ---
 

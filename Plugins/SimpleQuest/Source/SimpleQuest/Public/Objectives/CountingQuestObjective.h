@@ -12,8 +12,8 @@
  * the Step's authored NumElementsRequired plus any the caller contributes at activation.
  *
  * Designers have two paths:
- *   - AddProgress: one-call convenience — increments, checks threshold, fires progress or completion.
- *   - SetCurrentElements + explicit ReportProgress/CompleteObjectiveWithOutcome: manual control.
+ *   - AddProgress: one-call convenience - asks the Step, counts, reports progress, and completes at the threshold.
+ *   - SetCurrentElements + explicit CompleteObjectiveWithOutcome: manual control.
  *
  * Non-counting objectives (binary triggers, multi-counter, phase-based) should inherit from UQuestObjective directly and
  * use ReportProgress for custom progress semantics.
@@ -25,7 +25,10 @@ class SIMPLEQUEST_API UCountingQuestObjective : public UQuestObjective
 
 public:
     
-    /** Calls ReportProgress when the value changes. */
+    /**
+     * Sets the count and calls ReportProgress when the value changes. Refused while the Step is Blocked, like AddProgress. Unmet
+     * prerequisites don't refuse it under either Gate setting, and reaching MaxElements this way doesn't complete the objective.
+     */
     UFUNCTION(BlueprintCallable)
     void SetCurrentElements(const int32 NewAmount);
     
@@ -36,8 +39,11 @@ protected:
     virtual void OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime) override;
 
     /**
-     * Increments CurrentElements by Amount, then either completes (if threshold met) or reports progress. Fires exactly
-     * one event — never both. Returns true if the objective completed.
+     * Counts Amount units: adds them to CurrentElements, reports progress, and completes with OutcomeTag once MaxElements is
+     * reached. Asks the Step before counting, by the same rules as RequestProgress, so it's safe to call from any input. When
+     * the Step refuses, the count stays where it is and Progress Refused says why.
+     *
+     * @return true if the objective completed.
      */
     UFUNCTION(BlueprintCallable, Category = "Quest|Objectives")
     bool AddProgress(const FQuestObjectiveTriggerContext& InContext, FGameplayTag OutcomeTag, int32 Amount = 1);

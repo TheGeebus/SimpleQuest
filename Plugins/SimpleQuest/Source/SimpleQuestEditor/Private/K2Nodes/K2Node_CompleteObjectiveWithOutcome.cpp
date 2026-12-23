@@ -208,6 +208,8 @@ FText UK2Node_CompleteObjectiveWithOutcome::GetTooltipText() const
 {
 	return LOCTEXT("Tooltip",
 		"Completes this objective with the specified outcome tag.\n\n"
+		"While the Step is Blocked, the completion is refused and the objective keeps running. Complete it again once the block\n"
+		"is cleared. Has Completed tells you whether a completion was accepted.\n\n"
 		"Pins:\n"
 		"  • Outcome Tag - a gameplay tag representing the named Outcome for this Completion Path. Outcomes are reusable\n"
 		"       broadcast channels independent of Quest event hierarchy. Subscribers may listen for all events of a given\n"

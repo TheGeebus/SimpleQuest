@@ -18,7 +18,7 @@ void UInteractAllTargetsObjective::OnObjectiveActivated_Implementation(const FQu
 {
 	Super::OnObjectiveActivated_Implementation(Authored, Runtime);
 
-	// Discover the target set via QSS — every Trigger Component currently registered against this Step's tag
+	// Discover the target set via QSS - every Trigger Component currently registered against this Step's tag
 	// (canonical + alias forms, via the bidirectional synonym walk in §4.33 Phase 1).
 	const TArray<FQuestRoleSourceInfo> Triggers = GetTriggersTargetingThisStep();
 
@@ -52,21 +52,27 @@ void UInteractAllTargetsObjective::TryCompleteObjective_Implementation(const FQu
 	AActor* Firing = InContext.TriggeredActor;
 	if (!Firing) return;
 
-	// Quick membership check — only react to fires from actors in the discovered target set. Trigger fires from
+	// Quick membership check - only react to fires from actors in the discovered target set. Trigger fires from
 	// actors outside the set (e.g., adopter has unrelated triggers on the same channel) are silently ignored.
 	const TWeakObjectPtr<AActor> WeakFiring(Firing);
 	if (!PendingTargetActors.Contains(WeakFiring))
 	{
-		// Either already satisfied (repeat fire from same actor) or never was a target. Either way, no-op.
+		// Either already satisfied (repeat fire from same actor) or never was a target. A repeat fire counts for nothing, unless
+		// no target is left and this objective still hasn't completed. That happens when the Step was Blocked as the last one
+		// was counted and refused the completion, or when the last one was destroyed first. A repeat fire then finishes the job.
+		if (SatisfiedTargetActors.Contains(WeakFiring) && PruneAndCountPending() == 0)
+		{
+			CompleteObjectiveWithOutcome(AllTargetsInteractedOutcomeTag, NAME_None, InContext);
+		}
 		return;
 	}
 
-	// Tick it off — move from Pending to Satisfied, notify the per-actor satisfaction surface.
+	// Tick it off - move from Pending to Satisfied, notify the per-actor satisfaction surface.
 	PendingTargetActors.Remove(WeakFiring);
 	SatisfiedTargetActors.Add(WeakFiring);
 
 	UE_LOG(LogSimpleQuestActivation, Verbose,
-		TEXT("UInteractAllTargetsObjective::TryCompleteObjective : actor '%s' satisfied (%d / %d targets done) — step '%s'."),
+		TEXT("UInteractAllTargetsObjective::TryCompleteObjective : actor '%s' satisfied (%d / %d targets done) - step '%s'."),
 		*Firing->GetActorNameOrLabel(),
 		SatisfiedTargetActors.Num(),
 		SatisfiedTargetActors.Num() + PendingTargetActors.Num(),
@@ -80,7 +86,7 @@ void UInteractAllTargetsObjective::TryCompleteObjective_Implementation(const FQu
 	if (PruneAndCountPending() == 0)
 	{
 		UE_LOG(LogSimpleQuestActivation, Verbose,
-			TEXT("UInteractAllTargetsObjective::TryCompleteObjective : all targets satisfied for step '%s' — completing."),
+			TEXT("UInteractAllTargetsObjective::TryCompleteObjective : all targets satisfied for step '%s' - completing."),
 			*GetOwningStepTag().ToString());
 		CompleteObjectiveWithOutcome(AllTargetsInteractedOutcomeTag, NAME_None, InContext);
 	}

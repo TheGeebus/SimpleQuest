@@ -10,6 +10,7 @@
 #include "Quests/Types/QuestObjectiveRuntimeContext.h"
 #include "Quests/Types/QuestObjectiveTriggerContext.h"
 #include "Quests/Types/QuestRoleSourceInfo.h"
+#include "Quests/Types/QuestStepEnums.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
 #include "QuestObjective.generated.h"
 
@@ -65,7 +66,15 @@ public:
 	 * event and filter by own-actor to react per-target.
 	 */
 	FOnQuestObjectiveTriggerSatisfied OnQuestObjectiveTriggerSatisfied;
-	
+
+	DECLARE_DELEGATE_RetVal_TwoParams(bool, FQuestObjectiveProgressGate, EQuestProgressRequest, const FQuestObjectiveTriggerContext&);
+
+	/**
+	 * Bound by the owning Step, which passes the question on to the manager. The delegates above tell the framework what
+	 * happened; this one asks first, and returns the answer. Subclasses ask through PassesProgressGate.
+	 */
+	FQuestObjectiveProgressGate ProgressGate;
+
 	/**
 	 * Outcome Tag Discovery																						<br>
 	 * ---------------------																						<br>
@@ -246,8 +255,9 @@ protected:
 	void OnObjectiveDeactivated();
 
 	/**
-	 * Count a relevant quest trigger and determine if the step should end in success or failure. This event is intended
-	 * to be overridden by child classes to provide the logic for quest step completion.
+	 * Count one unit of input and determine if the step should end in success or failure. This event is intended to be
+	 * overridden by child classes to provide the logic for quest step completion. It runs for each Trigger component fire the
+	 * Step lets through, and for each unit the objective sends through RequestProgress, so one override counts both.
 	 *
 	 * This function should be used to count elements or perform additional logic and call CompleteObjectiveWithOutcome
 	 * (via the K2 Complete Objective node in BP) to signal completion. Base class has no default implementation; override
@@ -262,6 +272,22 @@ protected:
 	 */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, meta = (BlueprintProtected = "true"), Category = "Quest|Objectives")
 	void TryCompleteObjective(const FQuestObjectiveTriggerContext& InContext);
+
+	/**
+	 * Call this for each unit of input the objective takes from somewhere other than a Trigger component: a signal, a fact, a
+	 * timer. The Step answers by the same rules as a Trigger component's fire. While it's Blocked, or on Gate Progression with
+	 * its prerequisites unmet, the unit is refused: nothing is counted, and Progress Refused says why. Otherwise
+	 * TryCompleteObjective runs with this context, and counts it. A refused unit isn't saved for later; the next call asks again.
+	 *
+	 * Request before counting, report after. Do the counting in TryCompleteObjective and call ReportProgress from there. Don't
+	 * call RequestProgress from inside TryCompleteObjective: that's the function it runs.
+	 *
+	 * @param InContext	what happened, as for a trigger fire. OriginatingTriggerComponent is cleared, since no component sent this.
+	 * @return true if the unit went through to TryCompleteObjective. False if it was refused, or the objective is already done.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintProtected = "true", AutoCreateRefTerm = "InContext"), Category = "Quest|Objectives")
+	bool RequestProgress(const FQuestObjectiveTriggerContext& InContext);
+
 	
 	/**
 	 * Completes the objective with a runtime outcome tag and optional explicit path identity. PathIdentity routes
@@ -271,6 +297,10 @@ protected:
 	 *
 	 * Direct C++ callers can also supply PathIdentity explicitly; legacy callers passing only OutcomeTag get the
 	 * auto-derive fallback via the default argument.
+	 *
+	 * While the Step is Blocked the completion is refused: Progress Refused goes out, and the objective keeps running, so
+	 * completing again after the block clears works. HasCompleted says whether a completion was accepted. While prerequisites are
+	 * unmet it is accepted, and the Step completes once they're met.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", AutoCreateRefTerm = "InCompletionContext,InForwardParams"), Category = "Quest|Objectives")
 	void CompleteObjectiveWithOutcome(FGameplayTag OutcomeTag, FName PathIdentity = NAME_None, const FQuestObjectiveTriggerContext& InCompletionContext = FQuestObjectiveTriggerContext(), const FQuestObjectiveActivationParams& InForwardParams = FQuestObjectiveActivationParams());
@@ -284,9 +314,20 @@ protected:
 	 * Some objectives have no per-fire progress semantic at all (e.g., a binary "interacted yes/no" objective)
 	 * and never call this method. Listeners receive zero Progress events for those objectives, exactly as
 	 * intended - no event-shape filtering required at the listener side.
+	 *
+	 * While the Step is Blocked the report is refused: Progress Refused goes out in its place. It can't undo what the objective
+	 * already counted, so ask with RequestProgress before counting.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Quest|Objectives")
 	void ReportProgress(const FQuestObjectiveTriggerContext& ProgressContext);
+
+	/**
+	 * Asks the owning Step whether this may go through. When it may not, the Step has already published Progress Refused by the
+	 * time this returns false. For C++ subclasses that keep a count of their own, as UCountingQuestObjective does: ask before
+	 * changing it. RequestProgress, ReportProgress, and CompleteObjectiveWithOutcome ask for themselves. An objective that no
+	 * Step is running always passes.
+	 */
+	bool PassesProgressGate(EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context) const;
 	
 	/**
 	 * Declines a trigger fire that reached this objective. Step forwards to manager, which publishes

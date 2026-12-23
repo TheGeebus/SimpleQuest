@@ -246,9 +246,9 @@ public:
 	FOnQuestUnblocked OnQuestUnblocked;
 	
 	/**
-	 * Fires when a progress attempt against this quest is refused - typically a trigger fire on a step whose
+	 * Fires when a progress attempt against this quest is refused: a trigger fire, or the objective's own input, on a step whose
 	 * Progress gate isn't open (prereq unsatisfied, Blocked state, etc.). Mirrors OnQuestGiveBlocked's shape
-	 * but for the run phase. Carries the blocker array + originating TriggerContext.
+	 * but for the run phase. Carries the blocker array + the TriggerContext of whatever attempted it.
 	 */
 	UPROPERTY(BlueprintAssignable, BlueprintCallable)
 	FOnQuestProgressRefused OnQuestProgressRefused;

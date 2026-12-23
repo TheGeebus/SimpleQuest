@@ -54,7 +54,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Pins|Run Phase", meta = (DisplayName = "On Progress"))
 	bool bExposeOnProgress = false;
 
-	/** A trigger fired at a Live quest whose gate isn't open. Run-phase partner to On Give Blocked; shares Blockers. */
+	/** A trigger fire, or the objective's own input, reached a Live quest whose gate isn't open. Shares Blockers with On Give Blocked. */
 	UPROPERTY(EditAnywhere, Category = "Pins|Run Phase", meta = (DisplayName = "On Progress Refused"))
 	bool bExposeOnProgressRefused = false;
 

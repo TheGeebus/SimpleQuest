@@ -47,6 +47,26 @@ void UQuestObjective::DispatchTryCompleteObjective(const FQuestObjectiveTriggerC
 	TryCompleteObjective(InContext);
 }
 
+bool UQuestObjective::RequestProgress(const FQuestObjectiveTriggerContext& InContext)
+{
+	if (WarnIfReleased(TEXT("RequestProgress"))) return false;
+	if (bHasCompleted)
+	{
+		UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("RequestProgress: '%s' has already completed; nothing counted"), *GetFullName());
+		return false;
+	}
+
+	// No Trigger component sent this, but a context saved from an earlier fire still names the one that sent that. Left in, the
+	// response to this unit would go to that component.
+	FQuestObjectiveTriggerContext Context = InContext;
+	Context.OriginatingTriggerComponent = nullptr;
+
+	if (!PassesProgressGate(EQuestProgressRequest::Input, Context)) return false;
+
+	DispatchTryCompleteObjective(Context);
+	return true;
+}
+
 FQuestObjectiveTriggerContext UQuestObjective::ResolveTriggerContext(const FQuestObjectiveTriggerContext& AdopterContext) const
 {
 	FQuestObjectiveTriggerContext Out = AdopterContext;
@@ -136,9 +156,14 @@ void UQuestObjective::CompleteObjectiveWithOutcome(FGameplayTag OutcomeTag, FNam
 	// legitimate completion impossible.
 	if (WarnIfReleased(TEXT("CompleteObjectiveWithOutcome"))) return;
 
-	bHasCompleted = true;
-	
 	const FQuestObjectiveTriggerContext Effective = ResolveTriggerContext(InCompletionContext);
+
+	// *** ASK BEFORE bHasCompleted IS SET. *** A Blocked Step refuses, and this objective must be able to complete later. Once
+	// the flag is set it can't: every later attempt is turned away at the top of this function, and the Step lets the objective
+	// go at the end of the frame. Unmet prerequisites are not a refusal; the Step takes the completion and holds it.
+	if (!PassesProgressGate(EQuestProgressRequest::Completion, Effective)) return;
+
+	bHasCompleted = true;
 	CompletionContext = Effective;
 	ForwardActivationParams = InForwardParams;
 	
@@ -163,8 +188,16 @@ void UQuestObjective::ReportProgress(const FQuestObjectiveTriggerContext& Progre
 {
 	WarnIfReleased(TEXT("ReportProgress"));
 	const FQuestObjectiveTriggerContext Effective = ResolveTriggerContext(ProgressContext);
+	if (!PassesProgressGate(EQuestProgressRequest::Report, Effective)) return;
+
 	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("ReportProgress: %d/%d - %s"), Effective.CurrentCount, Effective.RequiredCount, *GetFullName());
 	OnQuestObjectiveProgress.Broadcast(Effective);
+}
+
+bool UQuestObjective::PassesProgressGate(const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context) const
+{
+	// A released objective has no Step to answer for it any more. The publish functions have already warned about that.
+	return bIsReleased || !ProgressGate.IsBound() || ProgressGate.Execute(Request, Context);
 }
 
 void UQuestObjective::RefuseTrigger(FGameplayTag RefusalReason, const FQuestObjectiveTriggerContext& TriggerContext)

@@ -287,7 +287,7 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
     UQuestStep* Step = Cast<UQuestStep>(*NodePtr);
     if (!Step || !Step->GetLiveObjective() || Step->GetLiveObjective()->HasCompleted()) return;
 
-    // Build the trigger context - reused by both refusal-feedback publishes below and the completion dispatch.
+    // Build the trigger context - the gate echoes it on a refusal, and the objective gets it otherwise.
     FQuestObjectiveTriggerContext Context;
     Context.TriggeredActor = Cast<AActor>(Event->TriggeredActor);
     Context.Instigator = Cast<AActor>(Event->Instigator);
@@ -295,65 +295,76 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
     Context.CustomTag = Event->CustomTag;
     Context.OriginatingTriggerComponent = Event->OriginatingTriggerComponent;
 
-    // Manual Block gate - a Blocked step refuses trigger-driven progress. Block leaves the trigger active so the player
-    // can poke it for feedback (Block doesn't disable targets - that's Deactivate's job), but it can't advance until
-    // ClearBlocked. Distinct from the prerequisite gate below: this is the SetBlocked / SetQuestBlocked fact, not a
-    // prereq expression. Publishes ProgressRefused with Reason=Blocked so consumers can tell the two refusals apart. An
-    // objective that completes without a trigger fire never reaches this check; HandleOnNodeCompleted holds that completion.
-    if (FQuestLifecycleQuery::IsBlocked(WorldState, Step->GetContextualTag()))
+    if (!AllowStepProgress(Step, EQuestProgressRequest::Input, Context)) return;
+
+    Step->GetLiveObjective()->DispatchTryCompleteObjective(Context);
+}
+
+bool UQuestManagerSubsystem::AllowStepProgress(UQuestStep* Step, const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
+{
+    const FGameplayTag StepTag = Step->GetContextualTag();
+    const TCHAR* RequestName = Request == EQuestProgressRequest::Input  ? TEXT("a unit of input")
+                             : Request == EQuestProgressRequest::Report ? TEXT("a progress report")
+                                                                        : TEXT("a completion");
+
+    // Manual Block gate - a Blocked step refuses all progress. Block leaves the trigger active so the player can poke it
+    // for feedback (Block doesn't disable targets - that's Deactivate's job), but nothing advances until ClearBlocked.
+    // Distinct from the prerequisite gate below: this is the SetBlocked / SetQuestBlocked fact, not a prereq expression.
+    // Publishes ProgressRefused with Reason=Blocked so consumers can tell the two refusals apart.
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, StepTag))
     {
         FQuestActivationBlocker Blocker;
         Blocker.Reason = EQuestActivationBlocker::Blocked;
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("CheckQuestObjectives: '%s' refused a trigger - the step is Blocked. ClearBlocked lets it advance."),
-            *Step->GetContextualTag().ToString());
-        FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Step, FQuestProgressRefusedEvent(Step->GetContextualTag(), { Blocker }, Context));
-        return;
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("AllowStepProgress: '%s' refused %s - the Step is Blocked. ClearBlocked lets it advance."),
+            *StepTag.ToString(), RequestName);
+        FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Step, FQuestProgressRefusedEvent(StepTag, { Blocker }, Context));
+        return false;
     }
 
-    // A given Step is checked too. The give checked prerequisites once, but they can stop holding while the Step runs.
-    if (Step->GetPrerequisiteGateMode() == EPrerequisiteGateMode::GatesProgression
-        && !Step->PrerequisiteExpression.IsAlways())
+    // Prerequisites refuse only input here, and only under Gate Progression. A given Step is checked too: the give checked
+    // prerequisites once, but they can stop holding while the Step runs.
+    if (Request != EQuestProgressRequest::Input
+        || Step->GetPrerequisiteGateMode() != EPrerequisiteGateMode::GatesProgression
+        || Step->PrerequisiteExpression.IsAlways())
     {
-        // Leaf status is still built for the refusal payload - subscribers report WHICH leaves are unsatisfied. The
-        // gate decision comes from the hold-aware evaluation instead, so a held source keeps the step gated even
-        // though every leaf now reads as satisfied.
-        const FQuestPrereqStatus PrereqStatus = Step->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, QuestStateSubsystem);
-        const auto IsSourceHeld = [this](FGameplayTag Source) { return IsQuestAdvancementHeld(Source); };
-        const EPrereqTriState GateState = Step->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld);
-        if (GateState != EPrereqTriState::Satisfied)
-        {
-            // Trigger-side per-fire feedback for the GatesProgression case. Multichannel publish via
-            // FQuestPublish::OnAllNodeTags so subscribers on any perspective receive the refusal.
-            //
-            // THE REASON DISTINGUISHES TWO SITUATIONS THAT USED TO LOOK IDENTICAL and want opposite responses from a
-            // player: Unsatisfied means "go do the thing this depends on", Indeterminate means "everything is done,
-            // wait a moment." Reporting the second as PrereqUnmet also shipped an EMPTY UnsatisfiedLeafTags, because
-            // every leaf really is satisfied - so a UI listing what remains would have shown nothing at all.
-            FQuestActivationBlocker Blocker;
-            Blocker.Reason = (GateState == EPrereqTriState::Indeterminate)
-                ? EQuestActivationBlocker::HeldForAdvancement
-                : EQuestActivationBlocker::PrereqUnmet;
-
-            for (const FQuestPrereqLeafStatus& Leaf : PrereqStatus.Leaves)
-            {
-                if (!Leaf.bSatisfied) Blocker.UnsatisfiedLeafTags.Add(Leaf.LeafTag);
-            }
-
-            if (UE_LOG_ACTIVE(LogSimpleQuestActivation, Verbose))
-            {
-                const FString Unsatisfied = Blocker.UnsatisfiedLeafTags.IsEmpty()
-                    ? FString(TEXT("none - every leaf reads satisfied, so this is a hold rather than a missing condition"))
-                    : FString::JoinBy(Blocker.UnsatisfiedLeafTags, TEXT(", "), [](const FGameplayTag& Tag) { return Tag.ToString(); });
-                UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("CheckQuestObjectives: '%s' refused a trigger - prerequisite gate %s. Unsatisfied leaves: [%s]"),
-                    *Step->GetContextualTag().ToString(),
-                    GateState == EPrereqTriState::Indeterminate ? TEXT("is held for advancement") : TEXT("is unmet"), *Unsatisfied);
-            }
-            FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Step, FQuestProgressRefusedEvent(Step->GetContextualTag(), { Blocker }, Context));
-            return;
-        }
+        return true;
     }
 
-    Step->GetLiveObjective()->DispatchTryCompleteObjective(Context);
+    // Leaf status is still built for the refusal payload - subscribers report WHICH leaves are unsatisfied. The gate decision
+    // comes from the hold-aware evaluation instead, so a held source keeps the step gated even though every leaf now reads as
+    // satisfied.
+    const FQuestPrereqStatus PrereqStatus = Step->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, QuestStateSubsystem);
+    const auto IsSourceHeld = [this](FGameplayTag Source) { return IsQuestAdvancementHeld(Source); };
+    const EPrereqTriState GateState = Step->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld);
+    if (GateState == EPrereqTriState::Satisfied) return true;
+
+    // THE REASON DISTINGUISHES TWO SITUATIONS THAT USED TO LOOK IDENTICAL and want opposite responses from a player:
+    // Unsatisfied means "go do the thing this depends on", Indeterminate means "everything is done, wait a moment." Reporting
+    // the second as PrereqUnmet also shipped an EMPTY UnsatisfiedLeafTags, because every leaf really is satisfied - so a UI
+    // listing what remains would have shown nothing at all.
+    FQuestActivationBlocker Blocker;
+    Blocker.Reason = (GateState == EPrereqTriState::Indeterminate)
+        ? EQuestActivationBlocker::HeldForAdvancement
+        : EQuestActivationBlocker::PrereqUnmet;
+
+    for (const FQuestPrereqLeafStatus& Leaf : PrereqStatus.Leaves)
+    {
+        if (!Leaf.bSatisfied) Blocker.UnsatisfiedLeafTags.Add(Leaf.LeafTag);
+    }
+
+    if (UE_LOG_ACTIVE(LogSimpleQuestActivation, Verbose))
+    {
+        const FString Unsatisfied = Blocker.UnsatisfiedLeafTags.IsEmpty()
+            ? FString(TEXT("none - every leaf reads satisfied, so this is a hold rather than a missing condition"))
+            : FString::JoinBy(Blocker.UnsatisfiedLeafTags, TEXT(", "), [](const FGameplayTag& Tag) { return Tag.ToString(); });
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("AllowStepProgress: '%s' refused %s - prerequisite gate %s. Unsatisfied leaves: [%s]"),
+            *StepTag.ToString(), RequestName,
+            GateState == EPrereqTriState::Indeterminate ? TEXT("is held for advancement") : TEXT("is unmet"), *Unsatisfied);
+    }
+
+    // Published on every perspective of the Step, so a subscriber on any of them hears the refusal.
+    FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Step, FQuestProgressRefusedEvent(StepTag, { Blocker }, Context));
+    return false;
 }
 
 void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
@@ -468,6 +479,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             {
                 Step->OnNodeProgress.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeProgress);
                 Step->OnNodeRefused.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeRefused);
+                Step->OnNodeProgressRequested.BindUObject(this, &UQuestManagerSubsystem::AllowStepProgress);
                 Step->OnNodeTriggerDeactivation.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeTriggerDeactivation);
                 Step->OnNodeTriggerSatisfied.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeTriggerSatisfied);
                 
@@ -1655,12 +1667,14 @@ void UQuestManagerSubsystem::HandleOnNodeCompleted(UQuestNodeBase* Node, FGamepl
 
     UQuestStep* Step = Cast<UQuestStep>(Node);
     // *** A STEP NEVER COMPLETES WHILE IT IS BLOCKED OR ITS PREREQUISITES ARE UNMET - under either gate mode, and whether or
-    // not a Giver gave it. *** The mode decides only what ELSE waits: Gate Progression also refuses Trigger component fires
-    // before they reach the objective (CheckQuestObjectives). An objective that takes its input from anywhere else - a
-    // signal, a fact, a timer - never meets that check, so this is the only gate it has. When this checked Gate Completion
-    // alone, a Step like that on the default mode ignored its prerequisites entirely. A given Step is checked too: the give
-    // checked once, and prerequisites can stop holding afterwards. Block is the same: CheckQuestObjectives refuses a Blocked
-    // Step's fires, and this holds what its objective completes on its own.
+    // not a Giver gave it. *** The two stop it differently. Block refuses: the objective asks AllowStepProgress before it
+    // completes, is told no, and keeps running, so that completion never gets here. Unmet prerequisites hold: the completion is
+    // accepted here and goes through the moment they're met. Gate Progression also refuses input while they're unmet, but an
+    // objective can complete without asking for input, and prerequisites can stop holding after the last unit was counted, so
+    // this check can't be left to it. A given Step is checked too: the give checked once.
+    //
+    // GetCompletionHoldReason checks Block as well. It can still land here, between the objective asking and this call, because
+    // OnObjectiveDeactivated runs in between. That objective is already done, so its completion waits out the block.
     //
     // A held completion writes nothing yet: the Completed fact and the COMPLETED event both go out from ChainToNextNodes,
     // which runs when TryFireDeferredCompletion releases it - on a prerequisite leaf change, a released advancement hold,
@@ -3640,9 +3654,10 @@ void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const
     // block never changes whether prerequisites are met.
     ReevaluateEnablementWatch(QuestTag);
 
-    // A Blocked Step may be holding a completion, and no leaf event is coming to wake it. Try it now, after the Unblocked
-    // publish above, so subscribers hear UNBLOCKED before COMPLETED. QuestTag is canonical, the key the hold was stored
-    // under; it completes only if its prerequisites hold too, and returns at once if nothing is held.
+    // A completion that was waiting on prerequisites when the Step was Blocked waits out the block as well. Its prerequisites
+    // may have been met since, and no leaf event is coming to wake it. Try it now, after the Unblocked publish above, so
+    // subscribers hear UNBLOCKED before COMPLETED. QuestTag is canonical, the key the hold was stored under; it completes only
+    // if its prerequisites hold too, and returns at once if nothing is held.
     TryFireDeferredCompletion(QuestTag);
 }
 
@@ -3984,7 +3999,7 @@ void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestStep* Step, FGameplayTa
     DeferredCompletions.Add(StepTag, FQuestDeferredCompletion{ OutcomeTag, PathIdentity });
 
     // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, and the one-way overload never hears it.
-    // A Step held only by its block has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
+    // A completion held by the block alone has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
     TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(StepTag);
     FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
         Step->PrerequisiteExpression,
@@ -4038,9 +4053,10 @@ const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestStep* S
 {
     if (!Step) return nullptr;
 
-    // *** BLOCKED MEANS NO PROGRESS, COMPLETION INCLUDED. *** CheckQuestObjectives refuses a Blocked Step's trigger fires;
-    // this holds whatever its objective completes on its own. Checked first so a Blocked Step reports the block, which only
-    // ClearBlocked lifts, rather than a prerequisite that may already be met.
+    // *** BLOCKED MEANS NO PROGRESS, COMPLETION INCLUDED. *** A Blocked Step's objective is refused before it can complete
+    // (AllowStepProgress), so this is about a completion the Step has already accepted: one that was waiting on prerequisites
+    // when the Step was Blocked. Its objective is done and can't try again, so the completion waits out the block too. Checked
+    // first so the log names the block, which only ClearBlocked lifts, rather than a prerequisite that may already be met.
     if (FQuestLifecycleQuery::IsBlocked(WorldState, Step->GetContextualTag())) return TEXT("the Step is Blocked");
 
     if (Step->PrerequisiteExpression.IsAlways()) return nullptr;

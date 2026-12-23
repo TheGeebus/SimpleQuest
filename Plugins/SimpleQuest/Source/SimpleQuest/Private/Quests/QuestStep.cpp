@@ -72,6 +72,9 @@ void UQuestStep::InstantiateLiveObjective(const FQuestObjectiveAuthoredConfig& A
 	LiveObjective->OnQuestObjectiveRefused.AddDynamic(this, &UQuestStep::OnObjectiveRefused);
 	LiveObjective->OnQuestObjectiveTriggerDeactivation.AddDynamic(this, &UQuestStep::OnObjectiveTriggerDeactivation);
 	LiveObjective->OnQuestObjectiveTriggerSatisfied.AddDynamic(this, &UQuestStep::OnObjectiveTriggerSatisfied);
+	// ReleaseLiveObjective leaves this one bound. A subscriber to PROGRESS REFUSED can end the Step, and the release then runs
+	// while this delegate is still answering. A released objective stops asking anyway.
+	LiveObjective->ProgressGate.BindUObject(this, &UQuestStep::AllowObjectiveProgress);
 
 	if (const UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
 	{
@@ -205,6 +208,11 @@ void UQuestStep::OnObjectiveTriggerDeactivation(FGameplayTag OutcomeTag, FQuestO
 void UQuestStep::OnObjectiveTriggerSatisfied(FQuestObjectiveTriggerContext Context)
 {
 	OnNodeTriggerSatisfied.ExecuteIfBound(this, Context);
+}
+
+bool UQuestStep::AllowObjectiveProgress(const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
+{
+	return !OnNodeProgressRequested.IsBound() || OnNodeProgressRequested.Execute(this, Request, Context);
 }
 
 void UQuestStep::ReleaseLiveObjective()

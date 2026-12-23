@@ -55,7 +55,15 @@ public:
 	 * FQuestTriggerSatisfiedEvent on the step's tag channel for Trigger Components to filter and react to.
 	 */
 	FOnNodeTriggerSatisfied OnNodeTriggerSatisfied;
-	
+
+	DECLARE_DELEGATE_RetVal_ThreeParams(bool, FOnNodeProgressRequested, UQuestStep*, EQuestProgressRequest, const FQuestObjectiveTriggerContext&);
+
+	/**
+	 * Bound by the manager, which answers whether the live objective may count a unit, report progress, or complete right now.
+	 * When the answer is no, the manager has published FQuestProgressRefusedEvent on the step's tag channel before it returns.
+	 */
+	FOnNodeProgressRequested OnNodeProgressRequested;
+
 	virtual void Activate(FGameplayTag InContextualTag) override;
 
 	virtual bool IsStepNode() const override { return true; }
@@ -149,6 +157,9 @@ private:
 
 	UFUNCTION()
 	void OnObjectiveTriggerSatisfied(FQuestObjectiveTriggerContext Context);
+
+	/** Passes the live objective's question on to the manager and returns the answer. A Step no manager runs lets everything through. */
+	bool AllowObjectiveProgress(EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
 
 	static void UnregisterObjectiveFromQuestStateSubsystem(UQuestObjective* Objective, const UWorld* World);
 	

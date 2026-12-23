@@ -12,16 +12,18 @@
 #include "Events/QuestEndedEvent.h"
 #include "Events/QuestGiveBlockedEvent.h"
 #include "Events/QuestPrereqStatusFlippedEvent.h"
+#include "Events/QuestProgressEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
+#include "Objectives/CountingQuestObjective.h"
 #include "Objectives/QuestObjective.h"
 #include "QuestStepGateTestTypes.generated.h"
 
 /**
- * The objective every Step in the step-gate tests runs. It never completes on a trigger fire - it counts the fires that get
- * past the manager's gates and reach it - and completes only when a test calls CompleteNow, which is the shape of an
- * objective that takes its input from a signal, a fact, or a timer rather than a Trigger component.
+ * The objective every Step in the step-gate tests runs unless a test asks for the counter below. It never completes on a unit of
+ * input - it counts the units that get past the Step's gate and reach it - and completes only when a test calls CompleteNow,
+ * which is the shape of an objective that takes its input from a signal, a fact, or a timer rather than a Trigger component.
  *
  * HideDropdown keeps it out of every Step's objective picker, and NotBlueprintable out of the Blueprint parent list. Not
  * wrapped in WITH_DEV_AUTOMATION_TESTS, because UnrealHeaderTool does not evaluate that symbol.
@@ -33,12 +35,33 @@ class UQuestStepGateTestObjective : public UQuestObjective
 
 public:
 	void CompleteNow(const FGameplayTag OutcomeTag) { CompleteObjectiveWithOutcome(OutcomeTag); }
+	void ReportNow()                                { ReportProgress(FQuestObjectiveTriggerContext()); }
+	bool RequestNow()                               { return RequestProgress(FQuestObjectiveTriggerContext()); }
 
-	/** Trigger fires that got past every gate and reached this objective. */
+	/** Units that got past every gate and reached this objective: trigger fires, and its own input through RequestNow. */
 	int32 FiresReceived = 0;
 
 protected:
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { ++FiresReceived; }
+};
+
+/** The shipped counting objective, with its counting opened up to the tests. Completes with DoneTag once its Step's count is reached. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestCounter : public UCountingQuestObjective
+{
+	GENERATED_BODY()
+
+public:
+	/** Counts one unit straight away, as an objective that calls Add Progress from its own event does. */
+	bool CountNow() { return AddProgress(FQuestObjectiveTriggerContext(), DoneTag); }
+
+	/** Sends one unit through the Step's gate, which counts it if it passes. */
+	bool RequestNow(const FQuestObjectiveTriggerContext& InContext) { return RequestProgress(InContext); }
+
+	FGameplayTag DoneTag;
+
+protected:
+	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { AddProgress(InContext, DoneTag); }
 };
 
 /**
@@ -72,6 +95,12 @@ public:
 		ActivatedStatuses.Add(Event.PrereqStatus);
 		Sequence.Add(TEXT("Activated"));
 		if (AnswerActivated) { AnswerActivated(); }
+	}
+	void OnProgress(FGameplayTag Channel, const FQuestProgressEvent& Event)
+	{
+		ProgressTriggers.Add(Event.Payload.CompletionTrigger.OriginatingTriggerComponent);
+		Sequence.Add(TEXT("Progress"));
+		if (AnswerProgress) { AnswerProgress(); }
 	}
 	void OnPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
 	{
@@ -107,6 +136,12 @@ public:
 
 	/** Runs inside the ACTIVATED callback, for a test that answers the offer on the spot. */
 	TFunction<void()> AnswerActivated;
+
+	/** The Trigger component each PROGRESS credits, in the order they arrived. Null when the objective's own input made it. */
+	TArray<TWeakObjectPtr<UActorComponent>> ProgressTriggers;
+
+	/** Runs inside the PROGRESS callback, for a test that acts before the objective goes on to complete. */
+	TFunction<void()> AnswerProgress;
 
 private:
 	static int32 CountOf(const TArray<EQuestActivationBlocker>& Reasons, const EQuestActivationBlocker Reason)

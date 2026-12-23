@@ -13,7 +13,7 @@ An Objective is a stateful observer that subscribes to gameplay events, decides 
 Base classes intended to be subclassed:
 
 - **`UQuestObjective`** — the raw base. Every custom Objective inherits directly or transitively from this.
-- **`UCountingQuestObjective`** — adds a `CurrentElements` / `MaxElements` counter initialized from the Step's authored `NumElementsRequired` (plus any caller contribution at activation) and an `AddProgress` convenience that increments, checks threshold, and fires exactly one event per call. Use for any objective with progress semantics.
+- **`UCountingQuestObjective`** — adds a `CurrentElements` / `MaxElements` counter initialized from the Step's authored `NumElementsRequired` (plus any caller contribution at activation) and an `AddProgress` convenience that asks the Step, counts, reports progress, and completes at the threshold. Use for any objective with progress semantics.
 
 Example implementations in `Objectives/Examples/`:
 
@@ -46,7 +46,8 @@ Three protected `BlueprintNativeEvent` methods drive the Objective lifecycle. Ov
 
         virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override
         {
-            // InContext carries values supplied by the trigger fire: TriggeredActor, Instigator, and CustomData
+            // Runs for each Trigger component fire the Step lets through, and for each unit you send through
+            // RequestProgress. InContext carries what came with it: TriggeredActor, Instigator, and CustomData
             // (an FInstancedStruct the trigger can populate with any shape you define - position, damage payload,
             // interaction type, whatever your game needs to pass to the completion check).
 
@@ -112,8 +113,9 @@ Call `CompleteObjectiveWithOutcome(OutcomeTag)` from `TryCompleteObjective` (or 
 
 ## Progress and refusal
 
-- **`ReportProgress(ProgressContext)`** — broadcast an explicit progress signal. The framework never auto-fires incremental progress reporting. Objectives with per-fire progress semantics call this explicitly. Binary objectives never call it and listeners receive zero progress events, no event-shape filtering needed at the listener side.
-- **`RefuseTrigger(RefusalReason, TriggerContext)`** — decline a trigger fire that reached the Objective but didn't satisfy game-logic conditions (wrong actor, missing item, wrong phase). Publishes a refused-response event on the Step's channel so trigger actors can surface the refusal to UI or audio rather than silently dropping it.
+- **`RequestProgress(Context)`** - send one unit of the Objective's own input: a signal, a fact, a timer, anything that isn't a Trigger component's fire. The Step answers by the same rules as a fire. If the unit passes, `TryCompleteObjective` runs with your context and counts it, so one override handles both kinds of input. If it's refused, nothing is counted, **Progress Refused** says why, and the call returns false. Don't call it from inside `TryCompleteObjective`; that's the function it runs.
+- **`ReportProgress(ProgressContext)`** - broadcast an explicit progress signal. The framework never auto-fires incremental progress reporting. Objectives with per-fire progress semantics call this explicitly. Binary objectives never call it and listeners receive zero progress events, no event-shape filtering needed at the listener side. A Blocked Step refuses the report.
+- **`RefuseTrigger(RefusalReason, TriggerContext)`** - decline a trigger fire that reached the Objective but didn't satisfy game-logic conditions (wrong actor, missing item, wrong phase). Publishes a refused-response event on the Step's channel so trigger actors can surface the refusal to UI or audio rather than silently dropping it.
 
 ## Save/load hooks
 
@@ -139,6 +141,11 @@ Common patterns you'll likely write:
 - **World-state-fact-based** — subscribe to a specific WorldState fact tag, complete when it appears or disappears.
 - **Composite** — wrap other Objectives with ANY/ALL semantics for cases the graph combinators don't cover cleanly.
 
-The Step still gates an Objective that takes its input from somewhere other than a Trigger component. A Step never completes while its prerequisites are unmet or while it is Blocked, under either Gate Mode: the completion waits, and goes through the moment nothing holds it. What the Step can't do is stop such an Objective from counting in the meantime. Only a Trigger component's fires are refused before they reach the Objective: while the Step is Blocked, and, under Gate Progression, while its prerequisites are unmet.
+**Send each unit of input through `RequestProgress`.** The Step then treats it like a Trigger component's fire: it's refused while the Step is Blocked and, under Gate Progression, while its prerequisites are unmet. `UCountingQuestObjective::AddProgress` asks the same question before it counts, so you can also call it directly from your own event.
+
+An Objective that completes without asking is still gated:
+
+- **While its Step is Blocked, the completion is refused.** **Progress Refused** goes out, the Objective keeps running, and it can complete once the block is cleared. Clearing the block doesn't replay the refused completion, so an Objective whose input comes only once, such as a one-shot timer, has to try again itself, for example when the Step's `FQuestUnblockedEvent` arrives. Nodes placed after Complete Objective run either way; check `HasCompleted` if they should run only when it went through.
+- **While its Step's prerequisites are unmet, the completion waits,** under either Gate Mode, and goes through the moment they hold.
 
 Future versions ship reference implementations for the timer, world-state-fact, and composite patterns. Until then they're straightforward to write against the base class.

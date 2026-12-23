@@ -9,11 +9,11 @@
 #include "QuestProgressRefusedEvent.generated.h"
 
 /**
- * Published on a step's tag channel when an interaction (typically a trigger fire) attempts to progress the
- * step but is refused — most commonly because a prerequisite isn't satisfied, but also covers Blocked-state
- * and similar mid-Live refusal paths. Fires when the step is structurally reachable (manager has registered
- * it) but cannot currently make forward progress. Silent on steps the runtime hasn't reached (Idle, Completed,
- * UnknownQuest) and silent on Live + unblocked steps where progress is accepted normally.
+ * Published on a step's tag channel when something attempts to progress the step but is refused. A trigger fire and the
+ * objective's own input (UQuestObjective::RequestProgress) are refused while the step is Blocked and, under Gate Progression,
+ * while its prerequisites are unmet. While it's Blocked, so are a progress report and a completion. Nothing refused is kept
+ * for later. Silent on steps the runtime hasn't reached (Idle, Completed, UnknownQuest) and silent on Live + unblocked steps
+ * where progress is accepted normally.
  *
  * Rounds out the refusal-event family at the run phase: FQuestActivationFailedEvent covers the offer-phase
  * refusal, FQuestGiveBlockedEvent covers the give-phase refusal, FQuestProgressRefusedEvent covers the
@@ -39,13 +39,17 @@ struct FQuestProgressRefusedEvent : public FQuestEventBase
         : FQuestEventBase(InQuestTag), Blockers(InBlockers), TriggerContext(InTriggerContext) {}
 
     /**
-     * One entry per distinct blocker condition. The event only fires when at least one structural blocker
-     * (Blocked or PrereqUnmet) is present, so this array is always non-empty when received.
+     * One entry per distinct blocker condition: Blocked, PrereqUnmet, or HeldForAdvancement. The event only fires when at
+     * least one is present, so this array is always non-empty when received.
      */
     UPROPERTY(BlueprintReadOnly)
     TArray<FQuestActivationBlocker> Blockers;
 
-    /** Echo of the originating trigger fire — TriggeredActor / Instigator / CustomData / counts. */
+    /**
+     * What attempted the progress - TriggeredActor / Instigator / CustomData / counts. For a trigger fire it echoes the fire,
+     * OriginatingTriggerComponent included. For input sent through RequestProgress it is what the objective passed, with no
+     * component. For a progress report or a completion it is the context the event would have carried.
+     */
     UPROPERTY(BlueprintReadOnly)
     FQuestObjectiveTriggerContext TriggerContext;
 };

@@ -48,7 +48,8 @@ public:
 
 	/**
 	 * What an unmet prerequisite holds back while this Step runs. Either way, the Step never completes while its
-	 * prerequisites are unmet. Gate Progression also refuses Trigger component fires until they hold.
+	 * prerequisites are unmet. Gate Progression also refuses input until they hold: Trigger component fires, and whatever the
+	 * objective sends through Request Progress.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Step")
 	EPrerequisiteGateMode PrerequisiteGateMode = EPrerequisiteGateMode::GatesProgression;

@@ -104,9 +104,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FQuestSubscriptionActivationFailed
     FQuestEventPayload, Context);
 
 /**
- * Progress-refused variant - a trigger fired against a Live quest whose gate isn't open. Blockers carries one entry
- * per distinct blocking condition; TriggerContext identifies what attempted the progress. Partner to GiveBlocked at
- * the run phase, and it shares the Blockers parameter name with it by design. See the lifecycle-delegate doc
+ * Progress-refused variant - a trigger fire, or the objective's own input, reached a Live quest whose gate isn't open. Blockers
+ * carries one entry per distinct blocking condition; TriggerContext identifies what attempted the progress. Partner to
+ * GiveBlocked at the run phase, and it shares the Blockers parameter name with it by design. See the lifecycle-delegate doc
  * comment for the QuestTag vs MatchedChannel contract.
  */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FQuestSubscriptionProgressRefusedDelegate,
@@ -188,11 +188,11 @@ public:
     FQuestSubscriptionLifecycleDelegate OnProgress;
 
     /**
-     * Fires when a trigger fired against a Live quest whose gate isn't open (prereq unsatisfied, Blocked state,
-     * etc.). The run-phase partner to OnGiveBlocked. Transient - no catch-up.
+     * Fires when a trigger fire, or the objective's own input, reached a Live quest whose gate isn't open (prereq unsatisfied,
+     * Blocked state, etc.). The run-phase partner to OnGiveBlocked. Transient - no catch-up.
      */
     UPROPERTY(BlueprintAssignable)
-    FQuestSubscriptionProgressRefusedDelegate OnProgressRefused;;
+    FQuestSubscriptionProgressRefusedDelegate OnProgressRefused;
 
     // ── End Phase ─────────────────────────────────────────────────────────────────────────────────
     /** Fires when the subscribed quest resolves with an outcome. */

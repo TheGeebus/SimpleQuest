@@ -30,9 +30,9 @@ public:
 
 	/**
 	 * When true, also issues a deactivation request for each target quest in addition to blocking it. When false
-	 * (default), a target that is already running stays running but makes no progress: its trigger fires are refused
-	 * and its completion waits until the block is cleared. Either way, nothing can start a Blocked target. This toggle
-	 * opts into ending in-flight quests as well.
+	 * (default), a target that is already running stays running but makes no progress: until the block is cleared, its trigger
+	 * fires, its objective's own input, and its completion are all refused. Either way, nothing can start a Blocked target.
+	 * This toggle opts into ending in-flight quests as well.
 	 */
 	UPROPERTY(EditAnywhere, Category="Blocked", meta=(DisplayName="Also Deactivate Targets"))
 	bool bAlsoDeactivateTargets = false;

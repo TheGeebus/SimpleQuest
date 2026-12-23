@@ -10,6 +10,7 @@
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "SimpleQuestLog.h"
+#include "Components/QuestTriggerComponent.h"
 #include "Events/QuestActivationRequestEvent.h"
 #include "Events/QuestBlockRequestEvent.h"
 #include "Events/QuestClearBlockRequestEvent.h"
@@ -46,6 +47,7 @@ public:
 	}
 
 	static void SetObjectiveClass(UQuestStep* Step, UClass* Class)              { Step->QuestObjective = TSoftClassPtr<UQuestObjective>(Class); }
+	static void SetNumberOfElements(UQuestStep* Step, const int32 Count)        { Step->NumberOfElements = Count; }
 	static void SetGateMode(UQuestStep* Step, const EPrerequisiteGateMode Mode) { Step->PrerequisiteGateMode = Mode; }
 	static FPrerequisiteExpression& Prerequisites(UQuestStep* Step)             { return Step->PrerequisiteExpression; }
 
@@ -114,9 +116,9 @@ namespace QuestStepGateTest
 	 * The questline holds two Steps built in code: Gated, whose prerequisites and gate setting each test sets, and Source,
 	 * which Gated can depend on. Both run UQuestStepGateTestObjective.
 	 *
-	 * Known limit: the wrapper never gives the game instance a world of its own (its GetWorld() is null), so the manager
-	 * takes its no-world branches - an objective is released the moment it completes rather than next tick, and world
-	 * timers never run. Members are destroyed in reverse order: the world and its subsystems first, the fixture tags last.
+	 * Known limit: the test world is never ticked, so nothing scheduled for a later frame runs. World timers never fire, and a
+	 * completed objective stays with its Step, where in a game it is released at the end of the frame. Members are destroyed in
+	 * reverse order: the world and its subsystems first, the fixture tags last.
 	 */
 	struct FFixture
 	{
@@ -222,6 +224,12 @@ namespace QuestStepGateTest
 				&UQuestStepGateTestListener::OnPrereqStatusFlipped);
 		}
 
+		/** Also records Gated's progress, and which Trigger component each PROGRESS credits. A test that wants it asks. */
+		void ListenToProgress()
+		{
+			Signals->SubscribeMessage<FQuestProgressEvent>(TAG_StepGate_Gated, Listener.Get(), &UQuestStepGateTestListener::OnProgress);
+		}
+
 		/** Starts a Step the way Activate Quest does - a request on the bus - and checks it went Live. */
 		bool StartLive(FAutomationTestBase& Test, const UQuestStep* Step)
 		{
@@ -267,6 +275,22 @@ namespace QuestStepGateTest
 		UQuestStepGateTestObjective* ObjectiveOf(const UQuestStep* Step) const
 		{
 			return Cast<UQuestStepGateTestObjective>(Step->GetLiveObjective());
+		}
+		UQuestStepGateTestCounter* CounterOf(const UQuestStep* Step) const
+		{
+			return Cast<UQuestStepGateTestCounter>(Step->GetLiveObjective());
+		}
+
+		/** Gives Gated a counting objective that needs this many units, registers the questline, and starts Gated. Null if that failed. */
+		UQuestStepGateTestCounter* StartCounter(FAutomationTestBase& Test, const int32 UnitsNeeded)
+		{
+			FQuestStepGateTestAccess::SetObjectiveClass(Gated, UQuestStepGateTestCounter::StaticClass());
+			FQuestStepGateTestAccess::SetNumberOfElements(Gated, UnitsNeeded);
+			Register();
+			if (!StartLive(Test, Gated)) return nullptr;
+			UQuestStepGateTestCounter* Counter = CounterOf(Gated);
+			if (Test.TestNotNull(TEXT("Gated's live counter"), Counter)) { Counter->DoneTag = TAG_StepGate_Done; }
+			return Counter;
 		}
 
 		void RequestActivation(const FGameplayTag Tag)
@@ -450,8 +474,9 @@ bool FQuestStepGate_DroppedCompletionNeverFires::RunTest(const FString& Paramete
 }
 
 /**
- * Blocked means no progress at all. A Blocked Step refuses its Trigger component fires, and whatever its objective completes
- * on its own waits too. Clearing the block releases the completion, after the UNBLOCKED event.
+ * Blocked means no progress at all. A Blocked Step refuses its Trigger component fires, and it refuses to complete when its
+ * objective finishes on its own. Neither is saved for later: clearing the block replays nothing. The objective is still running,
+ * so the next time it finishes, the Step completes.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockedStepCompletesOnlyAfterClear,
 	"SimpleQuest.StepGate.BlockedStepCompletesOnlyAfterClear", QuestStepGateTest::Flags)
@@ -470,16 +495,210 @@ bool FQuestStepGate_BlockedStepCompletesOnlyAfterClear::RunTest(const FString& P
 	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
 	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
 	TestEqual(TEXT("trigger fires that reached Gated's objective while it was Blocked"), Objective->FiresReceived, 0);
-	TestEqual(TEXT("Progress Refused events for Gated naming Blocked"), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 1);
+	const int32 RefusalsAfterTheFire = F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked);
+	TestEqual(TEXT("Progress Refused events naming Blocked for the trigger fire"), RefusalsAfterTheFire, 1);
 
 	if (!F.CompleteObjective(*this, F.Gated)) return false;
 	TestFalse(TEXT("Gated completed while Blocked"), F.IsCompleted(TAG_StepGate_Gated));
-	TestTrue(TEXT("the manager holds Gated's completion while it is Blocked"), F.IsHolding(TAG_StepGate_Gated));
+	TestFalse(TEXT("the manager holds the refused completion"), F.IsHolding(TAG_StepGate_Gated));
+	TestEqual(TEXT("Progress Refused events naming Blocked for the completion"),
+		F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked) - RefusalsAfterTheFire, 1);
 	TestTrue(TEXT("Gated is Live while Blocked"), F.IsLive(TAG_StepGate_Gated));
 
 	F.ClearBlock(TAG_StepGate_Gated);
-	TestTrue(TEXT("Gated completed once the block was cleared"), F.IsCompleted(TAG_StepGate_Gated));
-	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(), FString(TEXT("ProgressRefused, Unblocked, Ended")));
+	TestFalse(TEXT("clearing the block completed Gated"), F.IsCompleted(TAG_StepGate_Gated));
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	TestTrue(TEXT("Gated completed when its objective finished again after the clear"), F.IsCompleted(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("ProgressRefused, ProgressRefused, Unblocked, Ended")));
+	return true;
+}
+
+/** An objective's own input, sent through Request Progress, gets the same answer from the Step as a Trigger component's fire. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OwnInputMeetsTheSameGate,
+	"SimpleQuest.StepGate.OwnInputMeetsTheSameGateAsATriggerFire", QuestStepGateTest::Flags)
+bool FQuestStepGate_OwnInputMeetsTheSameGate::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	using EMode = EPrerequisiteGateMode;
+	using EReason = EQuestActivationBlocker;
+	struct FGateCase
+	{
+		const TCHAR* Name;
+		EMode Mode;
+		bool bDoorOpen;
+		bool bBlocked;
+		bool bPasses;
+		EReason Refusal;   // read only when bPasses is false
+	};
+	const FGateCase Cases[] = {
+		{ TEXT("Blocked"),                                   EMode::GatesCompletion,  true,  true,  false, EReason::Blocked },
+		{ TEXT("prerequisite unmet under Gate Progression"), EMode::GatesProgression, false, false, false, EReason::PrereqUnmet },
+		{ TEXT("prerequisite unmet under Gate Completion"),  EMode::GatesCompletion,  false, false, true,  EReason::PrereqUnmet },
+		{ TEXT("nothing in the way"),                        EMode::GatesProgression, true,  false, true,  EReason::PrereqUnmet },
+	};
+
+	for (const FGateCase& Case : Cases)
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::SetGateMode(F.Gated, Case.Mode);
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (Case.bDoorOpen) { F.WorldState->AddFact(TAG_StepGate_DoorOpen); }
+		if (!F.StartLive(*this, F.Gated)) return false;
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+		if (Case.bBlocked) { F.Block(TAG_StepGate_Gated); }
+		if (!TestTrue(TEXT("Gated is Blocked only when the case says so"), F.IsBlocked(TAG_StepGate_Gated) == Case.bBlocked)) return false;
+
+		const auto CheckOneUnit = [&](const TCHAR* Source, TFunctionRef<void()> Send)
+		{
+			const auto Refusals = [&]() { return Case.bPasses ? F.Listener->RefusalReasons.Num() : F.Listener->RefusalsFor(Case.Refusal); };
+			const int32 ReceivedBefore = Objective->FiresReceived;
+			const int32 RefusedBefore = Refusals();
+			Send();
+			TestEqual(*FString::Printf(TEXT("%s, %s: units that reached the objective"), Case.Name, Source),
+				Objective->FiresReceived - ReceivedBefore, Case.bPasses ? 1 : 0);
+			TestEqual(*FString::Printf(TEXT("%s, %s: Progress Refused events"), Case.Name, Source),
+				Refusals() - RefusedBefore, Case.bPasses ? 0 : 1);
+		};
+
+		CheckOneUnit(TEXT("trigger fire"), [&F]() { F.FireTrigger(TAG_StepGate_Gated); });
+		bool bWentThrough = false;
+		CheckOneUnit(TEXT("own input"), [Objective, &bWentThrough]() { bWentThrough = Objective->RequestNow(); });
+		TestTrue(*FString::Printf(TEXT("%s: Request Progress returns whether the unit went through"), Case.Name), bWentThrough == Case.bPasses);
+	}
+	return true;
+}
+
+/** A Blocked Step publishes no PROGRESS. What its objective reports is refused before any subscriber hears it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockRefusesAProgressReport,
+	"SimpleQuest.StepGate.BlockRefusesAProgressReport", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockRefusesAProgressReport::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToProgress();
+	if (!F.StartLive(*this, F.Gated)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+
+	Objective->ReportNow();
+	F.Block(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated))) return false;
+	Objective->ReportNow();
+	F.ClearBlock(TAG_StepGate_Gated);
+	Objective->ReportNow();
+
+	TestEqual(TEXT("Progress Refused events naming Blocked"), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 1);
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Progress, ProgressRefused, Unblocked, Progress")));
+	return true;
+}
+
+/** A refused unit leaves the shipped counter where it was, even when the objective calls Add Progress without asking first. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_RefusedUnitLeavesTheCount,
+	"SimpleQuest.StepGate.RefusedUnitLeavesTheCount", QuestStepGateTest::Flags)
+bool FQuestStepGate_RefusedUnitLeavesTheCount::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 3);
+		if (!Counter) return false;
+		Counter->CountNow();
+		if (!TestEqual(TEXT("Blocked: the count before the block"), Counter->GetCurrentElements(), 1)) return false;
+
+		F.Block(TAG_StepGate_Gated);
+		Counter->CountNow();
+		TestEqual(TEXT("Blocked: the count after Add Progress"), Counter->GetCurrentElements(), 1);
+		Counter->SetCurrentElements(2);
+		TestEqual(TEXT("Blocked: the count after Set Current Elements"), Counter->GetCurrentElements(), 1);
+		TestEqual(TEXT("Blocked: Progress Refused events naming it"), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 2);
+
+		F.ClearBlock(TAG_StepGate_Gated);
+		Counter->CountNow();
+		TestEqual(TEXT("Blocked: the count after Add Progress once the block is cleared"), Counter->GetCurrentElements(), 2);
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::SetGateMode(F.Gated, EPrerequisiteGateMode::GatesProgression);
+		FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 3);
+		if (!Counter) return false;
+		Counter->CountNow();
+		TestEqual(TEXT("prerequisite unmet under Gate Progression: the count after Add Progress"), Counter->GetCurrentElements(), 0);
+		TestEqual(TEXT("prerequisite unmet under Gate Progression: Progress Refused events naming it"),
+			F.Listener->RefusalsFor(EQuestActivationBlocker::PrereqUnmet), 1);
+	}
+	return true;
+}
+
+/**
+ * A block can land in the middle of a unit: PROGRESS goes out before the completion, and a subscriber can block the Step from
+ * inside it. The completion is refused, and the objective has to be able to finish later, or the Step could never complete.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockDuringTheLastUnit,
+	"SimpleQuest.StepGate.BlockDuringTheLastUnitLeavesTheStepCompletable", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockDuringTheLastUnit::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.ListenToProgress();
+	UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 1);
+	if (!Counter) return false;
+
+	F.Listener->AnswerProgress = [&F]() { F.Block(TAG_StepGate_Gated); };
+	TestFalse(TEXT("Add Progress says the objective completed when the block landed first"), Counter->CountNow());
+	F.Listener->AnswerProgress = nullptr;
+	if (!TestTrue(TEXT("Gated is Blocked"), F.IsBlocked(TAG_StepGate_Gated))) return false;
+	TestFalse(TEXT("Gated completed while Blocked"), F.IsCompleted(TAG_StepGate_Gated));
+
+	F.ClearBlock(TAG_StepGate_Gated);
+	TestFalse(TEXT("clearing the block completed Gated"), F.IsCompleted(TAG_StepGate_Gated));
+	if (!TestNotNull(TEXT("Gated's live counter after the refused completion"), F.CounterOf(F.Gated))) return false;
+	TestTrue(TEXT("Add Progress says the objective completed on the next unit"), Counter->CountNow());
+	TestTrue(TEXT("Gated completed on the next unit"), F.IsCompleted(TAG_StepGate_Gated));
+	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Progress, ProgressRefused, Unblocked, Progress, Ended")));
+	return true;
+}
+
+/**
+ * A Trigger component hears back about its own fires. Progress the objective makes on its own input isn't credited to whichever
+ * component fired last, even when the objective passes along a context it saved from that fire.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OwnInputCreditsNoTrigger,
+	"SimpleQuest.StepGate.OwnInputCreditsNoTrigger", QuestStepGateTest::Flags)
+bool FQuestStepGate_OwnInputCreditsNoTrigger::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.ListenToProgress();
+	UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 5);
+	if (!Counter) return false;
+
+	UQuestTriggerComponent* Trigger = NewObject<UQuestTriggerComponent>(GetTransientPackage());
+	F.Signals->PublishMessage(TAG_StepGate_Gated, FQuestTriggerFiredEvent(nullptr, nullptr, FInstancedStruct(), Trigger));
+	FQuestObjectiveTriggerContext SavedFromTheFire;
+	SavedFromTheFire.OriginatingTriggerComponent = Trigger;
+	Counter->RequestNow(SavedFromTheFire);
+
+	if (!TestEqual(TEXT("Progress events for Gated"), F.Listener->ProgressTriggers.Num(), 2)) return false;
+	TestTrue(TEXT("the trigger fire's progress credits the component that fired"), F.Listener->ProgressTriggers[0].Get() == Trigger);
+	TestNull(TEXT("the component credited with the objective's own progress"), F.Listener->ProgressTriggers[1].Get());
 	return true;
 }
 

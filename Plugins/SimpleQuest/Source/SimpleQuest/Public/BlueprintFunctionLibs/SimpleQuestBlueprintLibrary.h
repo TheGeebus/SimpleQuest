@@ -66,8 +66,8 @@ public:
      *   - On Prerequisite Status Flipped - the prereqs became met, or stopped being met. Prereq Status says which. Covers
      *     an offered quest too, from On Activated until it is given, and a running Step until it ends.
      *   - On Progress - objective progress tick.
-     *   - On Progress Refused - a trigger fired at a Live quest whose gate isn't open. Run-phase partner to
-     *     On Give Blocked, and it shares the same Blockers pin.
+     *   - On Progress Refused - a trigger fire, or the objective's own input, reached a Live quest whose gate isn't open.
+     *     Run-phase partner to On Give Blocked, and it shares the same Blockers pin.
      *
      *  End phase:
      *   - On Completed - quest resolved with an outcome. Outcome Tag tells you which (Victory / Defeat / etc.).

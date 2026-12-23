@@ -15,14 +15,27 @@ UENUM(BlueprintType)
 enum class EPrerequisiteGateMode : uint8
 {
 	/**
-	 * While prerequisites are unmet, a Trigger component's fire is refused before it reaches the objective, and Progress
-	 * Refused says why. The player fires again once they hold. An objective that takes its input from anywhere else isn't
-	 * refused; its completion waits instead, as under Gate Completion.
+	 * While prerequisites are unmet, each unit of input is refused before it's counted, and Progress Refused says why: a
+	 * Trigger component's fire, and whatever the objective sends through Request Progress. The next one asks again. An objective
+	 * that completes without asking isn't refused; its completion waits, as under Gate Completion.
 	 */
 	GatesProgression	UMETA(DisplayName = "Gate Progression"),
 
-	/** Every fire counts. Only the completion waits: if the objective is done before prerequisites hold, the Step completes the moment they do. */
+	/** All input counts. Only the completion waits: if the objective is done before prerequisites hold, the Step completes the moment they do. */
 	GatesCompletion		UMETA(DisplayName = "Gate Completion"),
+};
+
+/** What an objective, or a Trigger component's fire, asks a running Step to let through. A Blocked Step refuses all three. */
+enum class EQuestProgressRequest : uint8
+{
+	/** One unit of input, before it's counted. Also refused under Gate Progression while prerequisites are unmet. */
+	Input,
+
+	/** A progress report, or a count set by hand. */
+	Report,
+
+	/** A completion. Unmet prerequisites don't refuse it. The Step accepts it, and holds it until they're met. */
+	Completion,
 };
 
 /**

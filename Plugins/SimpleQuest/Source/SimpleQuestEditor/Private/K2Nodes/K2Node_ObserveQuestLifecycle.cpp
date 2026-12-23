@@ -520,10 +520,10 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "On Progress Refused\n"
                 "Exec\n\n"
-                "Fires when a trigger fired at a Live quest whose gate isn't open - prereq unsatisfied, Blocked "
-                "state, and similar mid-Live refusals. The run-phase partner to On Give Blocked, and it shares the "
-                "same Blockers pin. Trigger Context identifies what attempted the progress. Use it for 'that didn't "
-                "work, and here's why' feedback at the point of interaction.");
+                "Fires when progress on a Live quest is refused because its gate isn't open - prereq unsatisfied, Blocked "
+                "state, and similar. That covers a trigger fire and the objective's own input. The run-phase partner to On "
+                "Give Blocked, and it shares the same Blockers pin. Trigger Context identifies what attempted the progress. "
+                "Use it for 'that didn't work, and here's why' feedback at the point of interaction.");
             return;
         }
         if (PinName == TEXT("OnCompleted"))
@@ -640,7 +640,7 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
                 "Blockers\n"
                 "Array of Quest Activation Blocker Structures\n\n"
                 "Relevant to On Give Blocked and On Progress Refused.\n\n"
-                "Structured reasons the give or the trigger fire was refused. State-fact blockers (UnknownQuest, AlreadyLive, "
+                "Structured reasons the give or the progress was refused. State-fact blockers (UnknownQuest, AlreadyLive, "
                 "Blocked, Deactivated, NotPendingGiver) come first; PrereqUnmet last with UnsatisfiedLeafTags "
                 "populated. Designer branches on Reason to produce contextual refusal dialogue.");
             return;

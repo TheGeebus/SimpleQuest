@@ -45,6 +45,7 @@ struct FInstancedStruct;
 
 enum class EDeactivationSource : uint8;
 enum class EQuestActivationProvenance : uint8;
+enum class EQuestProgressRequest : uint8;
 enum class EQuestStateLeaf : uint8;
 
 class UQuestlineGraph;
@@ -414,6 +415,16 @@ private:
 	double QuestNow() const;
 
 	void CheckQuestObjectives(FGameplayTag Channel, const FInstancedStruct& RawEvent);
+
+	/**
+	 * The one gate on a running Step's progress. Trigger fires ask it through CheckQuestObjectives, and the live objective asks it
+	 * through UQuestStep::OnNodeProgressRequested. Block refuses every request. Prerequisites refuse only input, and only under
+	 * Gate Progression; a completion they can't stop here is held by HandleOnNodeCompleted.
+	 *
+	 * Returns true if the request may go through. Otherwise publishes FQuestProgressRefusedEvent with the reason, then returns
+	 * false. A refusal is final: nothing is kept to replay, and the next request asks again.
+	 */
+	bool AllowStepProgress(UQuestStep* Step, EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
 
 	/** Returns and clears the stashed active-graph list. RestoreQuestGraphs drives per-graph restore from it. */
 	TArray<FSoftObjectPath> ConsumePendingRestoreGraphs() { return MoveTemp(PendingRestoreGraphs); }

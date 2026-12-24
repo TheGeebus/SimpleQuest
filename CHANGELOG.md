@@ -44,6 +44,11 @@ A new event, PREREQUISITE STATUS FLIPPED, says when a quest's prerequisites
 become met or stop being met, whether it is waiting for a Giver or, for a
 Step, already running.
 
+Resolve Quest on an active quest now runs the graph, as if the quest had
+finished on its own. And ending a quest from inside one of its own events now
+really ends it: nothing more starts in it, and the rewards it earned are still
+paid.
+
 ### Added
 
 - **The questline editor has the Blueprint editor's node layout commands.**
@@ -222,6 +227,38 @@ Step, already running.
   C++ can ask it directly with `FQuestLifecycleQuery::IsEnabled`. Clearing a
   block never replays a refused give; the player gives again.
 
+- **Resolve Quest on an active quest now runs the graph.** It used to record
+  the outcome and publish COMPLETED, and nothing wired to that outcome
+  happened. Now a quest that is running, or offered by a Giver, completes as
+  if it had finished on its own: its rewards are granted and what comes next
+  starts. A running Step's objective ends as Interrupted. A Quest first ends
+  everything still active inside it. Each of those publishes DEACTIVATED, but
+  nothing wired to their Deactivated outputs happens. If a Step's
+  prerequisites are unmet, or those of a Quest still waiting for its Giver,
+  the completion waits until they are met. A Blocked quest refuses and logs a
+  Warning, and a running Step also publishes Progress Refused. A hold on the
+  quest still delays what comes next. Whatever a hold was keeping back inside
+  a resolved Quest is dropped, and releasing that hold later does nothing. A
+  linked questline's own tag now stands for the Linked Questline node that
+  places it, unless the questline is running on its own; if several nodes place
+  it, the call logs a Warning and does nothing. A quest that isn't active works
+  as before: the outcome is recorded, COMPLETED is published, and nothing
+  starts. **This is a breaking change if you counted on Resolve Quest leaving
+  the graph where it was.**
+
+- **Resolve Quest's Override Existing is now Force Forward Activation.** It is
+  still off by default, and still lets a finished quest complete again. On an
+  active quest, it also completes without waiting for prerequisites. It
+  doesn't get past a block. **This is a breaking change if you used Override
+  Existing:** set the new pin instead. In C++, `bOverrideExisting` on
+  `FQuestResolveRequestEvent` is now `bForceForwardActivation`.
+
+- **`ChainToNextNodes` has a new last parameter.** It is an
+  `EQuestResolutionSource`, and says whether the graph or an outside call
+  completed the quest. **This is a breaking change if your C++ quest manager
+  overrides it:** add the parameter to your override and pass it on to
+  `Super`.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the
@@ -395,6 +432,25 @@ Step, already running.
 - **Interact All Targets could be left with no way to finish.** If the last
   target the player hadn't reached was destroyed, nothing was left that could
   complete the Step. Firing any target that already counted now completes it.
+
+- **Ending a quest from inside one of its own events now really ends it.**
+  Game code can resolve or deactivate a quest, or end its questline's run, as
+  it hears that quest's ACTIVATED, STARTED, or COMPLETED. The call worked, but
+  whatever was already under way then carried on. A Step deactivated from its
+  own ACTIVATED still got an objective, and a Quest resolved as one of its
+  Steps completed still started the next one. Now nothing more starts in a
+  quest that has ended. What a finished Step's outcome leads to still happens
+  if it isn't a Step or a Quest, so its rewards are paid. The start stays in
+  the quest's history either way.
+
+- **Starting a new game from inside a quest event leaves the old game
+  behind.** Calling Reset Quest State, or loading a save, from a subscriber to
+  a quest event cleared everything, and then whatever was under way wrote its
+  facts and started its next Steps in the new game. Now nothing carries over.
+
+- **Deactivating a Step that waits for its Giver ends it completely.** The
+  Quest and questline around it stayed Live, though nothing in them was active
+  any more. They no longer do.
 
 ### Documentation
 

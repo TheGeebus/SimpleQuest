@@ -21,6 +21,9 @@ class SIMPLEQUEST_API UQuest : public UQuestNodeBase
 	friend class FQuestlineGraphCompiler;
 	friend class UQuestManagerSubsystem;
 
+	/** Test-only: the step-gate tests write the compiled fields the compiler would, to build a Quest in code. */
+	friend class FQuestStepGateTestAccess;
+
 public:
 	virtual bool IsContainerNode() const override { return true; }
 	

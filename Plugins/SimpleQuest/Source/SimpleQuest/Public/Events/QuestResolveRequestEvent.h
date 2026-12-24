@@ -30,16 +30,16 @@ struct SIMPLEQUEST_API FQuestResolveRequestEvent : public FQuestEventBase
 	GENERATED_BODY()
 
 	FQuestResolveRequestEvent() = default;
-	FQuestResolveRequestEvent(FGameplayTag InQuestTag, FGameplayTag InOutcomeTag, bool bInOverrideExisting)
-		: FQuestEventBase(InQuestTag), OutcomeTag(InOutcomeTag), bOverrideExisting(bInOverrideExisting) {}
-	FQuestResolveRequestEvent(FGameplayTag InQuestTag, FGameplayTag InOutcomeTag, bool bInOverrideExisting, const FQuestEventPayload& InContext)
-		: FQuestEventBase(InQuestTag), OutcomeTag(InOutcomeTag), bOverrideExisting(bInOverrideExisting), Context(InContext) {}
+	FQuestResolveRequestEvent(FGameplayTag InQuestTag, FGameplayTag InOutcomeTag, bool bInForceForwardActivation)
+		: FQuestEventBase(InQuestTag), OutcomeTag(InOutcomeTag), bForceForwardActivation(bInForceForwardActivation) {}
+	FQuestResolveRequestEvent(FGameplayTag InQuestTag, FGameplayTag InOutcomeTag, bool bInForceForwardActivation, const FQuestEventPayload& InContext)
+		: FQuestEventBase(InQuestTag), OutcomeTag(InOutcomeTag), bForceForwardActivation(bInForceForwardActivation), Context(InContext) {}
 
 	UPROPERTY(BlueprintReadWrite)
 	FGameplayTag OutcomeTag;
 
 	UPROPERTY(BlueprintReadWrite)
-	bool bOverrideExisting = false;
+	bool bForceForwardActivation = false;
 
 	/** Optional attribution payload. Empty default; manager propagates non-empty Context into FQuestEndedEvent.Payload. */
 	UPROPERTY(BlueprintReadWrite)

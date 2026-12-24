@@ -386,6 +386,13 @@ protected:
     FQuestObjectiveRuntimeContext PendingActivationContext;
 
     /**
+     * UQuestManagerSubsystem::EndingsSoFar from when what this node is doing now began: the completion that activated it, for a utility
+     * node, or its own DEACTIVATED. The node passes it on, so everything one completion leads to goes by the same moment. INDEX_NONE while
+     * the node is doing nothing.
+     */
+    int32 ActingSince = INDEX_NONE;
+
+    /**
      * Routing table keyed by completion path identity. For static K2 placements PathIdentity equals the outcome
      * tag's full FName; for dynamic placements it's the sanitized PathName authored on the K2 node. Either way
      * the FName uniquely identifies one completion route through this node.
@@ -566,6 +573,14 @@ private:
      * Activate, which then skips prereq evaluation and tears down any pending deferral. Cleared in ResetTransientState.
      */
     bool bBypassPrerequisitesOnce = false;
+
+    /**
+     * UQuestManagerSubsystem::EndingsSoFar when something last ended this node from outside: Deactivate Quest, Resolve Quest, or its run
+     * ending. RunEndedAt counts only the last of those, where everything around the node ended too. A completion goes by that one, because
+     * a Step can complete, loop back, and be deactivated on its own while its first completion still has wires to follow.
+     */
+    int32 EndedAt = 0;
+    int32 RunEndedAt = 0;
 
 public:
     /**

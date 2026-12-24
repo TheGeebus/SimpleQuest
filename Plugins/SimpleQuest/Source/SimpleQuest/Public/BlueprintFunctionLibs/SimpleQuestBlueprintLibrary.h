@@ -327,7 +327,7 @@ public:
     static void ResolveQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
         UPARAM(meta = (Categories = "SimpleQuest.Outcome")) FGameplayTag OutcomeTag,
-        bool bOverrideExisting = false,
+        bool bForceForwardActivation = false,
         const FQuestEventPayload& Payload = FQuestEventPayload());
 
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Params"))

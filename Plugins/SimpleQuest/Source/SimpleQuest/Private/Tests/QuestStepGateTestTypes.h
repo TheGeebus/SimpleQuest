@@ -7,17 +7,25 @@
 #include "Events/QuestActivatedEvent.h"
 #include "Events/QuestActivationFailedEvent.h"
 #include "Events/QuestBlockedEvent.h"
+#include "Events/QuestDeactivatedEvent.h"
 #include "Events/QuestDisabledEvent.h"
 #include "Events/QuestEnabledEvent.h"
 #include "Events/QuestEndedEvent.h"
+#include "Events/QuestEntryRecordedEvent.h"
 #include "Events/QuestGiveBlockedEvent.h"
 #include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestProgressEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
+#include "Events/QuestResolutionRecordedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
 #include "Objectives/CountingQuestObjective.h"
 #include "Objectives/QuestObjective.h"
+#include "Quests/ActivationGroupListenerNode.h"
+#include "Quests/ActivationGroupSetterNode.h"
+#include "Quests/PrereqGateNode.h"
+#include "Quests/QuestNodeBase.h"
+#include "Rewards/QuestRewardBase.h"
 #include "QuestStepGateTestTypes.generated.h"
 
 /**
@@ -34,15 +42,37 @@ class UQuestStepGateTestObjective : public UQuestObjective
 	GENERATED_BODY()
 
 public:
-	void CompleteNow(const FGameplayTag OutcomeTag) { CompleteObjectiveWithOutcome(OutcomeTag); }
-	void ReportNow()                                { ReportProgress(FQuestObjectiveTriggerContext()); }
-	bool RequestNow()                               { return RequestProgress(FQuestObjectiveTriggerContext()); }
+	void CompleteNow(const FGameplayTag OutcomeTag, const FQuestObjectiveTriggerContext& Context = FQuestObjectiveTriggerContext())
+	{
+		CompleteObjectiveWithOutcome(OutcomeTag, NAME_None, Context);
+	}
+	void ReportNow()  { ReportProgress(FQuestObjectiveTriggerContext()); }
+	bool RequestNow() { return RequestProgress(FQuestObjectiveTriggerContext()); }
 
 	/** Units that got past every gate and reached this objective: trigger fires, and its own input through RequestNow. */
 	int32 FiresReceived = 0;
 
+	/** Times the Step stopped this objective before it had finished. */
+	int32 Interruptions = 0;
+
+	/** What this objective does about being stopped, for a test where that cleanup reaches back into the quest. */
+	TFunction<void()> WhenInterrupted;
+
+	/** The same, for the cleanup it does once it has finished. */
+	TFunction<void()> WhenCompleted;
+
 protected:
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { ++FiresReceived; }
+	virtual void OnObjectiveDeactivated_Implementation() override
+	{
+		if (GetDeactivationReason() == EQuestObjectiveDeactivationReason::Interrupted)
+		{
+			++Interruptions;
+			if (WhenInterrupted) { WhenInterrupted(); }
+		}
+		else if (WhenCompleted) { WhenCompleted(); }
+		Super::OnObjectiveDeactivated_Implementation();
+	}
 };
 
 /** The shipped counting objective, with its counting opened up to the tests. Completes with DoneTag once its Step's count is reached. */
@@ -62,6 +92,80 @@ public:
 
 protected:
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { AddProgress(InContext, DoneTag); }
+};
+
+/**
+ * Stands in for every utility node, such as Grant Rewards. Each does one piece of work and then passes its activation on. Here the
+ * work is whatever the test says, which is how a test does what a subscriber to REWARD GRANTED, say, would do.
+ */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestUtility : public UQuestNodeBase
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+
+public:
+	TFunction<void()> Work;
+
+	int32 TimesActivated = 0;
+
+	/** The quests its last activation came through, outermost first. Grant Rewards passes these on with every reward. */
+	TArray<FGameplayTag> LastOriginChain;
+
+	/** The custom tag that came with it, which a Step's objective can complete with. */
+	FGameplayTag LastCustomTag;
+
+	/** Passes its activation on without being activated, as an Activation Group does when it opens. */
+	void Open() { ForwardActivation(); }
+
+protected:
+	virtual void ActivateInternal(FGameplayTag InContextualTag) override
+	{
+		++TimesActivated;
+		LastOriginChain = PendingActivationContext.IncomingParams.OriginChain;
+		LastCustomTag = PendingActivationContext.IncomingParams.CustomTag;
+		if (Work) { Work(); }
+		ForwardActivation();
+	}
+};
+
+/** The shipped Prerequisite Gate and the two halves of an Activation Group, opened up so the tests can wire them. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestGate : public UPrereqGateNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestGroupSetter : public UActivationGroupSetterNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestGroupListener : public UActivationGroupListenerNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+/** A reward that only counts how often it is granted. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestReward : public UQuestRewardBase
+{
+	GENERATED_BODY()
+
+public:
+	int32 TimesGranted = 0;
+
+protected:
+	virtual void TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming) override { ++TimesGranted; }
 };
 
 /**
@@ -104,14 +208,33 @@ public:
 	}
 	void OnPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
 	{
-		Sequence.Add(Event.PrereqStatus.bSatisfied ? TEXT("PrereqsMet") : TEXT("PrereqsUnmet"));
+		Hear(Event.PrereqStatus.bSatisfied ? TEXT("PrereqsMet") : TEXT("PrereqsUnmet"));
 	}
 	void OnEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)     { Sequence.Add(TEXT("Enabled")); }
 	void OnDisabled(FGameplayTag Channel, const FQuestDisabledEvent& Event)   { Sequence.Add(TEXT("Disabled")); }
 	void OnStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)     { Sequence.Add(TEXT("Started")); }
 	void OnBlocked(FGameplayTag Channel, const FQuestBlockedEvent& Event)     { Sequence.Add(TEXT("Blocked")); }
 	void OnUnblocked(FGameplayTag Channel, const FQuestUnblockedEvent& Event) { Sequence.Add(TEXT("Unblocked")); }
-	void OnEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)         { Sequence.Add(TEXT("Ended")); }
+	void OnEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)
+	{
+		Completions.Add(Event);
+		Sequence.Add(TEXT("Ended"));
+	}
+
+	/** For a test that follows several quests at once: each entry says which quest it is about, as in "Chapter Ended". */
+	void OnNamedActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)     { Hear(NameOf(Channel) + TEXT(" Activated")); }
+	void OnNamedStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)         { Hear(NameOf(Channel) + TEXT(" Started")); }
+	void OnNamedDeactivated(FGameplayTag Channel, const FQuestDeactivatedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Deactivated")); }
+	void OnNamedEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)
+	{
+		Completions.Add(Event);
+		Hear(NameOf(Channel) + TEXT(" Ended"));
+	}
+
+	/** Counted rather than put in Sequence, because these are about the quest's history and not its lifecycle. */
+	void OnEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event) { ++EntriesRecorded.FindOrAdd(Event.GetQuestTag()); }
+
+	void OnNamedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Recorded")); }
 
 	int32 RefusalsFor(const EQuestActivationBlocker Reason) const           { return CountOf(RefusalReasons, Reason); }
 	int32 GiveRefusalsFor(const EQuestActivationBlocker Reason) const       { return CountOf(GiveRefusalReasons, Reason); }
@@ -131,6 +254,12 @@ public:
 	TArray<EQuestActivationBlocker> ActivationFailureReasons;
 	TArray<FString> Sequence;
 
+	/** ENTRY RECORDED events, by quest. */
+	TMap<FGameplayTag, int32> EntriesRecorded;
+
+	/** Every COMPLETED event, in the order they arrived. */
+	TArray<FQuestEndedEvent> Completions;
+
 	/** The prerequisite status each ACTIVATED carried, in the order they arrived. */
 	TArray<FQuestPrereqStatus> ActivatedStatuses;
 
@@ -143,7 +272,28 @@ public:
 	/** Runs inside the PROGRESS callback, for a test that acts before the objective goes on to complete. */
 	TFunction<void()> AnswerProgress;
 
+	/**
+	 * What a test does about a named event, or about "PrereqsMet", listed under the entry that event adds to Sequence. It runs inside
+	 * the event's callback, and only the first time, so an answer that starts the same quest again doesn't set itself off.
+	 */
+	TMap<FString, TFunction<void()>> Answers;
+
 private:
+	void Hear(const FString& Entry)
+	{
+		Sequence.Add(Entry);
+		TFunction<void()> Answer;
+		if (Answers.RemoveAndCopyValue(Entry, Answer)) { Answer(); }
+	}
+
+	/** What the tests call a quest: the last part of its tag. */
+	static FString NameOf(const FGameplayTag& QuestTag)
+	{
+		const FString FullName = QuestTag.ToString();
+		FString Path, Name;
+		return FullName.Split(TEXT("."), &Path, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd) ? Name : FullName;
+	}
+
 	static int32 CountOf(const TArray<EQuestActivationBlocker>& Reasons, const EQuestActivationBlocker Reason)
 	{
 		int32 Total = 0;

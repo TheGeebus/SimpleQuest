@@ -79,6 +79,10 @@ void UQuestNodeBase::ResetTransientState()
     bBypassPrerequisitesOnce = false;
     PendingActivationContext = FQuestObjectiveRuntimeContext{};
     LastIncomingEventID = FOriginatingEventID{};
+
+    // The manager counts from zero in every session.
+    EndedAt = 0;
+    RunEndedAt = 0;
 }
 
 bool UQuestNodeBase::CancelDeferredActivation()
@@ -101,8 +105,12 @@ void UQuestNodeBase::EndRun()
     CancelDeferredActivation();
     bWasGiverGated = false;
     bBypassPrerequisitesOnce = false;
-    PendingActivationContext = FQuestObjectiveRuntimeContext{};
     LastIncomingEventID = FOriginatingEventID{};
+
+    // A utility node can end its own run: a subscriber to REWARD GRANTED resolves the Quest, say. It still passes its activation on after
+    // that, so it keeps the context until something activates it again.
+    const bool bIsUtilityStillActing = ActingSince != INDEX_NONE && !IsStepNode() && !IsContainerNode();
+    if (!bIsUtilityStillActing) PendingActivationContext = FQuestObjectiveRuntimeContext{};
 }
 
 void UQuestNodeBase::DeferActivation(FGameplayTag InContextualTag)

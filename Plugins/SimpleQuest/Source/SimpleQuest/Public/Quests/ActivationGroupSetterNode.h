@@ -8,9 +8,9 @@
 #include "ActivationGroupSetterNode.generated.h"
 
 /**
- * Runtime instance for the editor "Activation Group: Entry" node — the SETTER half of a group portal pair.
+ * Runtime instance for the editor "Activation Group: Entry" node - the SETTER half of a group portal pair.
  * When activation arrives at this node's input, it publishes FQuestActivationGroupTriggeredEvent on the
- * GroupTag's SignalSubsystem channel — every UActivationGroupListenerNode subscribed to that channel receives
+ * GroupTag's SignalSubsystem channel - every UActivationGroupListenerNode subscribed to that channel receives
  * the signal. Forwards activation locally regardless.
  *
  * Editor naming follows graph-flow direction (signal entering the group portal); runtime naming follows

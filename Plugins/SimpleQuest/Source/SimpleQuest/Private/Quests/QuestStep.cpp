@@ -34,13 +34,22 @@ void UQuestStep::ActivateInternal(FGameplayTag InContextualTag)
 	const FQuestObjectiveRuntimeContext Runtime = PendingActivationContext;   // caller input + framework-stamped provenance/outcome
 
 	ReceivedRuntimeContext = Runtime;
+	PendingActivationContext = FQuestObjectiveRuntimeContext{};   // consumed. Cleared first, as a subscriber below can activate this Step again
 
 	// Now fire OnNodeStarted (via Super::ActivateInternal). HandleOnNodeStarted runs SetQuestLive, publishes
-	// FQuestStartedEvent, and captures the Step-side entry record using the snapshot above. AssembleEventContext reads
-	// PendingActivationContext during that call, so clear it only after Super returns.
+	// FQuestActivatedEvent and FQuestStartedEvent, and captures the Step-side entry record using the snapshot above.
+	const int32 InterruptionsBefore = TimesInterrupted;
 	Super::ActivateInternal(InContextualTag);
 
-	PendingActivationContext = FQuestObjectiveRuntimeContext{};   // consume + clear (already copied into Runtime above)
+	// A subscriber to one of those can end this Step, or call Resolve Quest on it and leave the completion waiting on prerequisites.
+	// This start gets no objective then. It would have nothing left to do, and finishing would complete the Step a second time.
+	if (TimesInterrupted != InterruptionsBefore)
+	{
+		UE_LOG(LogSimpleQuestActivation, Log,
+			TEXT("UQuestStep::ActivateInternal : '%s' was ended or resolved while it was starting, so that start gets no objective."),
+			*InContextualTag.ToString());
+		return;
+	}
 
 	InstantiateLiveObjective(Authored, Runtime, InContextualTag);
 }
@@ -109,22 +118,34 @@ void UQuestStep::RestoreObjective(const FQuestObjectiveActivationParams& Incomin
 	InstantiateLiveObjective(BuildAuthoredConfig(), Runtime, InContextualTag);
 }
 
-void UQuestStep::DeactivateInternal(FGameplayTag InContextualTag)
+void UQuestStep::InterruptObjective()
 {
-	// *** ONLY THE INTERRUPTION PATH RELEASES HERE. *** A completed objective was already dispatched and unregistered
+	++TimesInterrupted;   // even with no objective to interrupt: the Step may still be starting, or its objective may be finishing
+
+	// *** ONLY AN UNFINISHED OBJECTIVE IS RELEASED HERE. *** A completed objective was already dispatched and unregistered
 	// at completion and is already queued for release at the end of that frame. Deactivation can arrive inside the
 	// same frame - a completion whose cascade tears this step down - and releasing here would undo the very boundary
 	// that makes post-completion work legal. Re-firing the hook would also tell a subclass it was Interrupted
 	// immediately after telling it it Completed.
-	if (LiveObjective && !LiveObjective->HasCompleted())
-	{
-		// Symmetric to OnObjectiveActivated: fire the deactivation hook BEFORE the unbind so subclass overrides
-		// (universal-adapter pattern: subscribed to game-system events in OnObjectiveActivated) can still inspect
-		// targets / objective state and explicitly unsubscribe.
-		LiveObjective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Interrupted);
-		UnregisterObjectiveFromQuestStateSubsystem(LiveObjective, GetWorld());
-		ReleaseLiveObjective();
-	}
+	UQuestObjective* Objective = LiveObjective;
+	if (!Objective || Objective->HasCompleted()) return;
+
+	// Its hook is running further up the stack, and ended this Step from inside. That call does the rest.
+	if (Objective->GetDeactivationReason() != EQuestObjectiveDeactivationReason::Unspecified) return;
+
+	// Symmetric to OnObjectiveActivated: fire the deactivation hook BEFORE the unbind so subclass overrides
+	// (universal-adapter pattern: subscribed to game-system events in OnObjectiveActivated) can still inspect
+	// targets / objective state and explicitly unsubscribe.
+	Objective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Interrupted);
+	UnregisterObjectiveFromQuestStateSubsystem(Objective, GetWorld());
+
+	// The hook can end this Step's run, or start the Step again. Either way the Step no longer holds this objective.
+	if (LiveObjective == Objective) ReleaseLiveObjective();
+}
+
+void UQuestStep::DeactivateInternal(FGameplayTag InContextualTag)
+{
+	InterruptObjective();
 	ReceivedRuntimeContext = FQuestObjectiveRuntimeContext{};
 	CompletionForwardParams = FQuestObjectiveActivationParams{};
 	Super::DeactivateInternal(InContextualTag);
@@ -146,19 +167,11 @@ void UQuestStep::ResetTransientState()
 
 void UQuestStep::EndRun()
 {
-	// An objective still held here belongs to the run that is ending. A running one is interrupted - the same hook and
-	// unregister DeactivateInternal performs - so an adapter that subscribed to game systems unsubscribes now, while those
-	// systems still exist. A completed one is only waiting for its end-of-frame release and already heard its Completed
-	// hook, so it is released without a second one.
-	if (LiveObjective)
-	{
-		if (!LiveObjective->HasCompleted())
-		{
-			LiveObjective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Interrupted);
-			UnregisterObjectiveFromQuestStateSubsystem(LiveObjective, GetWorld());
-		}
-		ReleaseLiveObjective();
-	}
+	// An objective still held here belongs to the run that is ending. A running one is interrupted, so an adapter that
+	// subscribed to game systems unsubscribes now, while those systems still exist. A completed one is only waiting for its
+	// end-of-frame release and already heard its Completed hook, so it is released without a second one.
+	InterruptObjective();
+	ReleaseLiveObjective();
 	CompletionContext = FQuestObjectiveTriggerContext{};
 	ReceivedRuntimeContext = FQuestObjectiveRuntimeContext{};
 	CompletionForwardParams = FQuestObjectiveActivationParams{};
@@ -167,16 +180,29 @@ void UQuestStep::EndRun()
 
 void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity)
 {
-	if (LiveObjective)
+	if (UQuestObjective* Objective = LiveObjective)
 	{
 		// Fire the deactivation hook FIRST, before TakeCompletionContext / TakeForwardActivationParams move
 		// data out of the objective, so the subclass override can read CompletionContext / ForwardActivation-
 		// Params if it needs them. The objective is still live (we're inside its OnQuestObjectiveComplete
 		// broadcast).
-		LiveObjective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Completed);
-		UnregisterObjectiveFromQuestStateSubsystem(LiveObjective, GetWorld());
-		CompletionContext = LiveObjective->TakeCompletionContext();
-		CompletionForwardParams = LiveObjective->TakeForwardActivationParams();
+		const int32 InterruptionsBefore = TimesInterrupted;
+		Objective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Completed);
+		UnregisterObjectiveFromQuestStateSubsystem(Objective, GetWorld());
+
+		// That hook is game code, and it can end this Step or the Quest around it, or call Resolve Quest on the Step. Then that is how
+		// the Step ends, and the objective's own completion has nothing left to do. The Step may not even hold the objective anymore.
+		if (TimesInterrupted != InterruptionsBefore)
+		{
+			UE_LOG(LogSimpleQuestActivation, Log,
+				TEXT("UQuestStep::OnObjectiveComplete : '%s' was ended by its objective's own cleanup, so outcome '%s' doesn't complete it."),
+				*GetContextualTag().ToString(), *OutcomeTag.ToString());
+			if (LiveObjective == Objective) ScheduleCompletedObjectiveRelease();
+			return;
+		}
+
+		CompletionContext = Objective->TakeCompletionContext();
+		CompletionForwardParams = Objective->TakeForwardActivationParams();
 
 		// *** BINDINGS STAY UP FOR THE REST OF THIS FRAME. *** We are inside the objective's own completion
 		// broadcast and the Blueprint chain that called Complete is still running - unbinding here would silently

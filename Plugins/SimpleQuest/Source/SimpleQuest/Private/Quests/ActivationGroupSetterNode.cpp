@@ -9,7 +9,7 @@
 
 void UActivationGroupSetterNode::ActivateInternal(FGameplayTag InContextualTag)
 {
-    // Intentionally skips Super — utility nodes do not write Active or publish FQuestStartedEvent.
+    // Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent.
 
     UGameInstance* GI = CachedGameInstance.Get();
     if (!GI || !GroupTag.IsValid())
@@ -33,10 +33,11 @@ void UActivationGroupSetterNode::ActivateInternal(FGameplayTag InContextualTag)
 
         FQuestActivationGroupTriggeredEvent Event(GroupTag, PendingActivationContext.IncomingParams, ProvenanceSource,
             PendingActivationContext.IncomingParams.OriginChain, PendingActivationContext.IncomingParams.OriginatingEventID);
+        Event.Since = ActingSince;
         Signals->PublishMessage(GroupTag, Event);
 
         UE_LOG(LogSimpleQuestActivation, Verbose,
-            TEXT("ActivationGroupSetter '%s' published transient signal — source='%s' chain-depth=%d eventGuid=%s"),
+            TEXT("ActivationGroupSetter '%s' published transient signal - source='%s' chain-depth=%d eventGuid=%s"),
             *GroupTag.ToString(),
             *ProvenanceSource.ToString(),
             PendingActivationContext.IncomingParams.OriginChain.Num(),

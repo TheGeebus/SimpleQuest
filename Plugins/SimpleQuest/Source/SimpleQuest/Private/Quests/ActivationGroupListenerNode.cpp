@@ -10,7 +10,7 @@
 
 void UActivationGroupListenerNode::ActivateInternal(FGameplayTag InContextualTag)
 {
-	// Intentionally skips Super — utility nodes do not publish FQuestStartedEvent. Group listeners do their work
+	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. Group listeners do their work
 	// via OnRegisteredWithManager (instance-lifetime signal subscription) and OnGroupSignalReceived; this override
 	// exists only to suppress the base class's OnNodeStarted dispatch in case any path ever calls Activate on a
 	// Listener instance.
@@ -26,7 +26,7 @@ void UActivationGroupListenerNode::OnRegisteredWithManager()
 	USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>();
 	if (!Signals) return;
 
-	// Defensive — ResetTransientState should have wiped any stale handle from the prior PIE session, but if
+	// Defensive - ResetTransientState should have wiped any stale handle from the prior PIE session, but if
 	// ActivateQuestlineGraph runs twice without a session boundary in between we'd end up double-subscribed.
 	if (SignalSubscriptionHandle.IsValid())
 	{
@@ -45,7 +45,7 @@ void UActivationGroupListenerNode::OnGroupSignalReceived(FGameplayTag Channel, c
 {
 	// Stamp the signal payload onto own PendingActivationContext. The manager's HandleOnNodeForwardActivated
 	// threads this onto each NextNodesOnForward destination, mirroring ChainToNextNodes::StampAndActivate.
-	// OriginChain is preserved verbatim — group is transparent to chain bookkeeping, so the Listener does NOT
+	// OriginChain is preserved verbatim - group is transparent to chain bookkeeping, so the Listener does NOT
 	// append its own tag. OriginatingEventID is similarly transparent: the cascade event ID identifies the
 	// gameplay event that originated the cascade reaching the Setter, and the Listener forwards that identity
 	// unchanged so the wrapper-completion gate downstream sees the same event we received. The wholesale
@@ -57,12 +57,14 @@ void UActivationGroupListenerNode::OnGroupSignalReceived(FGameplayTag Channel, c
 	PendingActivationContext.IncomingParams.OriginatingEventID = Event.OriginatingEventID;
 
 	UE_LOG(LogSimpleQuestActivation, Verbose,
-		TEXT("ActivationGroupListener '%s' received signal — source='%s' chain-depth=%d eventGuid=%s"),
+		TEXT("ActivationGroupListener '%s' received signal - source='%s' chain-depth=%d eventGuid=%s"),
 		*Event.GroupTag.ToString(),
 		*Event.SourceTag.ToString(),
 		Event.OriginChain.Num(),
 		*Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short));
 
+	// What the Listener leads to belongs to whatever activated the Setter, and goes by the moment that began.
+	const TGuardValue<int32> ActingGuard(ActingSince, Event.Since);
 	ForwardActivation();
 }
 

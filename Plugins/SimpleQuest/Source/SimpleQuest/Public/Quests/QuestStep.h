@@ -78,6 +78,12 @@ public:
 	 */
 	void RestoreObjective(const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag);
 
+	/**
+	 * Stops a running objective before it has finished: tells it Interrupted, then lets go of it. Does nothing when there is none,
+	 * or when it has already completed. The Step itself stays as it is; whoever calls this decides what happens to it.
+	 */
+	void InterruptObjective();
+
 protected:
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 	virtual void DeactivateInternal(FGameplayTag InContextualTag) override;
@@ -139,6 +145,12 @@ public:
 private:
 	UPROPERTY()
 	TObjectPtr<UQuestObjective> LiveObjective;
+
+	/**
+	 * How many times InterruptObjective has been called: something other than the objective decided how this Step ends. Compared before
+	 * and after game code runs while the Step starts, and while its objective finishes, because either can be when that happens.
+	 */
+	int32 TimesInterrupted = 0;
 
 	/** Completion payload captured from the objective before teardown. Read by the manager during context assembly. */
 	FQuestObjectiveTriggerContext CompletionContext;

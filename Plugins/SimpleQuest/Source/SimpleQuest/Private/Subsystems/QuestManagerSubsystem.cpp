@@ -580,6 +580,32 @@ FGameplayTag UQuestManagerSubsystem::ResolveSingleCanonicalForMutation(FGameplay
     return FGameplayTag();
 }
 
+FGameplayTag UQuestManagerSubsystem::ResolvePlacedQuestline(const FGameplayTag QuestTag) const
+{
+    if (!QuestTag.IsValid() || !QuestStateSubsystem) return QuestTag;
+
+    // Started on its own and still running, so its tag means that run, whether or not it is placed anywhere.
+    if (UnfinishedRuns.Contains(QuestTag)) return QuestTag;
+
+    TArray<FGameplayTag> Placements;
+    if (const TArray<FGameplayTag>* Known = QuestStateSubsystem->PlacementsByIdentity.Find(QuestTag))
+    {
+        for (const FGameplayTag& Placement : *Known)
+        {
+            if (LoadedNodeInstances.Contains(Placement.GetTagName())) Placements.Add(Placement);
+        }
+    }
+    if (Placements.IsEmpty()) return QuestTag;
+    if (Placements.Num() == 1) return Placements[0];
+
+    UE_LOG(LogSimpleQuestActivation, Warning,
+        TEXT("'%s' is placed %d times (%s), so its own tag doesn't say which one to act on. Use the tag of the placement instead. Request ignored."),
+        *QuestTag.ToString(),
+        Placements.Num(),
+        *FString::JoinBy(Placements, TEXT(", "), [](const FGameplayTag& Placement) { return Placement.ToString(); }));
+    return FGameplayTag();
+}
+
 void UQuestManagerSubsystem::AddStateFactAcrossPerspectives(FGameplayTag InputTag, EQuestStateLeaf Leaf)
 {
     if (!WorldState || !InputTag.IsValid()) return;
@@ -819,6 +845,50 @@ void UQuestManagerSubsystem::ResetQuestRunState(FGameplayTag QuestTag)
     }
 }
 
+TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherRegisteredNodes(const UQuestlineGraph* Graph) const
+{
+    TArray<UQuestNodeBase*> Registered;
+    if (!Graph) return Registered;
+
+    // A key registered to a different instance belongs to whichever graph registered it first (a rule monitor shared across
+    // graphs), so it is that graph's to end.
+    for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Graph->GetCompiledNodes())
+    {
+        if (Pair.Value && LoadedNodeInstances.FindRef(Pair.Key) == Pair.Value)
+        {
+            Registered.AddUnique(Pair.Value.Get());
+        }
+    }
+    return Registered;
+}
+
+TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherNodesInside(const FGameplayTag ContainerTag) const
+{
+    // A utility node has no tag of its own, but the compiler ends its key with where it is: Util_<id>__<path>.
+    const FString ContainerPath = ContainerTag.ToString().RightChop(FQuestTagComposer::IdentityNamespace.Len());
+
+    TArray<UQuestNodeBase*> Inside;
+    for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : LoadedNodeInstances)
+    {
+        UQuestNodeBase* Node = Pair.Value.Get();
+        if (!Node) continue;
+
+        const FGameplayTag NodeTag = Node->GetContextualTag();
+        if (NodeTag.IsValid())
+        {
+            if (NodeTag != ContainerTag && NodeTag.MatchesTag(ContainerTag)) Inside.AddUnique(Node);
+            continue;
+        }
+
+        FString Id, Path;
+        if (Pair.Key.ToString().Split(TEXT("__"), &Id, &Path) && (Path == ContainerPath || Path.StartsWith(ContainerPath + TEXT("."))))
+        {
+            Inside.AddUnique(Node);
+        }
+    }
+    return Inside;
+}
+
 void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 {
     if (!Graph) return;
@@ -834,16 +904,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
         return;
     }
 
-    // This graph's REGISTERED instances only. A key registered to a different instance belongs to whichever graph
-    // registered it first (a rule monitor shared across graphs), so it is that graph's to end.
-    TArray<UQuestNodeBase*> Instances;
-    for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Graph->GetCompiledNodes())
-    {
-        if (Pair.Value && LoadedNodeInstances.FindRef(Pair.Key) == Pair.Value)
-        {
-            Instances.AddUnique(Pair.Value.Get());
-        }
-    }
+    const TArray<UQuestNodeBase*> Instances = GatherRegisteredNodes(Graph);
     if (Instances.IsEmpty())
     {
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("EndQuestlineRun: '%s' was never registered this session - there is no run to end."),
@@ -891,7 +952,9 @@ void UQuestManagerSubsystem::EndAllQuestlineRuns()
     TArray<FGameplayTag> IdentityTags;
     LiveGraphsByIdentity.GetKeys(IdentityTags);
 
+    const TGuardValue<bool> ReplacingGuard(bReplacingState, true);
     const FQuestRunTeardownTally Tally = TearDownRun(Instances, IdentityTags, false);
+    StateReplacedAt = ++EndingsSoFar;
     if (Tally.ReleasedObjectives + Tally.DisarmedNodes + Tally.DroppedParked + Tally.DroppedHolds > 0)
     {
         UE_LOG(LogSimpleQuestActivation, Log,
@@ -951,34 +1014,66 @@ void UQuestManagerSubsystem::HandleSnapshotApplied()
     }
 }
 
-UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish)
+int32 UQuestManagerSubsystem::NoteEnded(const FGameplayTag QuestTag)
 {
-    FQuestRunTeardownTally Tally;
+    const int32 Now = ++EndingsSoFar;
+    if (UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName())) Node->EndedAt = Now;
+    else QuestlineEndedAt.Add(QuestTag, Now);
+    return Now;
+}
 
-    TSet<const UQuestNodeBase*> RunInstances;
-    for (const UQuestNodeBase* Instance : Instances)
+bool UQuestManagerSubsystem::RunEndedSince(const int32 Since, const UQuestNodeBase* Node, const FGameplayTag QuestlineTag) const
+{
+    return (Node ? Node->RunEndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
+}
+
+void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish, FQuestRunTeardownTally& Tally)
+{
+    TSet<UQuestNodeBase*> RunInstances;
+    for (UQuestNodeBase* Instance : Instances)
     {
         if (Instance) RunInstances.Add(Instance);
     }
 
-    // 1. PARKED ACTIVATIONS FIRST. Dropping a hold replays the whole parked queue (step 6), so an activation parked on this
-    // run's content would otherwise be replayed into the run that is ending.
+    // *** NOTHING HERE STARTS AGAIN UNTIL ALL OF IT HAS ENDED. *** Objectives clean up and subscribers hear DEACTIVATED in the middle
+    // of this, and either can complete a Step, activate one, or resolve a Quest. Whatever that started would outlive the run, so
+    // ActivateNodeByTag, the exits, and Resolve Quest all check these two sets first.
+    TSet<FGameplayTag> Questlines = EndingQuestlines;
+    Questlines.Append(IdentityTags);
+    for (const UQuestNodeBase* Instance : RunInstances) Questlines.Add(Instance->GetLinkedInnerIdentityTag());
+    const TGuardValue<TSet<UQuestNodeBase*>> NodesGuard(EndingNodes, EndingNodes.Union(RunInstances));
+    const TGuardValue<TSet<FGameplayTag>> QuestlinesGuard(EndingQuestlines, Questlines);
+
+    // Anything still starting or completing further up the call stack finds out from these that its run is over.
+    const int32 Now = ++EndingsSoFar;
+    for (UQuestNodeBase* Instance : RunInstances)
+    {
+        Instance->EndedAt = Now;
+        Instance->RunEndedAt = Now;
+    }
+    for (const FGameplayTag& IdentityTag : IdentityTags) QuestlineEndedAt.Add(IdentityTag, Now);
+
+    // 1. PARKED ACTIVATIONS FIRST. Dropping or releasing a hold replays the whole parked queue, so an activation parked on this
+    // content would otherwise be replayed into it after it has ended.
     Tally.DroppedParked = ParkedActivations.RemoveAll([this, &RunInstances](const FQuestParkedActivation& Parked)
     {
         return RunInstances.Contains(LoadedNodeInstances.FindRef(Parked.NodeTagName).Get());
     });
 
     // 2. SNAPSHOT WHAT IS ACTIVE BEFORE ANYTHING ENDS. A container's Live and a standalone questline's are derived from their
-    // Steps, so they read inactive the moment the last Step goes - and would never be told the run ended.
+    // Steps, so they read inactive the moment the last Step goes - and would never be told the run ended. One that has started but
+    // has nothing running inside it yet isn't Live either, and is told as well.
     TArray<FGameplayTag> ActiveSteps;
     TArray<FGameplayTag> ActiveDerived;
-    for (const UQuestNodeBase* Instance : RunInstances)
+    for (UQuestNodeBase* Instance : RunInstances)
     {
         if (const UQuestStep* Step = Cast<UQuestStep>(Instance); Step && Step->GetLiveObjective()) ++Tally.ReleasedObjectives;
-        if (Instance->IsAwaitingPrerequisite()) ++Tally.DisarmedNodes;
+
+        // Now, not in step 4 with the rest: a Step ending below can be what meets this node's prerequisite, and it would start.
+        if (Instance->CancelDeferredActivation()) ++Tally.DisarmedNodes;
 
         const FGameplayTag Tag = Instance->GetContextualTag();
-        if (bPublish && FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag))
+        if (bPublish && (FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag) || UnfinishedRuns.Contains(Tag)))
         {
             (Instance->IsStepNode() ? ActiveSteps : ActiveDerived).AddUnique(Tag);
         }
@@ -987,7 +1082,10 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
     {
         for (const FGameplayTag& IdentityTag : IdentityTags)
         {
-            if (FQuestLifecycleQuery::HasActiveLifecycle(WorldState, IdentityTag)) ActiveDerived.AddUnique(IdentityTag);
+            if (FQuestLifecycleQuery::HasActiveLifecycle(WorldState, IdentityTag) || UnfinishedRuns.Contains(IdentityTag))
+            {
+                ActiveDerived.AddUnique(IdentityTag);
+            }
         }
     }
 
@@ -1015,6 +1113,10 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
             // Still active on its own account - a container waiting on a giver.
             SetQuestDeactivated(Tag, EDeactivationSource::RunEnded);
         }
+        else if (FQuestLifecycleQuery::IsDeactivated(WorldState, Tag))
+        {
+            continue;   // something deactivated it in the meantime, an objective's cleanup for one, and that already told everyone
+        }
         else
         {
             // Its Steps ending derived it inactive, which writes no Deactivated and tells nobody. Say it ended anyway.
@@ -1031,26 +1133,30 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
         if (const FGameplayTag Tag = Instance->GetContextualTag(); Tag.IsValid())
         {
             UnwireStepTriggerSubscriptions(Tag);
-            if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(Tag))
-            {
-                FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, *Handles);
-                DeferredCompletionPrereqHandles.Remove(Tag);
-            }
-            DeferredCompletions.Remove(Tag);
+            DropDeferredCompletion(Tag);
             ClearEnablementWatch(Tag);
             RecentGiverActors.Remove(Tag);
+            UnfinishedRuns.Remove(Tag);
         }
         Instance->EndRun();
     }
+    for (const FGameplayTag& IdentityTag : IdentityTags) UnfinishedRuns.Remove(IdentityTag);
+}
 
-    // 5. PUBLISH MODE: WHAT THE RUN LEAVES BEHIND. Step 3 wrote Deactivated so each broadcast matched the facts, but a run that
-    // has ended is not "deactivated", it is over. So are Blocked, a Deactivated left from earlier in the run on a node the next
+UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish)
+{
+    FQuestRunTeardownTally Tally;
+    EndLifecycles(Instances, IdentityTags, bPublish, Tally);
+
+    // 1. PUBLISH MODE: WHAT THE RUN LEAVES BEHIND. EndLifecycles wrote Deactivated so each broadcast matched the facts, but a run
+    // that has ended is not "deactivated", it is over. So are Blocked, a Deactivated left from earlier in the run on a node the next
     // run may never reach, and the run's path mirrors.
     if (bPublish && WorldState)
     {
         TArray<FGameplayTag> RunTags = IdentityTags;
-        for (const UQuestNodeBase* Instance : RunInstances)
+        for (const UQuestNodeBase* Instance : Instances)
         {
+            if (!Instance) continue;
             if (const FGameplayTag Tag = Instance->GetContextualTag(); Tag.IsValid()) RunTags.AddUnique(Tag);
         }
 
@@ -1058,7 +1164,9 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
         {
             // Nothing should still be active. If something is, the teardown missed a lifecycle - report it, don't paper over
             // it. A container's Live is never cleared by hand: it derives from its Steps, and the Warning is the useful part.
-            if (FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag))
+            // Not while a deactivation is still under way further up the call stack, as when an objective's cleanup ends the run its
+            // Step is in. That Step stays Live until its deactivation finishes, and so does the Quest it is in.
+            if (DeactivationCascadeDepth == 0 && FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag))
             {
                 UE_LOG(LogSimpleQuestActivation, Warning,
                     TEXT("TearDownRun: '%s' is still Live or waiting on a giver after its run ended - something outside this run ")
@@ -1081,16 +1189,17 @@ UQuestManagerSubsystem::FQuestRunTeardownTally UQuestManagerSubsystem::TearDownR
         }
     }
 
-    // 6. HOLDS, LAST: everything they could replay into is gone. Publish mode drops the holds on this run's tags, warning per
-    // hold, as a completion does. Silent mode is ending every run, so every hold goes without a warning: a snapshot replacing
-    // the session is not game code forgetting to release.
+    // 2. HOLDS, LAST: everything they could replay into is gone. Publish mode drops the holds on this run's tags with a Warning for
+    // each. Silent mode is ending every run, so every hold goes without a warning: a snapshot replacing the session is not game
+    // code forgetting to release.
     const int32 HoldsBefore = ActiveHolds.Num();
     if (bPublish)
     {
         TSet<FGameplayTag> HoldTags;
         HoldTags.Append(IdentityTags);
-        for (const UQuestNodeBase* Instance : RunInstances)
+        for (const UQuestNodeBase* Instance : Instances)
         {
+            if (!Instance) continue;
             HoldTags.Add(Instance->GetContextualTag());
             HoldTags.Append(Instance->GetAssetScopedAliasTags());
             HoldTags.Add(Instance->GetLinkedInnerIdentityTag());
@@ -1256,6 +1365,11 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     ON_SCOPE_EXIT { ActivatingGraphPaths.Remove(GraphPath); };
 
     RegisterQuestlineGraph(Graph);
+    if (QuestlineTag.IsValid()) UnfinishedRuns.Add(QuestlineTag);
+
+    // A questline's start can be called off like a Quest's: see HandleOnNodeStarted.
+    const int32 Since = EndingsSoFar;
+    const auto CalledOff = [this, QuestlineTag, Since]() { return QuestlineEndedAt.FindRef(QuestlineTag) > Since; };
 
     // Asset-level activation publish on the questline's own tag channel. Symmetric with PublishGraphResolutions's
     // close-out publish. Payload carries the questline's identity + forwards Instigator / CustomData from the caller's
@@ -1265,54 +1379,16 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     {
         if (QuestlineTag.IsValid())
         {
-            FQuestEventPayload Payload;
-            Payload.NodeInfo.QuestTag = QuestlineTag;
-            Payload.Instigator = Params.Instigator;
-            Payload.CustomData = Params.CustomData;
-            QuestSignalSubsystem->PublishMessage<FQuestActivatedEvent>(
-                QuestlineTag,
-                FQuestActivatedEvent(QuestlineTag, Payload, FQuestPrereqStatus{}));
-
-            // Asset-level Started publish - parallel to the Activated above. For asset-level, scope entry IS the
-            // Live transition (assets don't go through a giver gate), so Activated and Started fire together
-            // here. Adopters who bind to OnStarted on the questline tag (triggers, mission-active UI, etc.) get
-            // the asset-level Live signal alongside subscribers bound to OnActivated.
-            QuestSignalSubsystem->PublishMessage<FQuestStartedEvent>(
-                QuestlineTag,
-                FQuestStartedEvent(QuestlineTag, Payload, nullptr));
-
-            // Clear a stale Deactivated before writing Live, mirroring what ActivateNodeByTag does for nodes: a
-            // questline that was torn down and is being started again is re-entering, not resuming. Without this the
-            // identity carries Live AND Deactivated at once, and the NEXT teardown takes SetQuestDeactivated's
-            // inconsistent-state branch - which clears the facts but skips the FQuestDeactivatedEvent re-publish on
-            // the grounds that subscribers already saw the transition. They saw the PREVIOUS run's. Anything driven
-            // by the event rather than by polling the fact (the quest sidebar, for one) then never hears that the
-            // questline ended, so its row survives every run after the first.
-            if (WorldState)
-            {
-                RemoveStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Deactivated);
-            }
-
-            // Asset-level Live fact write - symmetric with PublishGraphResolutions's Completed fact write at
-            // resolution. Persists past the transient publishes above so late subscribers reconstruct
-            // Activated + Started via UQuestLifecycleObserver's catch-up. Uses AddStateFactAcrossPerspectives
-            // (matching the close-out pattern) to handle alias forms; for top-level asset tags this is
-            // effectively a single-tag write.
-            AddStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Live);
-            MarkQuestStarted(QuestlineTag);
-
-            // Asset-level ENTRY record - the registry twin of the Started anchor written just above. A questline
-            // started on its own is entered exactly as a node is, at a time and by somebody, and until this existed
-            // the registry had no row for it: every other RecordEntry call site passes a NODE's contextual tag, so
-            // "when was this questline entered" had no answer and a Leaf_Entry prereq on a questline tag could never
-            // satisfy.
+            // Asset-level ENTRY record - the registry twin of the Started anchor below. A questline started on its own is entered
+            // exactly as a node is, at a time and by somebody, so "when was this questline entered" has an answer and a Leaf_Entry
+            // prereq on a questline tag can be met. Written before anything is published, as a node's is: see HandleOnNodeStarted.
             //
             // *** THIS IS WHAT ORDERS SEPARATELY-STARTED QUESTLINES. *** FQuestOrdering reads its keys where two tags
             // DIVERGE, and for content in two different assets that point is the two asset identity tags - so an
             // identity with no row has no arrival to compare and falls through to its own name. QL_Shortcut sorted
             // above QuickStart.Chapter_9 on the 'L' in "QL_", whatever order the player actually saw.
             //
-            // Recorded BEFORE the entry-tag loop below, so a questline's own arrival precedes its content's - which is
+            // It also comes before the entry-tag loop below, so a questline's own arrival precedes its content's - which is
             // the causal truth and keeps the sequence monotonic down the hierarchy. A restore does not reach here
             // (PendingRestoreGraphs skips this whole function and the snapshot carries the rows), so there is no
             // double-record and the restored arrival is the original one.
@@ -1321,18 +1397,72 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             // external start - the same distinction it draws for nodes. ExternalAPI rather than InitialEntry or
             // ChainCascade: no entry tag fired and no outcome routed here. From the target graph's perspective the
             // start came from outside it, whichever side of the API boundary the caller sat on.
+            const double EntryTime = QuestNow();
             if (QuestStateSubsystem)
             {
                 QuestStateSubsystem->RecordEntry(
                     QuestlineTag,
                     Params.OriginTag,
                     FGameplayTag(),
-                    QuestNow(),
+                    EntryTime,
                     EQuestActivationProvenance::ExternalAPI,
                     Params,
                     NAME_None,
                     Params.OriginatingEventID);
             }
+
+            FQuestEventPayload Payload;
+            Payload.NodeInfo.QuestTag = QuestlineTag;
+            Payload.Instigator = Params.Instigator;
+            Payload.CustomData = Params.CustomData;
+            QuestSignalSubsystem->PublishMessage<FQuestActivatedEvent>(
+                QuestlineTag,
+                FQuestActivatedEvent(QuestlineTag, Payload, FQuestPrereqStatus{}));
+            if (StateReplacedAt > Since) return;   // the questline never started in the new state, so it can be started there
+
+            // It started, even if a subscriber to ACTIVATED ended it, so a later Start Questline skips it like any other.
+            MarkQuestStarted(QuestlineTag);
+
+            // Asset-level Started publish - parallel to the Activated above. For asset-level, scope entry IS the
+            // Live transition (assets don't go through a giver gate), so Activated and Started fire together
+            // here. Adopters who bind to OnStarted on the questline tag (triggers, mission-active UI, etc.) get
+            // the asset-level Live signal alongside subscribers bound to OnActivated.
+            if (!CalledOff())
+            {
+                QuestSignalSubsystem->PublishMessage<FQuestStartedEvent>(
+                    QuestlineTag,
+                    FQuestStartedEvent(QuestlineTag, Payload, nullptr));
+            }
+            if (StateReplacedAt > Since) return;
+
+            if (!CalledOff())
+            {
+                // Clear a stale Deactivated before writing Live, mirroring what ActivateNodeByTag does for nodes: a
+                // questline that was torn down and is being started again is re-entering, not resuming. Without this the
+                // identity carries Live AND Deactivated at once, and the NEXT teardown takes SetQuestDeactivated's
+                // inconsistent-state branch - which clears the facts but skips the FQuestDeactivatedEvent re-publish on
+                // the grounds that subscribers already saw the transition. They saw the PREVIOUS run's. Anything driven
+                // by the event rather than by polling the fact (the quest sidebar, for one) then never hears that the
+                // questline ended, so its row survives every run after the first.
+                if (WorldState)
+                {
+                    RemoveStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Deactivated);
+                }
+
+                // Asset-level Live fact write - symmetric with PublishGraphResolutions's Completed fact write at
+                // resolution. Persists past the transient publishes above so late subscribers reconstruct
+                // Activated + Started via UQuestLifecycleObserver's catch-up. Uses AddStateFactAcrossPerspectives
+                // (matching the close-out pattern) to handle alias forms; for top-level asset tags this is
+                // effectively a single-tag write.
+                AddStateFactAcrossPerspectives(QuestlineTag, EQuestStateLeaf::Live);
+            }
+            else
+            {
+                UE_LOG(LogSimpleQuestActivation, Log,
+                    TEXT("ActivateQuestlineGraph: '%s' was ended while it was starting, so that start goes no further."), *QuestlineTag.ToString());
+            }
+
+            if (QuestStateSubsystem) QuestStateSubsystem->PublishEntryRecorded(QuestlineTag, Params.OriginTag, FGameplayTag(), EntryTime);
         }
         else
         {
@@ -1352,20 +1482,18 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
 
     for (const FName& EntryTagName : Graph->GetEntryNodeTags())
     {
+        // Deactivate Quest stops the rest of the start, as it does for a Quest: see StartEntry in HandleOnNodeStarted.
+        if (CalledOff() && !RunEndedSince(Since, LoadedNodeInstances.FindRef(EntryTagName))) continue;
+
         // Mirror of HandleActivationRequest / HandleGiveQuestEvent: stash Params on each entry Step's
         // PendingActivationContext before activation, so ActivateInternal merges them with the Step's authored
         // defaults. Empty Params stamps cleanly; ActivateInternal's additive merge preserves authored defaults
         // in that case. Container entry nodes don't carry an activation context themselves - Params propagates
         // to the first Step reached on the inward cascade.
-        if (UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(EntryTagName))
+        FollowWire(EntryTagName, Since, EQuestActivationProvenance::InitialEntry, [&Params](UQuestNodeBase& Dest)
         {
-            if (UQuestStep* Step = Cast<UQuestStep>(Instance))
-            {
-                Step->PendingActivationContext.IncomingParams = Params;
-            }
-        }
-
-        ActivateNodeByTag(EntryTagName, EQuestActivationProvenance::InitialEntry);
+            if (Dest.IsStepNode()) Dest.PendingActivationContext.IncomingParams = Params;
+        });
     }
 }
 
@@ -1612,14 +1740,10 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
     // bidirectional adopter pipeline for attribution data.
     if (const UQuestStep* Step = Cast<UQuestStep>(Node))
     {
-        // Read from Pending when it carries data, Received otherwise. Pending is stamped by upstream callers
-        // (ChainToNextNodes, HandleGiveQuestEvent, HandleActivationRequest) before Activate runs and is the only
-        // populated buffer at giver-gate time (Activated / Enabled fire from ActivateNodeByTag's GiverGateFire
-        // branch without invoking ActivateInternal). Received is populated by UQuestStep::ActivateInternal's
-        // merge before Super fires OnNodeStarted; Started reads either (both hold the same data at that point
-        // - Pending isn't cleared until the tail of ActivateInternal, after Super returns). Post-Started events
-        // (Progress / Completed / Deactivated) fire after Pending has been cleared, so Received is the surviving
-        // source. PendingActivationContext is protected; the manager has friend access.
+        // Two places can hold it. PendingActivationContext has it from the moment something activates the Step until the Step
+        // starts. For an offered Step that is the whole wait for a give, and ACTIVATED, ENABLED, and DISABLED go out during it.
+        // UQuestStep::ActivateInternal then moves it to ReceivedRuntimeContext before anything else is published, so every later
+        // event finds it there. PendingActivationContext is protected; the manager has friend access.
         const FQuestObjectiveRuntimeContext& Pending = Step->PendingActivationContext;
         const bool bPendingHasData = Pending.IncomingParams.Instigator.IsValid()
             || Pending.IncomingParams.CustomData.IsValid()
@@ -1683,24 +1807,29 @@ void UQuestManagerSubsystem::HandleOnNodeCompleted(UQuestNodeBase* Node, FGamepl
     {
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleOnNodeCompleted: '%s' - %s, holding the completion (%s)"),
             *Node->GetContextualTag().ToString(), HoldReason, *UEnum::GetValueAsString(Step->GetPrerequisiteGateMode()));
-        DeferChainToNextNodes(Step, OutcomeTag, PathIdentity);
+        FQuestDeferredCompletion Completion;
+        Completion.OutcomeTag = OutcomeTag;
+        Completion.PathIdentity = PathIdentity;
+        DeferChainToNextNodes(Step, Completion);
         return;
     }
 
-    // Mint the cascade event ID at the originating Step's completion. Multi-tag-stable AuthoredNodeGuid (same
-    // authored Step in two compile contexts shares it) + per-tick-stable timestamp distinguishes cascades from
-    // genuinely different gameplay events. Threaded through ChainToNextNodes onto every destination's
-    // PendingActivationContext and into every FireWrapperBoundaryCompletion call.
-    FOriginatingEventID OriginatingEventID;
-    OriginatingEventID.AuthoredNodeGuid = Node->GetAuthoredNodeGuid();
-    OriginatingEventID.ResolutionTimestamp = QuestNow();
-    UE_LOG(LogSimpleQuestActivation, Verbose,
-        TEXT("HandleOnNodeCompleted: '%s' minted cascade event ID - guid=%s ts=%.3f"),
-        *Node->GetContextualTag().ToString(),
-        *OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short),
-        OriginatingEventID.ResolutionTimestamp);
+    ChainToNextNodes(Node, OutcomeTag, PathIdentity, MintCascadeEventID(Node));
+}
 
-    ChainToNextNodes(Node, OutcomeTag, PathIdentity, OriginatingEventID);
+FOriginatingEventID UQuestManagerSubsystem::MintCascadeEventID(const UQuestNodeBase* Node) const
+{
+    // Multi-tag-stable AuthoredNodeGuid (same authored Step in two compile contexts shares it) + per-tick-stable timestamp
+    // distinguishes cascades from genuinely different gameplay events. Threaded through ChainToNextNodes onto every
+    // destination's PendingActivationContext and into every FireWrapperBoundaryCompletion call.
+    FOriginatingEventID EventID;
+    EventID.AuthoredNodeGuid = Node->GetAuthoredNodeGuid();
+    EventID.ResolutionTimestamp = QuestNow();
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("MintCascadeEventID: '%s' - guid=%s ts=%.3f"),
+        *Node->GetContextualTag().ToString(),
+        *EventID.AuthoredNodeGuid.ToString(EGuidFormats::Short),
+        EventID.ResolutionTimestamp);
+    return EventID;
 }
 
 void UQuestManagerSubsystem::HandleOnNodeProgress(UQuestStep* Step, FQuestObjectiveTriggerContext ProgressData)
@@ -1825,6 +1954,58 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(UQuestManagerSubsystem_HandleOnNodeStarted);
 
+    const FGameplayTag NodeTag = Node->GetContextualTag();
+
+    // Before anything is published, so a Quest counts as running from its own ACTIVATED on.
+    if (Node->IsContainerNode() && NodeTag.IsValid()) UnfinishedRuns.Add(NodeTag);
+
+    // *** A START CAN BE CALLED OFF. *** Each event below runs its subscribers on the spot, and one of them can end this node, or end it
+    // and start it again. This start goes no further then: STARTED doesn't go out, and a Step gets no objective (its ActivateInternal
+    // checks for that itself). It is in the quest's history all the same. If a new game or a load is what ended it, nothing of it is left.
+    const int32 Since = EndingsSoFar;
+    const auto CalledOff = [Node, Since]() { return Node->EndedAt > Since; };
+
+    // What is starting it. A Step has the one activation it was just given. A Quest has everything that arrived while it waited on its
+    // prerequisites, and each arrival fires its own entry routes, so fan-in from several outcomes routes correctly.
+    UQuestStep* Step = Cast<UQuestStep>(Node);
+    UQuest* QuestNode = Cast<UQuest>(Node);
+    TArray<FQuestObjectiveRuntimeContext> Arrivals;
+    if (Step)
+    {
+        Arrivals.Add(Step->GetReceivedRuntimeContext());
+    }
+    if (QuestNode)
+    {
+        Swap(Arrivals, QuestNode->PendingEntryActivations);
+        QuestNode->PendingActivationContext = FQuestObjectiveRuntimeContext{};
+        if (Arrivals.IsEmpty()) Arrivals.AddDefaulted();   // a direct Activate call queues nothing, and Any-Outcome entries still fire
+    }
+
+    // *** THE HISTORY COMES FIRST. *** A subscriber that asks for the latest start from inside one of the events below gets this one, and
+    // a start that is called off is on record.
+    //
+    // Every arrival gets a row, whether or not an outcome brought it. A prerequisite gate satisfying, an external Activate call, and a
+    // Start Questline node all arrive with none, and Provenance tells them apart. PathIdentity is what a Quest's entries are filtered by.
+    // A Step has no per-source routing, so its is NAME_None.
+    const double EntryTime = QuestNow();
+    if (QuestStateSubsystem && NodeTag.IsValid())
+    {
+        for (const FQuestObjectiveRuntimeContext& Arrival : Arrivals)
+        {
+            const FQuestObjectiveActivationParams& Params = Arrival.IncomingParams;
+            const FName PathIdentity = QuestNode && Params.OriginTag.IsValid() ? Params.OriginTag.GetTagName() : NAME_None;
+            QuestStateSubsystem->RecordEntry(NodeTag, Params.OriginTag, Arrival.IncomingOutcomeTag, EntryTime, Arrival.Provenance, Params,
+                PathIdentity, Params.OriginatingEventID);
+        }
+    }
+
+    // ENTRY RECORDED goes out after the quest's own events. For a Quest, each arrival's goes out just before the entries it routes to start.
+    const auto AnnounceArrival = [this, NodeTag, EntryTime](const FQuestObjectiveRuntimeContext& Arrival)
+    {
+        if (!QuestStateSubsystem || !NodeTag.IsValid()) return;
+        QuestStateSubsystem->PublishEntryRecorded(NodeTag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, EntryTime);
+    };
+
     if (Node->GetContextualTag().IsValid() && Node->IsStepNode())
     {
         // Only Steps own a direct Live fact; containers' Live state is derived from inner Step state by
@@ -1856,8 +2037,6 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
         const bool bIsWrapperReentry = Node->IsContainerNode() && FQuestLifecycleQuery::IsLive(WorldState, Node->GetContextualTag());
         if (!bIsWrapperReentry)
         {
-            const FGameplayTag NodeTag = Node->GetContextualTag();
-
             // Where the prerequisites stand as the quest starts. Evaluated rather than assumed met: a Step with no giver starts
             // whatever they say and lets them gate its progress or completion instead, and an activation can bypass them.
             const FQuestPrereqStatus PrereqStatus = Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, QuestStateSubsystem);
@@ -1874,22 +2053,34 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
             {
                 FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestActivatedEvent(NodeTag, Context, PrereqStatus));
             }
+            if (StateReplacedAt > Since) return;
+
+            // Durable Started anchor on scope entry. Catch-up keys Activated/Started replay on it, so an entered-but-never-Live
+            // container can be reconstructed. Written before STARTED goes out, so a component that registers from inside that event
+            // catches up on it, and written even if a subscriber to ACTIVATED ended the quest, because it did start. Idempotent: for a
+            // Step, SetQuestLive already wrote it.
+            MarkQuestStarted(NodeTag);
 
             // Watch from what subscribers were last told: the status above or, for a given Step, that its prerequisites were met,
             // since a give is refused otherwise. ReevaluateEnablementWatch then reports what changed since, even from inside
             // ACTIVATED. A subscriber may also have ended the Step there, and an ended Step reports nothing.
-            if (bReportsFlips && FQuestLifecycleQuery::IsLive(WorldState, NodeTag))
+            if (bReportsFlips && !CalledOff())
             {
                 const bool bLastToldSatisfied = Node->bWasGiverGated || PrereqStatus.bSatisfied;
                 RegisterEnablementWatch(NodeTag, NodeTag.GetTagName(), Node->PrerequisiteExpression, bLastToldSatisfied, false);
                 ReevaluateEnablementWatch(NodeTag);
             }
-            FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestStartedEvent(NodeTag, Context, GiverActor));
-            
-            // Durable Started anchor on scope entry. Writing the anchor here - where the Started event already fires -
-            // lets catch-up (which keys Activated/Started replay on Started) reconstruct an entered-but-never-Live
-            // container. Idempotent: SetQuestLive's later call no-ops on it.
-            MarkQuestStarted(Node->GetContextualTag());
+            if (!CalledOff())
+            {
+                FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, FQuestStartedEvent(NodeTag, Context, GiverActor));
+            }
+            if (StateReplacedAt > Since) return;
+
+            if (CalledOff())
+            {
+                UE_LOG(LogSimpleQuestActivation, Log,
+                    TEXT("HandleOnNodeStarted: '%s' was ended while it was starting, so that start goes no further."), *NodeTag.ToString());
+            }
         }
         else
         {
@@ -1898,128 +2089,62 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                 *Node->GetContextualTag().ToString());
         }
         
-        if (UQuestStep* Step = Cast<UQuestStep>(Node))
+        if (Step)
         {
             // Wire the trigger→objective bridge (step-tag + class-filtered target subscriptions). Factored so save
             // restore re-establishes the identical wiring for a rebuilt objective (see WireStepTriggerSubscriptions).
-            WireStepTriggerSubscriptions(Step);
-
-            // Step-side entry record. Captures every Step start with the merged final params snapshot delivered to the
-            // live objective (Step->ReceivedRuntimeContext). Mirrors the wrapper-side per-cascade RecordEntry in the
-            // UQuest branch below - wrapper records "this wrapper was entered by these cascades," Step records "this Step
-            // was activated with these merged params." SourceQuestTag / IncomingOutcomeTag come from the snapshot's cascade
-            // fields (invalid for non-cascade-driven Step starts). PathIdentity is NAME_None because Steps don't have
-            // per-source routing.
-            if (QuestStateSubsystem && Node->GetContextualTag().IsValid())
-            {
-                const FQuestObjectiveRuntimeContext& Snapshot = Step->GetReceivedRuntimeContext();
-                const double Now = QuestNow();
-                QuestStateSubsystem->RecordEntry(
-                    Node->GetContextualTag(),
-                    Snapshot.IncomingParams.OriginTag,
-                    Snapshot.IncomingOutcomeTag,
-                    Now,
-                    Snapshot.Provenance,
-                    Snapshot.IncomingParams,
-                    NAME_None,
-                    Snapshot.IncomingParams.OriginatingEventID);
-                UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleOnNodeStarted: recorded Step entry for '%s' provenance=%s giver='%s'"),
-                    *Node->GetContextualTag().ToString(),
-                    *UEnum::GetValueAsString(Snapshot.Provenance),
-                    Snapshot.IncomingParams.Instigator.IsValid() ? *Snapshot.IncomingParams.Instigator->GetName() : TEXT("null"));
-            }
+            if (!CalledOff()) WireStepTriggerSubscriptions(Step);
+            AnnounceArrival(Arrivals[0]);
         }
     }
     // UQuest inner-entry activation. When Activate defers due to unmet prereqs, this branch doesn't run; when prereqs
-    // satisfy (immediately or via TryActivateDeferred firing), ActivateInternal runs, OnNodeStarted fires, this branch
-    // runs and drains the per-cascade queue populated by ActivateNodeByTag.
-    if (UQuest* QuestNode = Cast<UQuest>(Node))
+    // satisfy (immediately or via TryActivateDeferred firing), ActivateInternal runs, OnNodeStarted fires, and this branch
+    // starts what is inside, once for every arrival gathered above.
+    if (QuestNode)
     {
-        const FName NodeTagName = Node->GetContextualTag().GetTagName();
-       
-        // Drain the per-cascade snapshot queue. For the immediate-prereq-satisfied case, the queue holds exactly
-        // one entry (the cascade that just fired this OnNodeStarted). For the deferred case, the queue may hold
-        // multiple - every cascade that arrived during the deferral window stamped its own snapshot. All entries
-        // fire here so fan-in convergence patterns route correctly.
-        TArray<FQuestObjectiveRuntimeContext> DrainedCascades;
-        Swap(DrainedCascades, QuestNode->PendingEntryActivations);
-        QuestNode->PendingActivationContext = FQuestObjectiveRuntimeContext{};
-
-        // Defensive synthesis for paths that fire OnNodeStarted without going through ActivateNodeByTag's queue
-        // append (e.g., direct Activate calls). Synthesizes one empty cascade so Any-Outcome entries still fire.
-        if (DrainedCascades.IsEmpty())
-        {
-            DrainedCascades.Add(FQuestObjectiveRuntimeContext{});
-        }
-
         // Use the first cascade's params for Any-Outcome entries (these fire ONCE per OnNodeStarted, not per
         // cascade - they're unconditional "Quest started" entries). Matches pre-queue behavior where the first
         // cascade's stamping won via diamond convergence on subsequent calls.
-        const FQuestObjectiveRuntimeContext& FirstCascade = DrainedCascades[0];
+        const FQuestObjectiveRuntimeContext& FirstCascade = Arrivals[0];
         TArray<FGameplayTag> AnyOutcomeChain = FirstCascade.IncomingParams.OriginChain;
         if (QuestNode->GetContextualTag().IsValid())
         {
             AnyOutcomeChain.Add(QuestNode->GetContextualTag());
         }
 
-        auto StampWithParams = [this, &QuestNode](const FName& DestTagName,
+        auto StartEntry = [this, NodeTag, Since, &CalledOff](const FName& DestTagName,
             const FQuestObjectiveRuntimeContext& Params, const TArray<FGameplayTag>& Chain)
         {
-            if (UQuestNodeBase* DestInstance = LoadedNodeInstances.FindRef(DestTagName))
+            // Deactivate Quest leaves what runs inside the Quest alone, so stopping the rest of this start is up to us. Everything else that
+            // ends the Quest ends what is inside it too, and FollowWire knows what still happens then.
+            if (CalledOff() && !RunEndedSince(Since, LoadedNodeInstances.FindRef(DestTagName))) return;
+
+            FollowWire(DestTagName, Since, EQuestActivationProvenance::ChainCascade, [&](UQuestNodeBase& Dest)
             {
-                DestInstance->PendingActivationContext = Params;
-                DestInstance->PendingActivationContext.IncomingParams.OriginTag = QuestNode->GetContextualTag();
-                DestInstance->PendingActivationContext.IncomingParams.OriginChain = Chain;
-            }
+                Dest.PendingActivationContext = Params;
+                Dest.PendingActivationContext.IncomingParams.OriginTag = NodeTag;
+                Dest.PendingActivationContext.IncomingParams.OriginChain = Chain;
+            });
         };
 
         // Always-activate Any-Outcome entries. Fire ONCE per OnNodeStarted, not per cascade.
         for (const FName& StepTag : QuestNode->GetEntryStepTags())
         {
-            StampWithParams(StepTag, FirstCascade, AnyOutcomeChain);
-            ActivateNodeByTag(StepTag, EQuestActivationProvenance::ChainCascade);
+            StartEntry(StepTag, FirstCascade, AnyOutcomeChain);
         }
 
         // Per-cascade outcome-specific routing. Each queued cascade fires its own entry routes - this is the
         // path that fan-in convergence patterns rely on (Q1's Victory and Q2's Defeat both routing into separate
         // inner steps when the Quest's prereq finally satisfies).
-        for (const FQuestObjectiveRuntimeContext& CascadeContext : DrainedCascades)
+        for (const FQuestObjectiveRuntimeContext& CascadeContext : Arrivals)
         {
+            if (StateReplacedAt > Since) return;
+
             const FGameplayTag IncomingOutcomeTag = CascadeContext.IncomingOutcomeTag;
             const FName IncomingSourceTag = CascadeContext.IncomingParams.OriginTag.IsValid() ? CascadeContext.IncomingParams.OriginTag.GetTagName() : NAME_None;
 
-            // Record this cascade's per-source entry into the QuestStateSubsystem entry registry. Parallel to
-            // the resolution registry pattern from item 2: appends an FQuestEntryArrival to the destination's
-            // FQuestEntryRecord and broadcasts FQuestEntryRecordedEvent on the destination's tag channel.
-            // Inner-graph Leaf_Entry prereqs subscribe to that event via FPrereqLeafSubscription and re-evaluate.
-            //
-            // NOT gated on the incoming outcome. A container is started in four ways and only one of them carries
-            // one: a wired cascade brings an outcome, while a prerequisite gate satisfying, an external Activate
-            // call, and a Start Questline node all arrive with none. Gating the record on the outcome recorded the
-            // first and silently dropped the other three - so a gated chapter, an API-started Quest, and an
-            // independently started questline left no trace of having been entered at all, and the Entries tab
-            // could not answer the one question it exists to answer. Provenance already distinguishes the four
-            // (ActivateNodeByTag stamps it before queueing this context), so the record is the honest place to
-            // tell them apart. Outcome-specific ROUTING below stays gated - an absent outcome routes nothing.
-            if (QuestStateSubsystem && QuestNode->GetContextualTag().IsValid())
-            {
-                const double Now = QuestNow();
-                QuestStateSubsystem->RecordEntry(
-                    QuestNode->GetContextualTag(),
-                    CascadeContext.IncomingParams.OriginTag,
-                    IncomingOutcomeTag,
-                    Now,
-                    CascadeContext.Provenance,
-                    CascadeContext.IncomingParams,
-                    IncomingSourceTag,
-                    CascadeContext.IncomingParams.OriginatingEventID);
-                UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleOnNodeStarted: recorded entry for '%s' source='%s' outcome='%s' provenance=%s path='%s'"),
-                    *QuestNode->GetContextualTag().ToString(),
-                    *CascadeContext.IncomingParams.OriginTag.ToString(),
-                    *IncomingOutcomeTag.ToString(),
-                    *UEnum::GetValueAsString(CascadeContext.Provenance),
-                    *IncomingSourceTag.ToString());
-            }
+            // ENTRY RECORDED. Inner-graph Leaf_Entry prereqs subscribe to it via FPrereqLeafSubscription and re-evaluate.
+            AnnounceArrival(CascadeContext);
 
             // Build chain for this cascade.
             TArray<FGameplayTag> InnerForwardChain = CascadeContext.IncomingParams.OriginChain;
@@ -2037,8 +2162,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                     {
                         if (Entry.SourceFilter == IncomingSourceTag)
                         {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
+                            StartEntry(Entry.DestTag, CascadeContext, InnerForwardChain);
                         }
                     }
                 }
@@ -2054,8 +2178,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
                     {
                         if (Entry.SourceFilter == IncomingSourceTag)
                         {
-                            StampWithParams(Entry.DestTag, CascadeContext, InnerForwardChain);
-                            ActivateNodeByTag(Entry.DestTag, EQuestActivationProvenance::ChainCascade);
+                            StartEntry(Entry.DestTag, CascadeContext, InnerForwardChain);
                         }
                     }
                 }
@@ -2101,42 +2224,19 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
         Node->GetNextNodesOnForward().Num(),
         Node->GetNextNodesToDeactivateOnForward().Num());
     
-    // The utility node's PendingActivationContext was populated by the upstream activation (cascade stamp, or
-    // signal-driven self-stamp on UActivationGroupListenerNode). Its OriginatingEventID identifies the gameplay
-    // event that drove the upstream cascade - pass it to FireWrapperBoundaryCompletion so the wrapper gate
-    // sees the same identity that already-cascade-bearing destinations would. The wholesale
-    // PendingActivationContext copy below carries OriginatingEventID onto downstream destinations naturally.
-    const FOriginatingEventID& InheritedEventID = Node->PendingActivationContext.IncomingParams.OriginatingEventID;
+    // What the utility node was activated with, whether a wire brought it or an Activation Group did. All of it is passed on, so the
+    // origin and the OriginatingEventID reach whatever comes next, and a Quest that completes here can tell one gameplay event from two.
+    // A copy, because what follows can activate this node again.
+    const FQuestObjectiveRuntimeContext Context = Node->PendingActivationContext;
 
-    // Fire questline-asset resolutions for any Exit/Outcome terminals the utility's Forward output reaches at
-    // asset root scope. Done before boundary completions + downstream chaining so the asset's resolution
-    // record + bus event land before any cascade off the utility's other forward destinations.
-    if (!Node->GetResolvedGraphsOnForward().IsEmpty())
-    {
-        PublishGraphResolutions(Node->GetResolvedGraphsOnForward(), EQuestResolutionSource::Graph, Node->PendingActivationContext.IncomingParams);
-    }
-    
-    // Fire wrapper boundary completions BEFORE chaining downstream. Wrapper Path facts must exist before any
-    // downstream prereq evaluation runs. Routes through the shared FireWrapperBoundaryCompletion helper so
-    // the wrapper's full outcome chain fires (including loop-back wires) - symmetric with ChainToNextNodes's
-    // FireBoundaryCompletion lambda. Empty when the utility's forward output doesn't cross a wrapper Exit
-    // (the common mid-graph utility chaining case).
-    for (const FQuestBoundaryCompletion& BC : Node->GetBoundaryCompletionsOnForward())
-    {
-        UE_LOG(LogSimpleQuestActivation, Verbose,
-            TEXT("HandleOnNodeForwardActivated: firing boundary completion '%s' outcome='%s' (from utility '%s')"),
-            *BC.WrapperTagName.ToString(),
-            *BC.OutcomeTag.ToString(),
-            *Node->GetContextualTag().ToString());
+    // From when it was activated, not from now: what it did in between can have ended the run, as a subscriber to REWARD GRANTED can.
+    // ChainToNextNodes says what still happens then.
+    const int32 Since = Node->ActingSince != INDEX_NONE ? Node->ActingSince : EndingsSoFar;
 
-        FireWrapperBoundaryCompletion(BC, InheritedEventID, Node->PendingActivationContext.IncomingParams);
-    }
-
-    // Thread the source utility node's PendingActivationContext onto each downstream destination so any payload
-    // that arrived at the utility (via signal-driven self-stamp on UActivationGroupListenerNode, cascade, or direct
-    // upstream stamp) propagates through the forward chain. Mirrors ChainToNextNodes::StampAndActivate. Identity
-    // for utility nodes that don't carry payload (SetBlocked / ClearBlocked) - those fields stay zero-init either
-    // way so the stamp is a harmless overwrite. OriginatingEventID rides through this wholesale copy.
+    // Exits come first, as they do for a completion, so a Quest that completes here has its facts written before the prerequisites of
+    // whatever starts next are checked.
+    ReachExits(Node, Since, Node->GetResolvedGraphsOnForward(), Node->GetBoundaryCompletionsOnForward(), Context.IncomingParams.OriginatingEventID,
+        Context.IncomingParams);
 
     // Forward-path teardown, and it runs BEFORE the activation loop below on purpose. A utility that closes one
     // route and opens another - the Activation Group Exit case - means the opening to be the end state, and a
@@ -2147,6 +2247,8 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
     // perspective, so it resolves to canonical before SetQuestDeactivated, whose visited guard breaks cycles.
     for (const FName& Tag : Node->GetNextNodesToDeactivateOnForward())
     {
+        if (RunEndedSince(Since, Node)) break;   // which ended all of these. One that is active again is in a new run
+
         const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
         const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
         if (!CanonicalTarget.IsValid())
@@ -2163,11 +2265,10 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
 
     for (const FName& Tag : Node->GetNextNodesOnForward())
     {
-        if (UQuestNodeBase* DestInstance = LoadedNodeInstances.FindRef(Tag))
+        FollowWire(Tag, Since, EQuestActivationProvenance::ChainCascade, [&Context](UQuestNodeBase& Dest)
         {
-            DestInstance->PendingActivationContext = Node->PendingActivationContext;
-        }
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::ChainCascade);
+            Dest.PendingActivationContext = Context;
+        });
     }
 }
 
@@ -2411,7 +2512,8 @@ void UQuestManagerSubsystem::ReplayParkedActivations()
 
     for (const FQuestParkedActivation& Entry : Pending)
     {
-        ActivateNodeByTag(Entry.NodeTagName, Entry.Provenance, Entry.IncomingOutcomeTag, Entry.IncomingSourceTag,
+        // Through FollowWire, because an entry before this one can end the run, and ending it no longer finds the rest of them parked.
+        FollowWire(Entry.NodeTagName, Entry.Since, Entry.Provenance, [](UQuestNodeBase&) {}, Entry.IncomingOutcomeTag, Entry.IncomingSourceTag,
             Entry.bBypassGiverGate, Entry.bBypassPrerequisites);
     }
 }
@@ -2468,6 +2570,35 @@ void UQuestManagerSubsystem::ClearHoldsForEndedQuest(FGameplayTag QuestTag)
     ReplayParkedActivations();
 }
 
+bool UQuestManagerSubsystem::FinishesAtOnce(const UQuestNodeBase& Node) const
+{
+    return !Node.IsStepNode() && !Node.IsContainerNode() && Node.PrerequisiteExpression.Evaluate(WorldState, QuestStateSubsystem);
+}
+
+void UQuestManagerSubsystem::FollowWire(FName DestTagName, const int32 Since, EQuestActivationProvenance Provenance, const TFunctionRef<void(UQuestNodeBase&)> Stamp, FGameplayTag IncomingOutcomeTag, FName IncomingSourceTag, bool bBypassGiverGate, bool bBypassPrerequisites)
+{
+    if (StateReplacedAt > Since) return;
+
+    UQuestNodeBase* Dest = LoadedNodeInstances.FindRef(DestTagName);
+    if (!Dest)
+    {
+        ActivateNodeByTag(DestTagName, Provenance, IncomingOutcomeTag, IncomingSourceTag, bBypassGiverGate, bBypassPrerequisites);   // reports it
+        return;
+    }
+
+    // Before Stamp, so a node that isn't started keeps the context of an activation it may still be waiting on.
+    if (Dest->RunEndedAt > Since && !FinishesAtOnce(*Dest))
+    {
+        UE_LOG(LogSimpleQuestActivation, Log,
+            TEXT("FollowWire: '%s' not started - the run it belongs to ended while what leads to it was still under way"), *DestTagName.ToString());
+        return;
+    }
+
+    Stamp(*Dest);
+    const TGuardValue<int32> ActingGuard(Dest->ActingSince, Since);
+    ActivateNodeByTag(DestTagName, Provenance, IncomingOutcomeTag, IncomingSourceTag, bBypassGiverGate, bBypassPrerequisites);
+}
+
 void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivationProvenance Provenance, FGameplayTag IncomingOutcomeTag, FName IncomingSourceTag, bool bBypassGiverGate, bool bBypassPrerequisites)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(UQuestManagerSubsystem_ActivateNodeByTag);
@@ -2482,11 +2613,31 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
 
     UQuestNodeBase* Instance = *InstancePtr;
 
+    // While a run is being ended, an objective's cleanup or a subscriber to DEACTIVATED can try to start something in it. Whatever
+    // started now would go on running in a Quest or a questline that is over. A reward or a fact doesn't go on, and it may be due: that
+    // same cleanup can complete another Step. Only a new game or a load refuses those too.
+    if (EndingNodes.Contains(Instance) && (bReplacingState || !FinishesAtOnce(*Instance)))
+    {
+        UE_LOG(LogSimpleQuestActivation, Log,
+            TEXT("ActivateNodeByTag: '%s' not started - the run it belongs to is being ended"), *NodeTagName.ToString());
+        return;
+    }
+
     // Advancement hold, checked BEFORE anything is written to the destination node. Parking here means the node was
     // never touched, so a replayed activation is indistinguishable from one that was never held - no provenance to
     // re-stamp, no one-shot bypass flag to un-set, no half-configured instance to reason about.
     if (ShouldHoldActivation(Instance, NodeTagName, Provenance, IncomingSourceTag))
     {
+        // Ending a run drops everything a hold was keeping back in it. What only gets here once the run is over, or while it is being
+        // ended, is dropped as well, so releasing the hold afterwards does nothing either way.
+        const int32 Since = Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : EndingsSoFar;
+        if (EndingNodes.Contains(Instance) || RunEndedSince(Since, Instance))
+        {
+            UE_LOG(LogSimpleQuestActivation, Log,
+                TEXT("ActivateNodeByTag: '%s' dropped - it is held, and the run it belongs to is over"), *NodeTagName.ToString());
+            return;
+        }
+
         FQuestParkedActivation& Parked = ParkedActivations.AddDefaulted_GetRef();
         Parked.NodeTagName          = NodeTagName;
         Parked.Provenance           = Provenance;
@@ -2494,6 +2645,7 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
         Parked.IncomingSourceTag    = IncomingSourceTag;
         Parked.bBypassGiverGate     = bBypassGiverGate;
         Parked.bBypassPrerequisites = bBypassPrerequisites;
+        Parked.Since                = Since;
 
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("ActivateNodeByTag: '%s' HELD - parked, queue depth %d"),
             *NodeTagName.ToString(), ParkedActivations.Num());
@@ -2858,7 +3010,7 @@ double UQuestManagerSubsystem::QuestNow() const
     return QuestStateSubsystem ? QuestStateSubsystem->GetQuestTime() : 0.0;
 }
 
-void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward)
+void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward, const EQuestResolutionSource Source)
 {
     if (!Node) return;
 
@@ -2902,37 +3054,52 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
         PathCount,
         Node->GetNextNodesOnAnyOutcome().Num());
 
-    if (Node->GetContextualTag().IsValid())
-    {
-        SetQuestResolved(Node->GetContextualTag(), OutcomeTag, ResolvedPath, EQuestResolutionSource::Graph, OriginatingEventID);
-        UnwireStepTriggerSubscriptions(Node->GetContextualTag());
-        ClearEnablementWatch(Node->GetContextualTag());   // it ended, so there is nothing left to report about its prerequisites
-    }
-
-    PublishQuestEndedEvent(Node, OutcomeTag, EQuestResolutionSource::Graph, FQuestEventPayload(), InheritedForward);
-
-    /**
-     * Thread this node's compiled ContextualTag (as FName) forward as IncomingSourceTag so any Quest destination in the next layer
-     * can filter its source-qualified entries against the originator of this outcome.
-     */
-    const FName SourceTagName = Node->GetContextualTag().GetTagName();
+    // *** WHAT A COMPLETION LEADS TO STILL HAPPENS IF ITS RUN ENDS. *** Everything below runs game code on the spot, and that can end the
+    // Quest or the questline this node is in. The rewards, facts, and other questlines this outcome leads to are still due, but nothing
+    // starts, stops, or completes in a run that is over. A new game or a loaded save gets none of it. Each step below checks for both.
+    const int32 Since = EndingsSoFar;
 
     // Gather forward params from the completing step (designer-supplied via CompleteObjectiveWithOutcome)
     // and build the OriginChain extension (received chain + this step's tag) so downstream steps see the full history.
     // Seed forward parameters (activation context) from the inherited payload instead of default-constructing.
+    // Gathered before anything is published, because a run that ends clears both from the Step.
     FQuestObjectiveActivationParams ForwardPayload = InheritedForward;
     TArray<FGameplayTag> ForwardChain;
-    
-    // A step still overrides with its own params.
+
+    // A Step that its own objective completed passes on what the objective did. One completed from outside passes on what that
+    // caller gave, which InheritedForward already holds. The origin chain is the Step's either way.
     if (const UQuestStep* CompletingStep = Cast<UQuestStep>(Node))
     {
-        ForwardPayload = CompletingStep->GetCompletionForwardParams();
+        if (Source == EQuestResolutionSource::Graph)
+        {
+            ForwardPayload = CompletingStep->GetCompletionForwardParams();
+        }
         ForwardChain = CompletingStep->GetReceivedRuntimeContext().IncomingParams.OriginChain;
     }
     if (Node->GetContextualTag().IsValid())
     {
         ForwardChain.Add(Node->GetContextualTag());
     }
+
+    if (Node->GetContextualTag().IsValid())
+    {
+        SetQuestResolved(Node->GetContextualTag(), OutcomeTag, ResolvedPath, Source, OriginatingEventID);
+        UnwireStepTriggerSubscriptions(Node->GetContextualTag());
+        ClearEnablementWatch(Node->GetContextualTag());   // it ended, so there is nothing left to report about its prerequisites
+    }
+    if (StateReplacedAt > Since) return;
+
+    // An outside caller's own origin tag and chain show in the event too, when it gave any.
+    FQuestEventPayload CallerContext;
+    if (Source == EQuestResolutionSource::External)
+    {
+        static_cast<FQuestContextBase&>(CallerContext) = InheritedForward;
+    }
+    PublishQuestEndedEvent(Node, OutcomeTag, Source, CallerContext, InheritedForward);
+    
+    // Thread this node's compiled ContextualTag (as FName) forward as IncomingSourceTag so any Quest destination in the next layer
+    // can filter its source-qualified entries against the originator of this outcome.     
+    const FName SourceTagName = Node->GetContextualTag().GetTagName();
 
     // *** ONE ACTIVATION PER DESTINATION PER COMPLETION. *** A destination reachable from BOTH the resolved path and
     // the Any-Outcome route appears in both lists below, and each loop activates unconditionally - so a Grant Rewards
@@ -2941,7 +3108,7 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     // normal - this dedupes a single cascade, not the node's lifetime.
     TSet<FName> ActivatedThisCompletion;
 
-    auto StampAndActivate = [this, &ForwardPayload, &ForwardChain, OutcomeTag, SourceTagName, &Node, &OriginatingEventID, &ActivatedThisCompletion](const FName& DestTagName)
+    auto StampAndActivate = [&](const FName& DestTagName)
     {
         bool bAlreadyActivated = false;
         ActivatedThisCompletion.Add(DestTagName, &bAlreadyActivated);
@@ -2953,24 +3120,25 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
             return;
         }
 
-        if (UQuestNodeBase* DestInstance = LoadedNodeInstances.FindRef(DestTagName))
+        FollowWire(DestTagName, Since, EQuestActivationProvenance::ChainCascade, [&](UQuestNodeBase& Dest)
         {
-            DestInstance->PendingActivationContext.IncomingParams = ForwardPayload;
-            DestInstance->PendingActivationContext.IncomingParams.OriginTag = Node->GetContextualTag();
-            DestInstance->PendingActivationContext.IncomingParams.OriginChain = ForwardChain;
-            DestInstance->PendingActivationContext.IncomingParams.OriginatingEventID = OriginatingEventID;
-        }
-        ActivateNodeByTag(DestTagName, EQuestActivationProvenance::ChainCascade, OutcomeTag, SourceTagName);
+            Dest.PendingActivationContext.IncomingParams = ForwardPayload;
+            Dest.PendingActivationContext.IncomingParams.OriginTag = Node->GetContextualTag();
+            Dest.PendingActivationContext.IncomingParams.OriginChain = ForwardChain;
+            Dest.PendingActivationContext.IncomingParams.OriginatingEventID = OriginatingEventID;
+        }, OutcomeTag, SourceTagName);
     };
 
     // *** DEACTIVATIONS RUN BEFORE ACTIVATIONS. *** An outcome pin wired to a Deactivate input means "when this
     // resolves, stop that node." Ordered ahead of the chain below so a completion that closes one branch and opens
     // another leaves the board clear before the new content arrives. SetQuestDeactivated's cascade-visited guard
     // makes a destination named by both the path and the Any-Outcome route a no-op the second time.
-    auto DeactivateEach = [this](const auto& TagNames)
+    auto DeactivateEach = [this, Node, Since](const auto& TagNames)
     {
         for (const FName& Tag : TagNames)
         {
+            if (RunEndedSince(Since, Node)) return;   // which ended all of these. One that is active again is in a new run
+
             const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
             const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
             if (CanonicalTarget.IsValid()) SetQuestDeactivated(CanonicalTarget, EDeactivationSource::Internal);
@@ -2983,33 +3151,19 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     }
     DeactivateEach(Node->GetNextNodesToDeactivateOnAnyOutcome());
 
-    // Named-outcome path. PublishGraphResolutions fires unconditionally for the path's ExitedGraphTags - the
-    // earlier BC-empty gate was based on the premise that the wrapper's alias-publish would cover the inner
-    // asset's identity, but LinkedQuestline wrappers carry no alias to the inner asset identity in the current
-    // compile model (the wrapper sits at the outer compile level with empty AssetScopedAliasPrefixes). Each
-    // ChainToNextNodes layer publishes its own compile-context asset identity (Step → inner asset, wrapper →
-    // outer asset); the inner-first cascade ordering invariant is preserved by the natural top-down call order.
-    // Boundary completions fire next so wrapper Path facts exist before destination prereq evaluation runs;
-    // direct downstream destinations activate last.
+    // Named-outcome path first, then Any Outcome. In each, the exits come before the nodes, so a Quest that completes here has its
+    // facts written before the prerequisites of whatever starts next are checked. An exit publishes only what it belongs to: a
+    // Step's reaches the questline it was compiled in, and a Linked Questline's reaches the one around that.
     if (const FQuestPathNodeList* PathList = Node->GetNextNodesByPath().Find(ResolvedPath))
     {
-        PublishGraphResolutions(PathList->ResolvedGraphs, EQuestResolutionSource::Graph, ForwardPayload);
-        for (const FQuestBoundaryCompletion& BC : PathList->BoundaryCompletions)
-        {
-            FireWrapperBoundaryCompletion(BC, OriginatingEventID, ForwardPayload);
-        }
+        ReachExits(Node, Since, PathList->ResolvedGraphs, PathList->BoundaryCompletions, OriginatingEventID, ForwardPayload);
         for (const FName& Tag : PathList->NodeTags)
         {
             StampAndActivate(Tag);
         }
     }
 
-    // Any-outcome path: same unconditional PublishGraphResolutions as the named-outcome branch.
-    PublishGraphResolutions(Node->GetResolvedGraphsOnAnyOutcome(), EQuestResolutionSource::Graph, ForwardPayload);
-    for (const FQuestBoundaryCompletion& BC : Node->GetBoundaryCompletionsOnAnyOutcome())
-    {
-        FireWrapperBoundaryCompletion(BC, OriginatingEventID, ForwardPayload);
-    }
+    ReachExits(Node, Since, Node->GetResolvedGraphsOnAnyOutcome(), Node->GetBoundaryCompletionsOnAnyOutcome(), OriginatingEventID, ForwardPayload);
     for (const FName& Tag : Node->GetNextNodesOnAnyOutcome())
     {
         StampAndActivate(Tag);
@@ -3169,7 +3323,7 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
     {
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("SetQuestDeactivated: '%s' not active - forwarding deactivate cascade only (pass-through)"), *QuestTag.ToString());
         // A run ending relays nothing: its teardown reaches every node of the run itself.
-        if (Source != EDeactivationSource::RunEnded) CascadeDeactivation(QuestTag, Source);
+        if (Source != EDeactivationSource::RunEnded) CascadeDeactivation(QuestTag, Source, EndingsSoFar);
         return;
     }
 
@@ -3196,12 +3350,14 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
 		*QuestTag.ToString(),
 		LexToString(Source));
 
-	// Look up node instance early. Needed for DeactivateInternal and context assembly.
-	UQuestNodeBase* Node = nullptr;
-	if (TObjectPtr<UQuestNodeBase>* NodePtr = LoadedNodeInstances.Find(TagName))
-	{
-		Node = *NodePtr;
-	}
+    const int32 Since = NoteEnded(QuestTag);   // before anything below runs game code
+
+    // Look up node instance early. Needed for DeactivateInternal and context assembly.
+    UQuestNodeBase* Node = nullptr;
+    if (TObjectPtr<UQuestNodeBase>* NodePtr = LoadedNodeInstances.Find(TagName))
+    {
+        Node = *NodePtr;
+    }
 
     // PendingGiver cleanup. Don't mutate RegisteredGiverQuestTags - it's the structural "this quest has a giver"
     // set, sticky across the session. After deactivation, the next activation re-engages the giver gate
@@ -3232,20 +3388,14 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
             RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Live);
         }
         UnwireStepTriggerSubscriptions(QuestTag);
+    }
 
-        if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(QuestTag))
-        {
-            FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, *Handles);
-            DeferredCompletionPrereqHandles.Remove(QuestTag);
-        }
-        DeferredCompletions.Remove(QuestTag);
-
-        // Ancestor walk for Steps. After the Step's Live fact has been cleared, each ancestor container
-        // re-derives its Live state. Containers skip - they don't own a Live fact directly to walk away from.
-        if (Node && Node->IsStepNode())
-        {
-            DeriveAllAncestorContainersForStep(Cast<UQuestStep>(Node));
-        }
+    // Outside the Live check, because an offered Step can hold a completion too, and it keeps its containers and its questline
+    // Live just as a running one does. Containers skip the walk - they don't own a Live fact directly to walk away from.
+    DropDeferredCompletion(QuestTag);
+    if (Node && Node->IsStepNode())
+    {
+        DeriveAllAncestorContainersForStep(Cast<UQuestStep>(Node));
     }
 
     // Skip the Deactivated fact write + event publish if Deactivated was already asserted (the ref-count bump
@@ -3262,13 +3412,14 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
     // ending relays nothing: its teardown reaches every node of the run itself.
     if (Source != EDeactivationSource::RunEnded)
     {
-        CascadeDeactivation(QuestTag, Source);
+        CascadeDeactivation(QuestTag, Source, Since);
     }
 }
 
 void UQuestManagerSubsystem::MarkQuestDeactivated(FGameplayTag QuestTag, UQuestNodeBase* Node, EDeactivationSource Source, const FQuestEventPayload& Context)
 {
     AddStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Deactivated);
+    UnfinishedRuns.Remove(QuestTag);
     if (!QuestSignalSubsystem) return;
 
     // Publish with context. Caller-supplied Context (from BP request) overlays onto the framework-assembled
@@ -3276,6 +3427,9 @@ void UQuestManagerSubsystem::MarkQuestDeactivated(FGameplayTag QuestTag, UQuestN
     // stays from assembly. No-Node fallback path uses the request Context directly (nothing else to merge).
     if (Node)
     {
+        // The manager hears this event as well, and follows the Deactivated output from there (HandleNodeDeactivatedEvent).
+        const TGuardValue<int32> ActingGuard(Node->ActingSince, EndingsSoFar);
+
         FQuestEventPayload EffectiveContext = OverlayCallerContext(AssembleEventContext(Node, FQuestObjectiveTriggerContext()), Context);
         FQuestDeactivatedEvent Event(QuestTag, Source, EffectiveContext);
         FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Node, Event);
@@ -3295,21 +3449,25 @@ void UQuestManagerSubsystem::MarkQuestDeactivated(FGameplayTag QuestTag, UQuestN
     }
 }
 
-void UQuestManagerSubsystem::CascadeDeactivation(FGameplayTag QuestTag, EDeactivationSource Source)
+void UQuestManagerSubsystem::CascadeDeactivation(FGameplayTag QuestTag, EDeactivationSource Source, const int32 Since)
 {
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+
     // Each compile-time FName is in the source node's compile-context perspective; ResolveToCanonicalTag converts to
     // the perspective IsDeactivated lookups use. Recurses into SetQuestDeactivated, whose visited guard breaks cycles.
-    auto DeactivateEach = [this, Source](const auto& TagNames)
+    auto DeactivateEach = [this, QuestTag, Source, Since, Node](const auto& TagNames)
     {
         for (const FName& Tag : TagNames)
         {
+            if (RunEndedSince(Since, Node, QuestTag)) return;   // which ended all of these. One that is active again is in a new run
+
             const FGameplayTag TargetTag = UGameplayTagsManager::Get().RequestGameplayTag(Tag, false);
             const FGameplayTag CanonicalTarget = ResolveToCanonicalTag(TargetTag);
             if (CanonicalTarget.IsValid()) SetQuestDeactivated(CanonicalTarget, Source);
         }
     };
 
-    if (UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName()))
+    if (Node)
     {
         DeactivateEach(Node->GetNextNodesToDeactivateOnDeactivation());
         return;
@@ -3334,7 +3492,7 @@ void UQuestManagerSubsystem::CascadeDeactivation(FGameplayTag QuestTag, EDeactiv
 
     for (const FName& Tag : Graph->GetEntryDeactivatedActivateTags())
     {
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::DeactivationCascade);
+        FollowWire(Tag, Since, EQuestActivationProvenance::DeactivationCascade);
     }
     DeactivateEach(Graph->GetEntryDeactivatedDeactivateTags());
 }
@@ -3365,9 +3523,11 @@ void UQuestManagerSubsystem::HandleNodeDeactivatedEvent(FGameplayTag Channel, co
     // the FQuestDeactivatedEvent that lands here is published solely for nodes that actually deactivated, so a
     // pass-through node never fires a spurious handoff-activation. The Deactivated → Deactivate cascade moved to
     // SetQuestDeactivated (CascadeDeactivation) so it forwards on the pass-through path too.
+    // Another subscriber may have heard this event first and ended the run. MarkQuestDeactivated noted when it went out.
+    const int32 Since = Node->ActingSince != INDEX_NONE ? Node->ActingSince : EndingsSoFar;
     for (const FName& Tag : Node->GetNextNodesOnDeactivation())
     {
-        ActivateNodeByTag(Tag, EQuestActivationProvenance::DeactivationCascade);
+        FollowWire(Tag, Since, EQuestActivationProvenance::DeactivationCascade);
     }
 }
 
@@ -3376,14 +3536,15 @@ void UQuestManagerSubsystem::PublishQuestEndedEvent(const UQuestNodeBase* Node, 
     if (!QuestSignalSubsystem || !Node->GetContextualTag().IsValid()) return;
 
     FQuestObjectiveTriggerContext CompletionCtx;
-    if (const UQuestStep* Step = Cast<UQuestStep>(Node))
+    if (const UQuestStep* Step = Cast<UQuestStep>(Node); Step && Source == EQuestResolutionSource::Graph)
     {
         CompletionCtx = Step->GetCompletionContext();
     }
     else
     {
-        // Container end: no step-side completion context. Copy the attribution the ended event reads, from the completer
-        // threaded across the boundary. TriggeredActor has no single-actor analog for a container, so it stays empty.
+        // A container, or a Step completed from outside. Neither has an objective's completion to read, and what a Step still
+        // has is left from an earlier one. Copy the attribution the ended event reads from the completer passed in.
+        // TriggeredActor names the single actor behind a trigger fire, so it stays empty.
         CompletionCtx.Instigator = CompleterContext.Instigator;
         CompletionCtx.CustomData = CompleterContext.CustomData;
         CompletionCtx.CustomTag  = CompleterContext.CustomTag;
@@ -3663,33 +3824,41 @@ void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const
 
 void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQuestResolveRequestEvent& Event)
 {
-    // Resolve input to canonical so IsTerminal and SetQuestResolved target the perspective state facts live at.
-    const FGameplayTag QuestTag = ResolveSingleCanonicalForMutation(Event.GetQuestTag());
+    // Resolve input to canonical so every check and write below targets the perspective state facts live at. A linked questline's
+    // own tag stands for its placement.
+    const FGameplayTag QuestTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (!QuestTag.IsValid() || !WorldState) return;
 
-    // Override guard - skip if already in a terminal state unless designer explicitly opts in. Default-false
-    // protects against accidental double-broadcast; opt-in true appends additively (never removes prior facts).
-    if (!Event.bOverrideExisting && FQuestLifecycleQuery::IsTerminal(WorldState, QuestTag))
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+
+    // The call came from an objective's cleanup, or from a subscriber to DEACTIVATED, while this quest was being ended.
+    if (EndingNodes.Contains(Node) || EndingQuestlines.Contains(QuestTag))
+    {
+        UE_LOG(LogSimpleQuestActivation, Log,
+            TEXT("HandleResolveRequest: '%s' outcome='%s' ignored - it is being ended, and whatever is ending it decides how."),
+            *QuestTag.ToString(), *Event.OutcomeTag.ToString());
+        return;
+    }
+
+    // A Quest can finish while something inside it still runs. It has finished all the same, so completing it again takes Force Forward
+    // Activation, which ends what still runs first.
+    const bool bHasContent = Node || LiveGraphsByIdentity.FindRef(QuestTag).IsValid();
+    const bool bForcedWhileActive = Event.bForceForwardActivation && FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag);
+    if (bHasContent && (bForcedWhileActive || HasUnfinishedRun(QuestTag)))
+    {
+        ResolveActiveQuest(QuestTag, Event);
+        return;
+    }
+
+    if (!Event.bForceForwardActivation && FQuestLifecycleQuery::IsTerminal(WorldState, QuestTag))
     {
         UE_LOG(LogSimpleQuestActivation, Warning,
-            TEXT("HandleResolveRequest: '%s' skipped - already in terminal state. Pass bOverrideExisting=true to append a new resolution entry additively."),
+            TEXT("HandleResolveRequest: '%s' skipped - it has already finished. Check Force Forward Activation to complete it again."),
             *QuestTag.ToString());
         return;
     }
-    
-    SetQuestResolved(QuestTag, Event.OutcomeTag, NAME_None, EQuestResolutionSource::External);
 
-    // Live-step bookkeeping cleanup mirroring ChainToNextNodes - defensive against the non-Live cases (Find returns null).
-    UnwireStepTriggerSubscriptions(QuestTag);
-    if (QuestSignalSubsystem)
-    {
-        if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(QuestTag))
-        {
-            FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, *Handles);
-            DeferredCompletionPrereqHandles.Remove(QuestTag);
-        }
-        DeferredCompletions.Remove(QuestTag);
-    }
+    SetQuestResolved(QuestTag, Event.OutcomeTag, NAME_None, EQuestResolutionSource::External);
     ClearEnablementWatch(QuestTag);
 
     // Publish FQuestEndedEvent - branch on whether a node instance is loaded for context assembly. Either
@@ -3697,7 +3866,7 @@ void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQ
     // onto the assembled context; no-Node uses the caller's Context directly.
     if (QuestSignalSubsystem)
     {
-        if (UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName()))
+        if (Node)
         {
             PublishQuestEndedEvent(Node, Event.OutcomeTag, EQuestResolutionSource::External, Event.Context);
         }
@@ -3708,8 +3877,160 @@ void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQ
         }
     }
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleResolveRequest: '%s' resolved with outcome='%s' (override=%d)"),
-        *QuestTag.ToString(), *Event.OutcomeTag.ToString(), Event.bOverrideExisting ? 1 : 0);
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleResolveRequest: '%s' resolved with outcome='%s' (forced=%d)"),
+        *QuestTag.ToString(), *Event.OutcomeTag.ToString(), Event.bForceForwardActivation ? 1 : 0);
+}
+
+bool UQuestManagerSubsystem::HasUnfinishedRun(const FGameplayTag QuestTag) const
+{
+    const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    if (Node && Node->IsStepNode()) return FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag);
+
+    // The last check is for a Quest that is Live only because something inside it was started directly.
+    return UnfinishedRuns.Contains(QuestTag)
+        || FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag)
+        || (FQuestLifecycleQuery::IsLive(WorldState, QuestTag) && !FQuestLifecycleQuery::IsTerminal(WorldState, QuestTag));
+}
+
+void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, const FQuestResolveRequestEvent& Event)
+{
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());   // null for a questline that was started on its own
+    UQuestStep* Step = Cast<UQuestStep>(Node);
+
+    // Block refuses, and Force Forward Activation doesn't change that. A running Step also publishes PROGRESS REFUSED, as it does
+    // when its own objective is turned away. An offered one has no progress to refuse yet, and neither does a Quest.
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag))
+    {
+        UE_LOG(LogSimpleQuestActivation, Warning,
+            TEXT("ResolveActiveQuest: '%s' refused - it is Blocked. Clear the block first; Force Forward Activation doesn't skip it."),
+            *QuestTag.ToString());
+        if (Step && FQuestLifecycleQuery::IsLive(WorldState, QuestTag))
+        {
+            FQuestObjectiveTriggerContext CallerContext;
+            static_cast<FQuestContextBase&>(CallerContext) = Event.Context;
+            AllowStepProgress(Step, EQuestProgressRequest::Completion, CallerContext);
+        }
+        return;
+    }
+
+    FQuestDeferredCompletion Completion;
+    Completion.OutcomeTag = Event.OutcomeTag;
+    Completion.Source = EQuestResolutionSource::External;
+    static_cast<FQuestContextBase&>(Completion.CallerParams) = Event.Context;
+
+    const TCHAR* HoldReason = Event.bForceForwardActivation ? nullptr : GetCompletionHoldReason(Node);
+    if (!HoldReason)
+    {
+        UE_LOG(LogSimpleQuestActivation, Log, TEXT("ResolveActiveQuest: '%s' completing now with outcome='%s' (forced=%d)"),
+            *QuestTag.ToString(), *Event.OutcomeTag.ToString(), Event.bForceForwardActivation ? 1 : 0);
+        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams);
+        return;
+    }
+
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("ResolveActiveQuest: '%s' - %s, holding the completion with outcome='%s'"),
+        *QuestTag.ToString(), HoldReason, *Event.OutcomeTag.ToString());
+
+    // The completion is accepted, so a Step's objective has no more work to do, as when it finishes with prerequisites unmet. A Quest
+    // is only ever held here while it waits for its Giver, so nothing inside it is running.
+    if (Step)
+    {
+        Step->InterruptObjective();
+        if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag)) return;   // the objective's own cleanup ended the Step
+    }
+
+    // Replaces any completion it already holds. Asked again straight away, because that cleanup can also be what meets the
+    // prerequisites.
+    DeferChainToNextNodes(Node, Completion);
+    TryFireDeferredCompletion(QuestTag);
+}
+
+void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, const FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams)
+{
+    const int32 Since = NoteEnded(QuestTag);   // first, because everything below can run game code
+
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    if (UQuestStep* Step = Cast<UQuestStep>(Node))
+    {
+        // An offered Step never started, so what activated it is still waiting for a start that isn't coming. Take it in here. The
+        // completion passes its origin chain on, and the Step's next activation must not find it.
+        if (FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag))
+        {
+            Step->ReceivedRuntimeContext = Step->PendingActivationContext;
+            Step->PendingActivationContext = FQuestObjectiveRuntimeContext{};
+        }
+
+        Step->InterruptObjective();
+        if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag)) return;   // the objective's own cleanup ended the Step
+    }
+    else
+    {
+        // A Quest that is forced to complete can still say Deactivated from an earlier run. Clear that first, so that finding it below
+        // can only mean something inside deactivated the Quest just now.
+        if (FQuestLifecycleQuery::IsDeactivated(WorldState, QuestTag))
+        {
+            RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Deactivated);
+        }
+
+        EndEverythingInside(QuestTag);
+        if (FQuestLifecycleQuery::IsDeactivated(WorldState, QuestTag))
+        {
+            UE_LOG(LogSimpleQuestActivation, Log,
+                TEXT("CompleteFromOutside: '%s' was deactivated by something inside it while that was being ended, so it doesn't complete."),
+                *QuestTag.ToString());
+            return;
+        }
+    }
+
+    // The same cleanup can end the run this quest is in, start a new game, or load a save. There is nothing left to complete then.
+    if (RunEndedSince(Since, Node, QuestTag)) return;
+
+    // Gone before the quest ends, or a completion it was holding would complete it a second time once its prerequisites are met.
+    DropDeferredCompletion(QuestTag);
+
+    // The questline that a Linked Questline places completes with it, and first, as it does when one of that questline's own exits
+    // is reached. A questline that was started on its own has no node, so this is all of its completion.
+    const FGameplayTag IdentityTag = Node ? Node->GetLinkedInnerIdentityTag() : QuestTag;
+    if (IdentityTag.IsValid())
+    {
+        FQuestGraphResolution Resolution;
+        Resolution.GraphTag = IdentityTag;
+        Resolution.OutcomeTag = OutcomeTag;
+        PublishGraphResolutions({ Resolution }, EQuestResolutionSource::External, CallerParams);
+    }
+
+    if (Node && !RunEndedSince(Since, Node))
+    {
+        ChainToNextNodes(Node, OutcomeTag, NAME_None, MintCascadeEventID(Node), CallerParams, EQuestResolutionSource::External);
+    }
+}
+
+void UQuestManagerSubsystem::EndEverythingInside(const FGameplayTag QuestTag)
+{
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    const TArray<UQuestNodeBase*> Inside = Node
+        ? GatherNodesInside(QuestTag)
+        : GatherRegisteredNodes(LiveGraphsByIdentity.FindRef(QuestTag).Get());
+
+    // The Quest counts as being ended too, so nothing inside can complete it through an exit or start it again in the meantime.
+    // EndLifecycles does the same for everything inside.
+    TSet<UQuestNodeBase*> Nodes = EndingNodes;
+    if (Node) Nodes.Add(Node);
+    TSet<FGameplayTag> Questlines = EndingQuestlines;
+    Questlines.Add(Node ? Node->GetLinkedInnerIdentityTag() : QuestTag);   // an invalid tag, from an ordinary Quest, matches nothing
+    const TGuardValue<TSet<UQuestNodeBase*>> NodesGuard(EndingNodes, Nodes);
+    const TGuardValue<TSet<FGameplayTag>> QuestlinesGuard(EndingQuestlines, Questlines);
+
+    FQuestRunTeardownTally Tally;
+    EndLifecycles(Inside, {}, true, Tally);
+
+    // The Quest's own loose ends. It may have been activated again and be waiting on a prerequisite, which would start it after it
+    // completes. A questline's Live was written when it started, so nothing clears it if nothing in it was active.
+    if (Node) Node->EndRun();
+    else      DeriveGraphLive(QuestTag);
+
+    UE_LOG(LogSimpleQuestActivation, Log,
+        TEXT("EndEverythingInside: '%s' - of %d node(s) inside, ended %d lifecycle(s), released %d objective(s), and disarmed %d waiting node(s)"),
+        *QuestTag.ToString(), Inside.Num(), Tally.EndedLifecycles, Tally.ReleasedObjectives, Tally.DisarmedNodes);
 }
 
 void UQuestManagerSubsystem::HandleQuestlineStartRequest(FGameplayTag Channel, const FQuestlineStartRequestEvent& Event)
@@ -3993,16 +4314,17 @@ void UQuestManagerSubsystem::CheckClassObjectives(FGameplayTag Channel, const FI
     }
 }
 
-void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestStep* Step, FGameplayTag OutcomeTag, FName PathIdentity)
+void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestNodeBase* Node, const FQuestDeferredCompletion& Completion)
 {
-    const FGameplayTag StepTag = Step->GetContextualTag();
-    DeferredCompletions.Add(StepTag, FQuestDeferredCompletion{ OutcomeTag, PathIdentity });
+    const FGameplayTag QuestTag = Node->GetContextualTag();
+    DropDeferredCompletion(QuestTag);   // the newest completion wins, and the prerequisites are listened to once
+    DeferredCompletions.Add(QuestTag, Completion);
 
     // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, and the one-way overload never hears it.
     // A completion held by the block alone has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
-    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(StepTag);
+    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(QuestTag);
     FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
-        Step->PrerequisiteExpression,
+        Node->PrerequisiteExpression,
         this,
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded,
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqRemoved,
@@ -4010,11 +4332,22 @@ void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestStep* Step, FGameplayTa
         &UQuestManagerSubsystem::OnDeferredCompletionPrereqEntryRecorded,
         Handles);
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("DeferChainToNextNodes: '%s' outcome='%s' path='%s' - subscribed to %d prereq channel(s)"),
-        *StepTag.ToString(),
-        *OutcomeTag.ToString(),
-        *PathIdentity.ToString(),
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("DeferChainToNextNodes: '%s' outcome='%s' path='%s' source=%s - subscribed to %d prereq channel(s)"),
+        *QuestTag.ToString(),
+        *Completion.OutcomeTag.ToString(),
+        *Completion.PathIdentity.ToString(),
+        Completion.Source == EQuestResolutionSource::External ? TEXT("External") : TEXT("Graph"),
         Handles.Num());
+}
+
+void UQuestManagerSubsystem::DropDeferredCompletion(const FGameplayTag StepTag)
+{
+    if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(StepTag))
+    {
+        FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, *Handles);
+        DeferredCompletionPrereqHandles.Remove(StepTag);
+    }
+    DeferredCompletions.Remove(StepTag);
 }
 
 void UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)
@@ -4049,22 +4382,27 @@ void UQuestManagerSubsystem::TryFireAllDeferredCompletions()
     }
 }
 
-const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestStep* Step) const
+const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestNodeBase* Node) const
 {
-    if (!Step) return nullptr;
+    if (!Node) return nullptr;
+    const FGameplayTag QuestTag = Node->GetContextualTag();
 
     // *** BLOCKED MEANS NO PROGRESS, COMPLETION INCLUDED. *** A Blocked Step's objective is refused before it can complete
-    // (AllowStepProgress), so this is about a completion the Step has already accepted: one that was waiting on prerequisites
-    // when the Step was Blocked. Its objective is done and can't try again, so the completion waits out the block too. Checked
+    // (AllowStepProgress), and so is Resolve Quest, so this is about a completion that was already accepted: one that was waiting
+    // on prerequisites when the quest was Blocked. Whatever asked for it won't ask again, so it waits out the block too. Checked
     // first so the log names the block, which only ClearBlocked lifts, rather than a prerequisite that may already be met.
-    if (FQuestLifecycleQuery::IsBlocked(WorldState, Step->GetContextualTag())) return TEXT("the Step is Blocked");
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag)) return TEXT("it is Blocked");
 
-    if (Step->PrerequisiteExpression.IsAlways()) return nullptr;
+    // A Step's prerequisites hold its completion for as long as it runs. A Quest's only decide whether it starts, so once it has
+    // started they hold nothing.
+    if (!Node->IsStepNode() && !FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag)) return nullptr;
+
+    if (Node->PrerequisiteExpression.IsAlways()) return nullptr;
 
     // Hold-aware: the plain Evaluate reads a held source's leaf as satisfied, which would release a completion a hold is
-    // keeping. Indeterminate means a leaf's source is held, so this Step's chain waits with it.
+    // keeping. Indeterminate means a leaf's source is held, so this quest's chain waits with it.
     const auto IsSourceHeld = [this](FGameplayTag Source) { return IsQuestAdvancementHeld(Source); };
-    switch (Step->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld))
+    switch (Node->PrerequisiteExpression.EvaluateWithHolds(WorldState, QuestStateSubsystem, IsSourceHeld))
     {
     case EPrereqTriState::Satisfied:     return nullptr;
     case EPrereqTriState::Indeterminate: return TEXT("prerequisites held for advancement");
@@ -4072,47 +4410,37 @@ const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestStep* S
     }
 }
 
-void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag StepTag)
+void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag QuestTag)
 {
-    // *** CHECK THE ENTRY FIRST. *** TryFireAllDeferredCompletions walks a snapshot of the held Steps, and firing one Step's
-    // chain can deactivate or resolve another, which drops that Step's held completion. Without this check the walk still
-    // reaches it, finds nothing to copy, and runs ChainToNextNodes with an empty outcome for a Step that already ended.
-    if (!DeferredCompletions.Contains(StepTag)) return;
+    // *** CHECK THE ENTRY FIRST. *** TryFireAllDeferredCompletions walks a snapshot of the held completions, and firing one can
+    // deactivate or resolve another quest, which drops that quest's held completion. Without this check the walk still reaches
+    // it, finds nothing to copy, and runs ChainToNextNodes with an empty outcome for a quest that already ended.
+    if (!DeferredCompletions.Contains(QuestTag)) return;
 
-    TObjectPtr<UQuestNodeBase>* NodePtr = LoadedNodeInstances.Find(StepTag.GetTagName());
-    if (!NodePtr) return;
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    if (!Node) return;
 
-    UQuestStep* Step = Cast<UQuestStep>(*NodePtr);
-    if (!Step) return;
-
-    // The same question HandleOnNodeCompleted asked. A leaf change or a released hold wakes every held Step, so most wakes
-    // end here with the completion still held.
-    if (const TCHAR* HoldReason = GetCompletionHoldReason(Step))
+    // The same question that was asked when it was held. A leaf change or a released hold wakes every held completion, so most
+    // wakes end here with this one still held.
+    if (const TCHAR* HoldReason = GetCompletionHoldReason(Node))
     {
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("TryFireDeferredCompletion: '%s' - still holding: %s"), *StepTag.ToString(), HoldReason);
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("TryFireDeferredCompletion: '%s' - still holding: %s"), *QuestTag.ToString(), HoldReason);
         return;
     }
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("TryFireDeferredCompletion: '%s' - nothing holds it now, resuming chain"), *StepTag.ToString());
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("TryFireDeferredCompletion: '%s' - nothing holds it now, resuming chain"), *QuestTag.ToString());
 
-    // Clean up subscriptions
-    if (TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>* Handles = DeferredCompletionPrereqHandles.Find(StepTag))
+    const FQuestDeferredCompletion Completion = DeferredCompletions.FindChecked(QuestTag);
+    DropDeferredCompletion(QuestTag);
+
+    if (Completion.Source == EQuestResolutionSource::External)
     {
-        FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, *Handles);
-        DeferredCompletionPrereqHandles.Remove(StepTag);
+        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams);
+        return;
     }
 
-    FQuestDeferredCompletion Pending;
-    DeferredCompletions.RemoveAndCopyValue(StepTag, Pending);
-
-    // Mint the cascade event ID at the deferred fire moment - that's when the gameplay event actually happens
-    // in player-perceptible time (the original completion was deferred until prereqs satisfied). Mirrors
-    // HandleOnNodeCompleted's minting pattern.
-    FOriginatingEventID OriginatingEventID;
-    OriginatingEventID.AuthoredNodeGuid = Step->GetAuthoredNodeGuid();
-    OriginatingEventID.ResolutionTimestamp = QuestNow();
-
-    ChainToNextNodes(Step, Pending.OutcomeTag, Pending.PathIdentity, OriginatingEventID);
+    // The event ID is minted now, not when the objective finished, because now is when the player sees the Step complete.
+    ChainToNextNodes(Node, Completion.OutcomeTag, Completion.PathIdentity, MintCascadeEventID(Node));
 }
 
 void UQuestManagerSubsystem::HandleGiverRegisteredEvent(FGameplayTag Channel, const FQuestGiverRegisteredEvent& Event)
@@ -4358,6 +4686,11 @@ void UQuestManagerSubsystem::SetQuestResolved(FGameplayTag QuestTag, FGameplayTa
     UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
     const bool bIsContainer = Node && Node->IsContainerNode();
 
+    // Before the ancestor walk below, which counts an offered Step as active. After it, an offered Step that completed without
+    // being given would leave its containers and its questline Live.
+    RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::PendingGiver);
+    UnfinishedRuns.Remove(QuestTag);
+
     if (!bIsContainer)
     {
         RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Live);
@@ -4371,7 +4704,6 @@ void UQuestManagerSubsystem::SetQuestResolved(FGameplayTag QuestTag, FGameplayTa
             DeriveAllAncestorContainersForStep(Cast<UQuestStep>(Node));
         }
     }
-    RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::PendingGiver);
 
     // Each SetQuestResolved call appends to the resolution registry (Layer 2 below) and bumps the WorldState
     // Completed fact's ref-count. Pre-multi-resolution this site guarded against double-add via an !IsCompleted
@@ -4454,6 +4786,21 @@ void UQuestManagerSubsystem::ClearQuestPendingGiver(FGameplayTag QuestTag)
     }
 }
 
+void UQuestManagerSubsystem::ReachExits(const UQuestNodeBase* Node, const int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& Forward)
+{
+    // Each of these publishes COMPLETED for whatever the exit belongs to, so the run is checked again before each one.
+    for (const FQuestGraphResolution& Exit : Questlines)
+    {
+        if (RunEndedSince(Since, Node)) return;
+        PublishGraphResolutions({ Exit }, EQuestResolutionSource::Graph, Forward);
+    }
+    for (const FQuestBoundaryCompletion& Exit : Quests)
+    {
+        if (RunEndedSince(Since, Node)) return;
+        FireWrapperBoundaryCompletion(Exit, OriginatingEventID, Forward);
+    }
+}
+
 void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(const FQuestBoundaryCompletion& BC, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward)
 {
     const FGameplayTag WrapperTag = UGameplayTagsManager::Get().RequestGameplayTag(BC.WrapperTagName, false);
@@ -4461,6 +4808,16 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(const FQuestBoundaryC
 
     if (UQuestNodeBase* WrapperNode = LoadedNodeInstances.FindRef(BC.WrapperTagName))
     {
+        // An objective's cleanup can reach one of the Quest's exits while the Quest is being ended. Whatever is ending it decides
+        // how it ends, so the exit doesn't complete it.
+        if (EndingNodes.Contains(WrapperNode))
+        {
+            UE_LOG(LogSimpleQuestActivation, Log,
+                TEXT("FireWrapperBoundaryCompletion: '%s' outcome='%s' ignored - the Quest is being ended, and whatever is ending it decides how."),
+                *WrapperTag.ToString(), *BC.OutcomeTag.ToString());
+            return;
+        }
+
         // Event-keyed dedupe gate: a single gameplay event (Step resolution → cascade → wrapper completion)
         // can reach the same wrapper through multiple paths under multi-tag fanout - e.g., both this
         // context's Listener and another context's Listener forwarding their BoundaryCompletions to this
@@ -4521,10 +4878,21 @@ void UQuestManagerSubsystem::PublishGraphResolutions(const TArray<FQuestGraphRes
     UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
     if (!StateSubsystem) return;
 
+    const int32 Since = EndingsSoFar;
     const double ResolutionTime = QuestNow();
     for (const FQuestGraphResolution& Resolution : Resolutions)
     {
-        if (!Resolution.GraphTag.IsValid() || !Resolution.OutcomeTag.IsValid()) continue;
+        // An Exit always has an outcome. Resolve Quest can be called without one, and then only the Any Outcome rewards are granted.
+        if (!Resolution.GraphTag.IsValid() || (!Resolution.OutcomeTag.IsValid() && Source == EQuestResolutionSource::Graph)) continue;
+
+        // An objective's cleanup can reach an Exit while its questline is being ended. Whatever is ending it decides how it ends.
+        if (EndingQuestlines.Contains(Resolution.GraphTag))
+        {
+            UE_LOG(LogSimpleQuestActivation, Log,
+                TEXT("PublishGraphResolutions: '%s' outcome='%s' ignored - the questline is being ended, and whatever is ending it decides how."),
+                *Resolution.GraphTag.ToString(), *Resolution.OutcomeTag.ToString());
+            continue;
+        }
 
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("PublishGraphResolutions: '%s' outcome='%s'"),
             *Resolution.GraphTag.ToString(),
@@ -4536,10 +4904,12 @@ void UQuestManagerSubsystem::PublishGraphResolutions(const TArray<FQuestGraphRes
         // unqueryable by path, so HasResolvedAtPath could answer for a Step but never for the questline holding it.
         const FName GraphPathIdentity = Resolution.OutcomeTag.GetTagName();
         StateSubsystem->RecordResolution(Resolution.GraphTag, Resolution.OutcomeTag, GraphPathIdentity, ResolutionTime, Source);
+        if (StateReplacedAt > Since) return;   // a subscriber to RESOLUTION RECORDED started a new game or loaded a save
 
         // WSV layer: Completed fact write at the asset identity. Asset identities aren't aliased in the
         // current compile model, but AddStateFactAcrossPerspectives handles single-canonical uniformly.
         AddStateFactAcrossPerspectives(Resolution.GraphTag, EQuestStateLeaf::Completed);
+        UnfinishedRuns.Remove(Resolution.GraphTag);
 
         // Per-run resettable mirror, on the same terms SetQuestResolved applies to a node: a resettable-scoped
         // resolution projects its path to a clearable fact so a replay reset can clear it and anything gated on the
@@ -4551,7 +4921,7 @@ void UQuestManagerSubsystem::PublishGraphResolutions(const TArray<FQuestGraphRes
         // stamp - asking the node here reads false for every questline in the project. Nor can the graph's authored
         // tri-state be read directly: Inherit is the common value and resolving it is a compile-time job.
         const UQuestlineGraph* ResolvedGraph = LiveGraphsByIdentity.FindRef(Resolution.GraphTag).Get();
-        if (ResolvedGraph && ResolvedGraph->IsCompiledResettableReplay())
+        if (ResolvedGraph && ResolvedGraph->IsCompiledResettableReplay() && !GraphPathIdentity.IsNone())
         {
             AddPathFactAcrossPerspectives(Resolution.GraphTag, GraphPathIdentity, CompleterContext.OriginatingEventID);
         }
@@ -4578,10 +4948,13 @@ void UQuestManagerSubsystem::PublishGraphResolutions(const TArray<FQuestGraphRes
         if (QuestSignalSubsystem && bStandaloneQuestline)
         {
             FQuestEventPayload Payload;
+            // Resolve Quest's caller may have passed details of its own. An Exit has none to add.
+            if (Source == EQuestResolutionSource::External) static_cast<FQuestContextBase&>(Payload) = CompleterContext;
             Payload.NodeInfo.QuestTag = Resolution.GraphTag;
             QuestSignalSubsystem->PublishMessage<FQuestEndedEvent>(
                 Resolution.GraphTag,
                 FQuestEndedEvent(Resolution.GraphTag, Resolution.OutcomeTag, Source, Payload));
+            if (StateReplacedAt > Since) return;
         }
         
         // Questline-level rewards: read the questline's compiled reward map by its identity tag and grant, for this

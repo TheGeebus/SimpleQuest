@@ -532,7 +532,10 @@ void UQuestStateSubsystem::RecordEntry(
 		QuestEntries.FindOrAdd(QuestTag).History.Num(),
 		EntryTime,
 		Sequence);
+}
 
+void UQuestStateSubsystem::PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime)
+{
 	// Broadcast on the destination quest's tag channel + each AssetScopedAliasTag + the incoming outcome tag.
 	// PrereqLeafSubscription consumers routed by Leaf_Entry listen here and trigger expression re-evaluation;
 	// designers can also subscribe directly for cascade-attribution audit / logging or to react when ANY quest

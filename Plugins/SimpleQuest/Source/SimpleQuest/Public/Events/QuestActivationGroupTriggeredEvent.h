@@ -12,7 +12,7 @@
 
 /**
  * Transient signal published by UActivationGroupSetterNode when its Activate input fires. The signal channel is the group's
- * gameplay tag itself — every UActivationGroupListenerNode subscribed to that group tag receives the signal regardless of
+ * gameplay tag itself - every UActivationGroupListenerNode subscribed to that group tag receives the signal regardless of
  * whether its containing wrapper is currently Live (Listeners subscribe at instance lifetime via OnRegisteredWithManager,
  * not at wrapper Activate, so the always-armed semantic holds across loop iterations and cross-graph boundaries).
  *
@@ -21,7 +21,7 @@
  *
  * Group is transparent to chain bookkeeping: Listener stamps OriginChain straight onto each NextNodesOnForward destination's
  * PendingActivationContext without appending its own tag. SourceTag is preserved as signal provenance for diagnostic logging
- * and designer-facing introspection only — not as a chain extension.
+ * and designer-facing introspection only - not as a chain extension.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
@@ -36,7 +36,7 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
         : GroupTag(InGroupTag), ForwardParams(InForwardParams), SourceTag(InSourceTag), OriginChain(InOriginChain),
           OriginatingEventID(InOriginatingEventID) {}
 
-    /** The group's gameplay tag — also the signal channel. */
+    /** The group's gameplay tag - also the signal channel. */
     UPROPERTY(BlueprintReadOnly)
     FGameplayTag GroupTag;
 
@@ -44,7 +44,7 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
     UPROPERTY(BlueprintReadOnly)
     FQuestObjectiveActivationParams ForwardParams;
 
-    /** Compiled ContextualTag of the upstream source whose outcome activated the Setter. Diagnostic / signal-provenance only — not chain-extended. */
+    /** Compiled ContextualTag of the upstream source whose outcome activated the Setter. Diagnostic / signal-provenance only - not chain-extended. */
     UPROPERTY(BlueprintReadOnly)
     FName SourceTag = NAME_None;
 
@@ -55,9 +55,12 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
     /**
      * Cascade event ID threaded transparently through the group (Listener doesn't mutate; just propagates onto
      * destinations). Mirrors the OriginChain duplication pattern: lives both inside ForwardParams AND as a first-
-     * class event field for designer BP introspection — designers reading the event payload see "what triggered
+     * class event field for designer BP introspection - designers reading the event payload see "what triggered
      * this group fire?" without reaching into ForwardParams.
-     */
-    UPROPERTY(BlueprintReadOnly)
-    FOriginatingEventID OriginatingEventID;
+	 */
+	UPROPERTY(BlueprintReadOnly)
+	FOriginatingEventID OriginatingEventID;
+
+	/** Internal: UQuestNodeBase::ActingSince of the Setter, so each Listener goes by the same moment. */
+	int32 Since = INDEX_NONE;
 };

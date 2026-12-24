@@ -602,15 +602,18 @@ private:
 	
     void UpdateQuestPrereqStatus(FGameplayTag QuestTag, const FQuestPrereqStatus& Status);
     void ClearQuestPrereqStatus(FGameplayTag QuestTag);
-    void RecordEntry(
-	    FGameplayTag QuestTag,
-	    FGameplayTag SourceQuestTag,
-	    FGameplayTag IncomingOutcomeTag,
-	    double EntryTime,
-	    EQuestActivationProvenance Provenance,
-	    const FQuestObjectiveActivationParams& ActivationParamsSnapshot,
-	    FName PathIdentity,
-	    const FOriginatingEventID& OriginatingEventID = {});
+	void RecordEntry(
+		FGameplayTag QuestTag,
+		FGameplayTag SourceQuestTag,
+		FGameplayTag IncomingOutcomeTag,
+		double EntryTime,
+		EQuestActivationProvenance Provenance,
+		const FQuestObjectiveActivationParams& ActivationParamsSnapshot,
+		FName PathIdentity,
+		const FOriginatingEventID& OriginatingEventID = {});
+
+	/** Publishes ENTRY RECORDED for a row RecordEntry wrote. Apart from it, because the row comes before the quest's first event. */
+	void PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime);
 
 	void RecordActivationRefusal(FGameplayTag QuestTag, EQuestActivationBlocker Reason, double RefusalTime);
 

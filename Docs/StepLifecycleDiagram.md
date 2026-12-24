@@ -100,9 +100,9 @@ subgraph calls[" "]
 direction LR
 subgraph active["<u>PENDING GIVER OR LIVE</u>"]
 direction LR
-deact[["Deactivate Quest"]]
-endrun[["End Questline Run"]]
-res[["Resolve Quest"]]
+deact>"Deactivate Quest"]
+endrun>"End Questline Run"]
+res>"Resolve Quest"]
 rb{"Blocked?"}
 rr(["<b>PROGRESS REFUSED</b><br/>if Live"])
 rh{{"held until<br/>prerequisites are met<br/>and not Blocked"}}
@@ -116,7 +116,7 @@ psf(["<b>PREREQUISITE<br/>STATUS FLIPPED</b>"])
 end
 subgraph untouched["<u>NOT YET ACTIVATED</u>"]
 direction LR
-res2[["Resolve Quest"]]
+res2>"Resolve Quest"]
 sh{{"outcome is stored<br/>until an activation<br/>arrives"}}
 act2(["<b>ACTIVATED</b>"])
 c3(["<b>COMPLETED</b>"])
@@ -124,8 +124,8 @@ forward3[/"Activations are forwarded<br/>through the graph<br/>by outcome"/]
 end
 subgraph anytime["<u>ANY TIME</u>"]
 direction LR
-setb[["Set Quest Blocked"]]
-clrb[["Clear Quest Blocked"]]
+setb>"Set Quest Blocked"]
+clrb>"Clear Quest Blocked"]
 bl(["<b>BLOCKED</b>"])
 ub(["<b>UNBLOCKED</b>"])
 end
@@ -168,6 +168,10 @@ style calls fill:none,stroke:none
 
 ***Hexagon*** - a gate, progress holds here until the named condition is met
 
-***Capsule*** - an event that fires:<br>
+***Flag*** - a call you make
+
+***Slanted Box*** - something happens in a Questline graph outside the Step
+
+***Capsule*** - an event that fires:
 - **Green:** something changed.
 - **Red:** a request was refused, and nothing changed.

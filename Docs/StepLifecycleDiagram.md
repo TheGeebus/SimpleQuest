@@ -79,6 +79,7 @@ dh --->|met| comp
 prog --> wait
 pr --> wait
 comp --> forward
+forward ~~~ room@{ shape: text, label: " <br/> <br/> <br/> " }
 
 classDef event fill:#d7f0df,stroke:#2e7d4f,color:#1b6b3a
 classDef refused fill:#fde2e1,stroke:#c0392b,color:#a32a1f

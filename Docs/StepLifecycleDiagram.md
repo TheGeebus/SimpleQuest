@@ -1,6 +1,6 @@
-﻿# Lifecycle of a Step
+# Lifecycle of a Step
 ```mermaid
-%%{init: {"themeCSS": ".event .label * { color: #1b6b3a !important; } .refused .label * { color: #a32a1f !important; } .hold .label * { color: #6b6414 !important; } .waiting .label * { color: #555555 !important; }"}}%%
+%%{init: {"layout": "dagre", "look": "classic", "flowchart": {"curve": "basis", "wrappingWidth": 200, "nodeSpacing": 50, "rankSpacing": 50, "padding": 15}, "themeCSS": ".event .label * { color: #1b6b3a !important; } .refused .label * { color: #a32a1f !important; } .hold .label * { color: #6b6414 !important; } .waiting .label * { color: #555555 !important; }"}}%%
 flowchart TD
     top@{ shape: text, label: " " }
 arrive[/"An activation reaches the Step"/]
@@ -93,7 +93,7 @@ class pending,live region
 ```
 ### CALLS
 ```mermaid
-%%{init: {"themeCSS": ".event .label * { color: #1b6b3a !important; } .refused .label * { color: #a32a1f !important; } .hold .label * { color: #6b6414 !important; } .waiting .label * { color: #555555 !important; }"}}%%
+%%{init: {"layout": "dagre", "look": "classic", "flowchart": {"curve": "basis", "wrappingWidth": 200, "nodeSpacing": 50, "rankSpacing": 50, "padding": 15}, "themeCSS": ".event .label * { color: #1b6b3a !important; } .refused .label * { color: #a32a1f !important; } .hold .label * { color: #6b6414 !important; } .waiting .label * { color: #555555 !important; }"}}%%
 flowchart TD
 subgraph calls[" "]
 direction LR

@@ -187,6 +187,7 @@ public:
 	static void Restore(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)               { M->RestoreQuestlineGraph(Graph); }
 	static FQuestAdvancementHold Hold(UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->HoldQuestAdvancement(Tag, TEXT("StepGateTest")); }
 	static void Release(UQuestManagerSubsystem* M, const FQuestAdvancementHold& Hold)    { M->ReleaseQuestAdvancement(Hold); }
+	static bool IsHeld(const UQuestManagerSubsystem* M, const FGameplayTag Tag)          { return M->IsQuestAdvancementHeld(Tag); }
 	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
 	static bool IsWatchingPrerequisites(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->EnablementWatches.Contains(Tag); }
 
@@ -3668,6 +3669,132 @@ bool FQuestStepGate_CallsActAtOnce::RunTest(const FString& Parameters)
 
 		TestTrue(*(Case + TEXT("the calls were made")), bRan);
 		TestTrue(*(Case + TEXT("a fact added right after Reset Quest State is still there")), F.WorldState->HasFact(TAG_StepGate_DoorOpen));
+	}
+	return true;
+}
+
+/**
+ * Force Forward Activation goes through a hold on the quest it completes: what comes next starts at once, whether the hold was there before
+ * the call or a subscriber to COMPLETED placed it. The hold stays on, and holds back everything else as before: what happens after that,
+ * the wires of a Quest that completes as a result, and the quest's own next completion if that one isn't forced.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ForceGoesThroughAHold,
+	"SimpleQuest.StepGate.ForceForwardActivationGoesThroughAHoldOnThatQuest", QuestStepGateTest::Flags)
+bool FQuestStepGate_ForceGoesThroughAHold::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bForced : { true, false })
+	{
+		for (const bool bHeldOnCompleted : { false, true })
+		{
+			for (const bool bHoldsAll : { false, true })
+			{
+				FChapterFixture F;
+				if (!F.Build(*this)) return false;
+				UQuestStepGateTestUtility* Reward = nullptr;
+				FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+				FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, Reward));
+				FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, TAG_StepGate_Source);
+				FQuestStepGateTestAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Gated);
+				F.Register();
+				if (!F.StartLive(*this, F.Chapter)) return false;
+				F.FollowByName({ TAG_StepGate_Chapter });
+
+				FQuestAdvancementHold Hold;
+				const FGameplayTag HeldTag = bHoldsAll ? TAG_StepGate_Questline : TAG_StepGate_Chapter;
+				const auto PlaceHold = [&F, &Hold, HeldTag]() { Hold = FQuestStepGateTestAccess::Hold(F.Manager, HeldTag); };
+				if (bHeldOnCompleted) { F.Listener->Answers.Add(TEXT("Chapter Ended"), PlaceHold); }
+				else                  { PlaceHold(); }
+
+				F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done, bForced);
+				const FString Case = FString::Printf(TEXT("%s, %s held %s: "), bForced ? TEXT("forced") : TEXT("not forced"),
+					bHoldsAll ? TEXT("the questline") : TEXT("Chapter"), bHeldOnCompleted ? TEXT("on its COMPLETED") : TEXT("before the call"));
+				TestTrue(*(Case + TEXT("Chapter completed")), F.IsCompleted(TAG_StepGate_Chapter));
+				TestTrue(*(Case + TEXT("Chapter is still on hold")), FQuestStepGateTestAccess::IsHeld(F.Manager, TAG_StepGate_Chapter));
+				TestEqual(*(Case + TEXT("times the reward it leads to was granted before the release")), Reward->TimesActivated, bForced ? 1 : 0);
+				const bool bSourceIsLive = F.IsLive(TAG_StepGate_Source);
+				TestTrue(*(Case + (bForced ? TEXT("Source, which it leads to, started before the release")
+					: TEXT("Source, which it leads to, waited for the release"))), bSourceIsLive == bForced);
+				if (bForced && bSourceIsLive)
+				{
+					if (!F.CompleteObjective(*this, F.Source)) return false;
+					TestTrue(*(Case + (bHoldsAll ? TEXT("Gated, which Source leads to, waited for the release")
+						: TEXT("Gated, which Source leads to, started before the release"))), F.IsLive(TAG_StepGate_Gated) != bHoldsAll);
+				}
+
+				FQuestStepGateTestAccess::Release(F.Manager, Hold);
+				TestEqual(*(Case + TEXT("times the reward was granted once it was released")), Reward->TimesActivated, 1);
+				TestTrue(*(Case + TEXT("the next Step is Live once it was released")), F.IsLive(bForced ? TAG_StepGate_Gated : TAG_StepGate_Source));
+			}
+		}
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Gated);
+		F.Register();
+		if (!F.StartLive(*this, F.Source)) return false;
+		FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Source);
+
+		F.Resolve(TAG_StepGate_Source, TAG_StepGate_Done, true);
+		TestTrue(TEXT("a Step: Gated, which it leads to, is Live before the release"), F.IsLive(TAG_StepGate_Gated));
+	}
+	{
+		// Inner is what is forced. Chapter only completes because Inner reached its exit, so the hold on Chapter still counts.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, TAG_StepGate_Source);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		const FQuestAdvancementHold Hold = FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Chapter);
+		F.Resolve(TAG_StepGate_Inner, TAG_StepGate_Done, true);
+		TestTrue(TEXT("forced from inside: Chapter completed"), F.IsCompleted(TAG_StepGate_Chapter));
+		TestFalse(TEXT("forced from inside: Source, which Chapter leads to, is Live before the release"), F.IsLive(TAG_StepGate_Source));
+		FQuestStepGateTestAccess::Release(F.Manager, Hold);
+		TestTrue(TEXT("forced from inside: Source is Live once it was released"), F.IsLive(TAG_StepGate_Source));
+	}
+	for (const bool bOnItsOwn : { false, true })
+	{
+		// Chapter runs twice under one hold. The second time it completes unforced, by Resolve Quest or on its own through Inner's exit.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestUtility* Reward = nullptr;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, Reward));
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		const FQuestAdvancementHold Hold = FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Chapter);
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done, true);
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		if (!bOnItsOwn) { F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done); }
+		else if (!F.CompleteObjective(*this, F.Inner)) return false;
+
+		const FString Case = bOnItsOwn ? TEXT("forced, then completed on its own: ") : TEXT("forced, then resolved without it: ");
+		TestEqual(*(Case + TEXT("times the reward was granted before the release")), Reward->TimesActivated, 1);
+		FQuestStepGateTestAccess::Release(F.Manager, Hold);
+		TestEqual(*(Case + TEXT("times the reward was granted once it was released")), Reward->TimesActivated, 2);
+	}
+	{
+		// What a hold was keeping back inside Chapter is gone once Chapter is resolved, forced or not.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestUtility* Reward = nullptr;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::WireOutcome(F.Inner, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Chapter, Reward));
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		const FQuestAdvancementHold Hold = FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Inner);
+		if (!F.CompleteObjective(*this, F.Inner)) return false;
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Other, true);
+		FQuestStepGateTestAccess::Release(F.Manager, Hold);
+		TestEqual(TEXT("held inside: times the reward was granted once it was released"), Reward->TimesActivated, 0);
 	}
 	return true;
 }

@@ -2480,7 +2480,13 @@ bool UQuestManagerSubsystem::ShouldHoldActivation(const UQuestNodeBase* Instance
         // Matching the destination as well is what made holding a chapter freeze the step the player was standing in
         // front of: correct by the rule, wrong by every intuition, and the wrong feature entirely. Refusing a player
         // is what Block is for.
-        if (!IncomingSourceTag.IsNone() && NodeMatchesHoldTag(SourceInstance, IncomingSourceTag, Pair.Value.QuestTag)) return true;
+        if (IncomingSourceTag.IsNone() || !NodeMatchesHoldTag(SourceInstance, IncomingSourceTag, Pair.Value.QuestTag)) continue;
+        if (IncomingSourceTag != ForcedThroughHolds) return true;
+
+        UE_LOG(LogSimpleQuestActivation, Log,
+            TEXT("ShouldHoldActivation: '%s' goes ahead through the hold on '%s' - '%s' was completed with Force Forward Activation"),
+            *NodeTagName.ToString(), *Pair.Value.QuestTag.ToString(), *IncomingSourceTag.ToString());
+        return false;
     }
     return false;
 }
@@ -3922,8 +3928,10 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
     if (!HoldReason)
     {
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("ResolveActiveQuest: '%s' completing now with outcome='%s' (forced=%d)"),
-            *QuestTag.ToString(), *Event.OutcomeTag.ToString(), Event.bForceForwardActivation ? 1 : 0);
-        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams);
+            *QuestTag.ToString(),
+            *Event.OutcomeTag.ToString(),
+            Event.bForceForwardActivation ? 1 : 0);
+        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams, Event.bForceForwardActivation);
         return;
     }
 
@@ -3944,7 +3952,7 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
     TryFireDeferredCompletion(QuestTag);
 }
 
-void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, const FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams)
+void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, const FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams, const bool bForced)
 {
     const int32 Since = NoteEnded(QuestTag);   // first, because everything below can run game code
 
@@ -4000,6 +4008,7 @@ void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, co
 
     if (Node && !RunEndedSince(Since, Node))
     {
+        const TGuardValue<FName> HoldGuard(ForcedThroughHolds, bForced ? Node->GetContextualTag().GetTagName() : FName());
         ChainToNextNodes(Node, OutcomeTag, NAME_None, MintCascadeEventID(Node), CallerParams, EQuestResolutionSource::External);
     }
 }
@@ -4435,7 +4444,7 @@ void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag QuestTag)
 
     if (Completion.Source == EQuestResolutionSource::External)
     {
-        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams);
+        CompleteFromOutside(QuestTag, Completion.OutcomeTag, Completion.CallerParams, false);   // a forced one never waits
         return;
     }
 

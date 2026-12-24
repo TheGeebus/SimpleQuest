@@ -237,21 +237,23 @@ paid.
   prerequisites are unmet, or those of a Quest still waiting for its Giver,
   the completion waits until they are met. A Blocked quest refuses and logs a
   Warning, and a running Step also publishes Progress Refused. A hold on the
-  quest still delays what comes next. Whatever a hold was keeping back inside
-  a resolved Quest is dropped, and releasing that hold later does nothing. A
-  linked questline's own tag now stands for the Linked Questline node that
-  places it, unless the questline is running on its own; if several nodes place
-  it, the call logs a Warning and does nothing. A quest that isn't active works
-  as before: the outcome is recorded, COMPLETED is published, and nothing
-  starts. **This is a breaking change if you counted on Resolve Quest leaving
-  the graph where it was.**
+  quest delays what comes next until it is released. Whatever a hold was
+  keeping back inside a resolved Quest is dropped, and releasing that hold
+  later does nothing. A linked questline's own tag now stands for the Linked
+  Questline node that places it, unless the questline is running on its own;
+  if several nodes place it, the call logs a Warning and does nothing. A quest
+  that isn't active works as before: the outcome is recorded, COMPLETED is
+  published, and nothing starts. **This is a breaking change if you counted on
+  Resolve Quest leaving the graph where it was.**
 
 - **Resolve Quest's Override Existing is now Force Forward Activation.** It is
   still off by default, and still lets a finished quest complete again. On an
-  active quest, it also completes without waiting for prerequisites. It
-  doesn't get past a block. **This is a breaking change if you used Override
-  Existing:** set the new pin instead. In C++, `bOverrideExisting` on
-  `FQuestResolveRequestEvent` is now `bForceForwardActivation`.
+  active quest, it also completes without waiting for prerequisites, and what
+  comes next starts at once, even if a hold is on that quest. The hold stays
+  on and still delays everything else. It doesn't get past a block. **This is
+  a breaking change if you used Override Existing:** set the new pin instead.
+  In C++, `bOverrideExisting` on `FQuestResolveRequestEvent` is now
+  `bForceForwardActivation`.
 
 - **`ChainToNextNodes` has a new last parameter.** It is an
   `EQuestResolutionSource`, and says whether the graph or an outside call

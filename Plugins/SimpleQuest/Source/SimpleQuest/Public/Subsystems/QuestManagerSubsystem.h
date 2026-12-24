@@ -528,6 +528,12 @@ private:
 	/** True while ReplayParkedActivations is draining, so a re-entrant hold placed mid-replay cannot recurse. */
 	bool bReplayingParkedActivations = false;
 
+	/**
+	 * The quest that Force Forward Activation is completing right now, or None. No hold keeps back what its outcome leads to. Holds still
+	 * keep back everything else, such as what a Quest leads to that completes because this one reached its exit.
+	 */
+	FName ForcedThroughHolds = NAME_None;
+
 	/** Would this activation be held? Cascade provenances only; see the hold API for the matching rules. */
 	bool ShouldHoldActivation(const UQuestNodeBase* Instance, FName NodeTagName, EQuestActivationProvenance Provenance, FName IncomingSourceTag) const;
 
@@ -1100,9 +1106,9 @@ private:
 
 	/**
 	 * Completes an active quest on behalf of a caller outside the graph, then runs what the outcome is wired to. A Step's objective
-	 * is interrupted first. Everything inside a Quest or a questline is ended first.
+	 * is interrupted first. Everything inside a Quest or a questline is ended first. If forced, what comes next goes through a hold.
 	 */
-	void CompleteFromOutside(FGameplayTag QuestTag, FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams);
+	void CompleteFromOutside(FGameplayTag QuestTag, FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams, bool bForced);
 
 	/** Ends everything inside a Quest or a questline that is about to complete, innermost first. The Quest itself publishes nothing here. */
 	void EndEverythingInside(FGameplayTag QuestTag);

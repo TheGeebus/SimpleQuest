@@ -521,6 +521,12 @@ cleared.
   Quest and questline around it stayed Live, though nothing in them was active
   any more. They no longer do.
 
+- **Nodes that show tags no longer flicker when the graph changes.** Set
+  Blocked, Clear Blocked, Deactivate Quest, Add Fact, Remove Fact, and Clear
+  Fact were drawn for a frame without their tags after every change to the
+  graph, then grew back to full size. They are now drawn at full size from
+  the start.
+
 ### Documentation
 
 - **The README is now a short introduction, and the reference moved to

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Nodes/Slate/SGraphNode_UtilityNode.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Nodes/Utility/QuestlineNode_UtilityBase.h"
 #include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
 #include "Nodes/Utility/QuestlineNode_SetBlocked.h"
@@ -328,11 +329,20 @@ void SGraphNode_UtilityNode::AddPin(const TSharedRef<SGraphPin>& PinToAdd)
 	}
 }
 
+/** Ticks a widget and everything in it once, in Geometry. */
+static void TickWithChildren(SWidget& Widget, const FGeometry& Geometry)
+{
+	if (Widget.GetCanTick()) Widget.Tick(Geometry, FSlateApplication::Get().GetCurrentTime(), 0.f);
+
+	FChildren* Children = Widget.GetChildren();
+	for (int32 i = 0; i < Children->Num(); ++i) TickWithChildren(Children->GetChildAt(i).Get(), Geometry);
+}
+
 TSharedRef<SWidget> SGraphNode_UtilityNode::CreateTagPickerWidget()
 {
 	FString FilterString = UtilityNode ? UtilityNode->GetTargetQuestTagsFilterString() : FString(TEXT("Quest"));
 
-	return SNew(SWrapBox).PreferredSize(200.f).Orientation(Orient_Horizontal)
+	const TSharedRef<SWidget> TagPicker = SNew(SWrapBox).PreferredSize(200.f).Orientation(Orient_Horizontal)
 		+ SWrapBox::Slot().Padding(8.f, 0.f, 2.f, 0.f).VAlign(VAlign_Center)
 		[
 			SNew(STextBlock)
@@ -354,6 +364,14 @@ TSharedRef<SWidget> SGraphNode_UtilityNode::CreateTagPickerWidget()
 				OnTargetTagsChanged(NewTags);
 			})
 		];
+
+	// The picker reads its tags when it is first measured, and makes a row for each one on its first tick. The graph rebuilds its
+	// nodes on every change and draws them right away, so without this the node is drawn small, then grows, which shows as a
+	// flicker. The geometry only has to be tall enough for every row to fit.
+	TagPicker->SlatePrepass(1.f);
+	TickWithChildren(TagPicker.Get(), FGeometry::MakeRoot(FVector2f(4096.f, 4096.f), FSlateLayoutTransform()));
+
+	return TagPicker;
 }
 
 TSharedRef<SWidget> SGraphNode_UtilityNode::CreateRewardSummaryWidget()

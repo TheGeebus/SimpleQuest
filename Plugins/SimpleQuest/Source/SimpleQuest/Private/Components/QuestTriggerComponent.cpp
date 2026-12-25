@@ -21,7 +21,7 @@ UQuestTriggerComponent::UQuestTriggerComponent()
 void UQuestTriggerComponent::PerformDeferredRegistration()
 {
     Super::PerformDeferredRegistration();
-    if (!SignalSubsystem) return;
+    if (!SignalSubsystem || !HasBegunPlay()) return;   // a handler told about a fact may have destroyed the owner
 
     for (const FGameplayTag& StepTag : StepTagsToTrigger)
     {
@@ -29,6 +29,8 @@ void UQuestTriggerComponent::PerformDeferredRegistration()
     }
     for (const FGameplayTag& StepTag : GetRegisteredStepTagsToTrigger())
     {
+        // A handler told about an earlier Step may have removed this one, or ended this component.
+        if (!SubscriptionHandlesByTag.Contains(StepTag)) continue;
         TriggerCatchUpForStep(StepTag);
     }
 }

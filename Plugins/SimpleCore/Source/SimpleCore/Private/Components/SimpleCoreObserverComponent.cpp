@@ -105,24 +105,25 @@ void USimpleCoreObserverComponent::RegisterFactObserver()
 
 	// Snapshot before iterating. Subscribing replays already-true facts straight into owner handlers, and one of
 	// those is free to call AddObservedFact or RemoveObservedFact - which would rehash the map under the loop.
-	TArray<TPair<FGameplayTag, FObservedFactSettings>> Entries;
-	Entries.Reserve(ObservedFacts.Num());
-	for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : ObservedFacts)
-	{
-		Entries.Add(Entry);
-	}
+	TArray<FGameplayTag> FactTags;
+	ObservedFacts.GenerateKeyArray(FactTags);
 
 	// Everything is released before anything subscribes. A fact is told once per handler, and every entry shares one, so on a
 	// second call an entry not yet released would count as having told what an overlapping one is about to.
-	for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : Entries)
+	for (const FGameplayTag& FactTag : FactTags)
 	{
-		UnregisterSingleObservedFact(Entry.Key);
+		UnregisterSingleObservedFact(FactTag);
 	}
-	for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : Entries)
+	for (const FGameplayTag& FactTag : FactTags)
 	{
-		RegisterSingleObservedFact(Entry.Key, Entry.Value);
+		// The entries before this one may have called a handler that ended this component, removed this entry, or added it again,
+		// which already registered it.
+		if (!bRegistered) break;
+		const FObservedFactSettings* Settings = ObservedFacts.Find(FactTag);
+		if (!Settings || SubscriptionHandlesByFact.Contains(FactTag)) continue;
+		RegisterSingleObservedFact(FactTag, FObservedFactSettings(*Settings));
 	}
-	UE_LOG(LogSimpleCore, Verbose, TEXT("FactObserver::Register: '%s' watching %d fact entries"), *GetPathName(), Entries.Num());
+	UE_LOG(LogSimpleCore, Verbose, TEXT("FactObserver::Register: '%s' watching %d fact entries"), *GetPathName(), ObservedFacts.Num());
 }
 
 void USimpleCoreObserverComponent::RegisterSingleObservedFact(const FGameplayTag& FactTag, const FObservedFactSettings& Settings)
@@ -138,29 +139,27 @@ void USimpleCoreObserverComponent::RegisterSingleObservedFact(const FGameplayTag
 	// its old settings and nothing holding its handle.
 	UnregisterSingleObservedFact(FactTag);
 
-	// Handles are collected locally rather than into the map. Subscribing catches up before it returns, an owner
-	// handler may add or remove entries from inside that replay, and a reference into the map would not survive it.
-	TArray<FDelegateHandle> NewHandles;
-	if (Settings.bObserveAdded)
-	{
-		// Also tells this component, and nobody else, every matching fact that is already true and that another entry
-		// hasn't told it.
-		NewHandles.Add(WorldState->SubscribeToFactAdded(FactTag, this, &USimpleCoreObserverComponent::HandleFactAdded, Settings.Routing));
-	}
-	if (Settings.bObserveRemoved)
-	{
-		NewHandles.Add(WorldState->SubscribeToFactRemoved(FactTag, this, &USimpleCoreObserverComponent::HandleFactRemoved, Settings.Routing));
-	}
-
-	if (!NewHandles.IsEmpty())
-	{
-		SubscriptionHandlesByFact.Add(FactTag, MoveTemp(NewHandles));
-	}
 	UE_LOG(LogSimpleCore, Verbose, TEXT("FactObserver::Subscribe: '%s' tag='%s' added=%s removed=%s routing=%d"),
 		*GetPathName(), *FactTag.ToString(),
 		Settings.bObserveAdded ? TEXT("yes") : TEXT("no"),
 		Settings.bObserveRemoved ? TEXT("yes") : TEXT("no"),
 		static_cast<int32>(Settings.Routing));
+
+	// Added comes last, because it calls owner handlers before it returns, and one of them may remove this entry, change it, or
+	// end this component. By then both handles are recorded, so each of those finds something to unsubscribe. A handler that
+	// removes the fact it is being told about hears that too.
+	if (Settings.bObserveRemoved)
+	{
+		const FDelegateHandle Handle = WorldState->SubscribeToFactRemoved(FactTag, this, &USimpleCoreObserverComponent::HandleFactRemoved, Settings.Routing);
+		SubscriptionHandlesByFact.FindOrAdd(FactTag).Add(Handle);
+	}
+	if (Settings.bObserveAdded)
+	{
+		// Also tells this component, and nobody else, every matching fact that is already true and that another entry
+		// hasn't told it.
+		FDelegateHandle& Handle = SubscriptionHandlesByFact.FindOrAdd(FactTag).AddDefaulted_GetRef();
+		WorldState->SubscribeToFactAdded(FactTag, this, &USimpleCoreObserverComponent::HandleFactAdded, Settings.Routing, &Handle);
+	}
 }
 
 void USimpleCoreObserverComponent::UnregisterSingleObservedFact(const FGameplayTag& FactTag)

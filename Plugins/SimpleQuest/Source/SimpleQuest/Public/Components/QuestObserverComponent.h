@@ -336,7 +336,13 @@ protected:
 	 * on purpose - see USimpleCoreObserverComponent::UnsubscribeHandlesForTag for why each surface keeps its own.
 	 */
 	TMap<FGameplayTag, TArray<FDelegateHandle>> SubscriptionHandlesByTag;
-	
+
+	/**
+	 * True once the observed tags have registered. Before that, AddObservedTag and RemoveObservedTag only change the list. Separate
+	 * from the base's bRegistered because the facts register first, and a handler told about one can already add or remove a tag.
+	 */
+	bool bQuestTagsRegistered = false;
+
 private:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest", meta=(Categories="SimpleQuest.Questline", AllowPrivateAccess=true))
 	TMap<FGameplayTag, FObservedQuestEventSettings> ObservedTags;

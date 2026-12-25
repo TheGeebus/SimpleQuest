@@ -42,7 +42,12 @@ class USignalDedupeTestListener : public UObject
 public:
 	/** Two handlers with identical signatures. Their SEPARATENESS is the thing under test: one object binding both is
 	 *  two genuine handlers and must be called twice, where one object binding ONE handler twice must be called once. */
-	void HandlerA(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsA; LastChannelA = MatchedChannel; }
+	void HandlerA(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event)
+	{
+		++CallsA;
+		LastChannelA = MatchedChannel;
+		if (OnA) { OnA(); }
+	}
 	void HandlerB(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsB; }
 
 	/** The two handler shapes that can be bound for more than one payload type: SubscribeRawMessage's, and the Blueprint
@@ -57,6 +62,9 @@ public:
 	int32 CallsRaw = 0;
 	int32 CallsDynamic = 0;
 	FGameplayTag LastChannelA;
+
+	/** Runs inside HandlerA, for a handler that subscribes something while an event is going out. */
+	TFunction<void()> OnA;
 };
 
 /** Writes down every fact it is told about, through each of the three ways a fact handler can be bound. */
@@ -82,12 +90,17 @@ public:
 	UFUNCTION()
 	void HandleObservedFact(FGameplayTag FactTag, bool bCatchUp) { Record(FactTag, bCatchUp); }
 
+	/** For the Observer component's On Fact Removed. */
+	UFUNCTION()
+	void HandleObservedFactRemoved(FGameplayTag FactTag) { ToldRemoved.Add(FactTag); }
+
 	int32 TimesTold(const FGameplayTag& FactTag) const
 	{
 		return Told.FilterByPredicate([&FactTag](const FGameplayTag& Tag) { return Tag == FactTag; }).Num();
 	}
 
 	TArray<FGameplayTag> Told;
+	TArray<FGameplayTag> ToldRemoved;
 	int32 CatchUps = 0;
 	int32 CallsToo = 0;
 

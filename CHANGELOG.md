@@ -562,7 +562,30 @@ event pins had fired since 0.8.1.
 
 - **A handler that changes facts while catching up hears about it.** A fact it
   added under the tag it was subscribing to never reached it, and a fact it
-  removed could still be reported as true.
+  removed could still be reported as true. A Simple Core Observer also missed
+  On Fact Removed for it.
+
+- **A handler can stop watching a fact while it's being caught up.** A Simple
+  Core Observer entry removed from inside its own catch-up went on watching. So
+  did a later entry in the list, and an entry added again with new settings
+  kept its old ones as well.
+
+- **The same now goes for quest tags.** A Quest Observer entry that a handler
+  removed, or added again, while an earlier one was catching up was registered
+  anyway. An entry changed inside its own catch-up was told about some quests
+  twice, and so was a tag added from On Fact Added while the component was
+  still starting up. Register Quest Observer, called again from a Blueprint
+  child, now replaces what it registered before.
+
+- **An actor destroyed while one of its components catches up hears nothing
+  more.** "If this quest is already finished, destroy me" destroyed the actor,
+  but its Quest Observer went on to the next tag, and its Quest Trigger to the
+  next Step. An actor destroyed from On Fact Added still had its Observer,
+  Trigger, and Giver start listening for quests.
+
+- **A handler that subscribes while an event is going out isn't called for that
+  event.** It was, if it subscribed to a tag further up, and it could be told
+  twice about the same fact.
 
 - **SimpleCore can be packaged on its own.** Unreal's plugin packaging stopped
   on properties without a category and on two missing includes.

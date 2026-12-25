@@ -123,13 +123,17 @@ public:
 
 	/**
 	 * Runtime: start watching a fact tag, or update an already-watched tag's settings. Once this component has
-	 * registered, the tag subscribes and catches up immediately; before that, the entry is picked up by registration.
+	 * registered, the tag subscribes and catches up immediately, on whatever another entry hasn't already told this
+	 * component; before that, the entry is picked up by registration.
 	 * Safe to call repeatedly for the same tag - it refreshes rather than double-subscribing.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Facts")
 	void AddObservedFact(FGameplayTag FactTag, FObservedFactSettings Settings);
 
-	/** Runtime: stop watching a fact tag. Unsubscribes by stored handle. No-op for a tag that is not being watched. */
+	/**
+	 * Runtime: stop watching a fact tag. Unsubscribes by stored handle. No-op for a tag that is not being watched. Works from
+	 * inside On Fact Added too, catch-up included: nothing more is delivered for the entry.
+	 */
 	UFUNCTION(BlueprintCallable, Category="Facts")
 	void RemoveObservedFact(FGameplayTag FactTag);
 
@@ -143,7 +147,8 @@ protected:
 	 * Registration. Deferred to the tick after BeginPlay, so the owning actor finishes its own initialization - its
 	 * Event BeginPlay, where it creates state and binds these delegates - before anything reaches this component. Deferred
 	 * further while the world state is still being filled (a readiness hold), so catch-up replays the complete store
-	 * rather than an empty one. Virtual so a subclass can chain its own registration through Super.
+	 * rather than an empty one. Virtual so a subclass can chain its own registration through Super. Super catches up on
+	 * facts, and a handler it calls may destroy the owner, so check HasBegunPlay before registering anything after it.
 	 */
 	virtual void PerformDeferredRegistration();
 

@@ -312,6 +312,18 @@ namespace
 		{
 			return WorldState->SubscribeToFactAdded(Tag, Who ? Who : Listener.Get(), &UFactCatchUpTestListener::HandleFact);
 		}
+
+		/** An Observer component that tells the fixture's listener. Its actor has begun play, and it hasn't registered yet. */
+		USimpleCoreObserverComponent* MakeObserver() const
+		{
+			AActor* Owner = GameInstance->GetWorld()->SpawnActor<AActor>();
+			USimpleCoreObserverComponent* Observer = NewObject<USimpleCoreObserverComponent>(Owner);
+			Observer->RegisterComponent();
+			Observer->OnFactAdded.AddDynamic(Listener.Get(), &UFactCatchUpTestListener::HandleObservedFact);
+			Observer->OnFactRemoved.AddDynamic(Listener.Get(), &UFactCatchUpTestListener::HandleObservedFactRemoved);
+			Owner->DispatchBeginPlay();   // finds the bus; registration itself waits a tick that never comes here
+			return Observer;
+		}
 	};
 }
 
@@ -463,6 +475,241 @@ bool FWorldStateCatchUp_ObserverEntriesCatchUpOnce::RunTest(const FString& Param
 
 	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
 	TestEqual(TEXT("times told about a fact added live"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// "Tell me once, then stop." A handler may drop the very subscription it is being caught up through, and that
+// is the end of it: nothing more from the catch-up, and nothing live.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_UnsubscribingEndsTheCatchUp,
+	"SimpleCore.WorldState.CatchUp.UnsubscribingEndsTheCatchUp", CatchUpTestFlags)
+bool FWorldStateCatchUp_UnsubscribingEndsTheCatchUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	Fixture.Listener->OnTold = [&Fixture](const FGameplayTag)
+	{
+		Fixture.Signals->UnsubscribeFromChannel(TAG_CatchUpFixture_Root, Fixture.Listener.Get());
+	};
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	TestEqual(TEXT("facts told"), Fixture.Listener->Told.Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_ObserverEntryRemovesItself,
+	"SimpleCore.WorldState.CatchUp.ObserverEntryRemovesItself", CatchUpTestFlags)
+bool FWorldStateCatchUp_ObserverEntryRemovesItself::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+	Observer->AddObservedFact(TAG_CatchUpFixture_Root, FObservedFactSettings());
+	Fixture.Listener->OnTold = [Observer](const FGameplayTag) { Observer->RemoveObservedFact(TAG_CatchUpFixture_Root); };
+	Observer->RegisterFactObserver();
+	TestEqual(TEXT("facts told by the catch-up"), Fixture.Listener->Told.Num(), 1);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("facts told once a new one was added"), Fixture.Listener->Told.Num(), 1);
+	TestEqual(TEXT("removals told"), Fixture.Listener->ToldRemoved.Num(), 0);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Registration takes the entries one at a time, and catching up on one can call a handler that edits the list.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_ObserverListChangesDuringCatchUp,
+	"SimpleCore.WorldState.CatchUp.ObserverListChangesDuringCatchUp", CatchUpTestFlags)
+bool FWorldStateCatchUp_ObserverListChangesDuringCatchUp::RunTest(const FString& Parameters)
+{
+	{
+		FLiveCatchUpFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+		USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+		Observer->AddObservedFact(TAG_CatchUpFixture_Alpha, FObservedFactSettings());
+		Observer->AddObservedFact(TAG_CatchUpFixture_Unrelated, FObservedFactSettings());
+		Fixture.Listener->OnTold = [Observer](const FGameplayTag) { Observer->RemoveObservedFact(TAG_CatchUpFixture_Unrelated); };
+		Observer->RegisterFactObserver();
+		TestEqual(TEXT("a later entry, removed: times told"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Unrelated), 0);
+	}
+	{
+		FLiveCatchUpFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+		USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+		Observer->AddObservedFact(TAG_CatchUpFixture_Alpha, FObservedFactSettings());
+		Observer->AddObservedFact(TAG_CatchUpFixture_Unrelated, FObservedFactSettings());
+		Fixture.Listener->OnTold = [Observer](const FGameplayTag FactTag)
+		{
+			if (FactTag == TAG_CatchUpFixture_Alpha) { Observer->AddObservedFact(TAG_CatchUpFixture_Unrelated, FObservedFactSettings()); }
+		};
+		Observer->RegisterFactObserver();
+		TestEqual(TEXT("a later entry, added again: times told"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Unrelated), 1);
+	}
+	{
+		FLiveCatchUpFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+		Observer->AddObservedFact(TAG_CatchUpFixture_Root, FObservedFactSettings());
+		Fixture.Listener->OnTold = [Observer](const FGameplayTag)
+		{
+			FObservedFactSettings ExactOnly;
+			ExactOnly.Routing = ESignalRoutingMode::ExactMatch;
+			Observer->AddObservedFact(TAG_CatchUpFixture_Root, ExactOnly);
+		};
+		Observer->RegisterFactObserver();
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+		TestEqual(TEXT("its own entry, narrowed to the exact tag: times told about a fact below it"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 0);
+	}
+	{
+		FLiveCatchUpFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+		Observer->AddObservedFact(TAG_CatchUpFixture_Alpha, FObservedFactSettings());
+		Fixture.Listener->OnTold = [&Fixture](const FGameplayTag) { Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha); };
+		Observer->RegisterFactObserver();
+		TestEqual(TEXT("the fact itself, removed: times told it was removed"), Fixture.Listener->ToldRemoved.Num(), 1);
+	}
+	{
+		FLiveCatchUpFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+		USimpleCoreObserverComponent* Observer = Fixture.MakeObserver();
+		Observer->AddObservedFact(TAG_CatchUpFixture_Alpha, FObservedFactSettings());
+		Observer->AddObservedFact(TAG_CatchUpFixture_Unrelated, FObservedFactSettings());
+		Observer->GetOwner()->PostInitializeComponents();   // this world never does it, and without it the actor's end of play is skipped
+		Fixture.Listener->OnTold = [Observer](const FGameplayTag) { Observer->GetOwner()->RouteEndPlay(EEndPlayReason::RemovedFromWorld); };
+		Observer->RegisterFactObserver();
+		Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+		TestEqual(TEXT("the component, ended: facts told"), Fixture.Listener->Told.Num(), 1);
+		TestEqual(TEXT("the component, ended: removals told"), Fixture.Listener->ToldRemoved.Num(), 0);
+	}
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A fact is already stored while its event goes out, so a subscription made in the middle finds it by
+// catching up. The event may still be on its way to that tag, and must not tell the handler again.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_SubscribingWhileAFactGoesOut,
+	"SimpleCore.WorldState.CatchUp.SubscribingWhileAFactGoesOut", CatchUpTestFlags)
+bool FWorldStateCatchUp_SubscribingWhileAFactGoesOut::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	TStrongObjectPtr<UFactCatchUpTestListener> Newcomer(NewObject<UFactCatchUpTestListener>());
+	Fixture.Listener->OnTold = [&Fixture, &Newcomer](const FGameplayTag) { Fixture.Watch(TAG_CatchUpFixture_Root, Newcomer.Get()); };
+	Fixture.Watch(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("times told"), Newcomer->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("times told by catching up"), Newcomer->CatchUps, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Loading replaces every fact, so an event still waiting to go out is dropped. Its fact may be in the save as
+// well, and then nobody has been told about it. Subscribing again has to.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_LoadingDuringAChangeStillCatchesUp,
+	"SimpleCore.WorldState.CatchUp.LoadingDuringAChangeStillCatchesUp", CatchUpTestFlags)
+bool FWorldStateCatchUp_LoadingDuringAChangeStillCatchesUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	{
+		const FScopedFactChanges Together(Fixture.WorldState);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		const TMap<FGameplayTag, int32> Saved = Fixture.WorldState->GetAllFacts();
+		Fixture.WorldState->RestoreFacts(Saved);
+	}
+	TestEqual(TEXT("times told by the load"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 0);
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	TestEqual(TEXT("times told after subscribing again"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Several changes made as one. Inside an FScopedFactChanges the facts change at once and nobody is told; when
+// the outermost one ends, the events go out in the order the changes were made.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateChanges_ScopePublishesWhenItEnds,
+	"SimpleCore.WorldState.Changes.ScopePublishesWhenItEnds", CatchUpTestFlags)
+bool FWorldStateChanges_ScopePublishesWhenItEnds::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	bool bOldFactStillThere = false;
+	Fixture.Listener->OnTold = [&Fixture, &bOldFactStillThere](const FGameplayTag FactTag)
+	{
+		bOldFactStillThere |= Fixture.WorldState->HasFact(TAG_CatchUpFixture_Unrelated);
+		if (FactTag == TAG_CatchUpFixture_Bravo) { Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep); }
+	};
+	int32 Refreshes = 0;
+	const FDelegateHandle Refresh = Fixture.WorldState->OnAnyFactChanged.AddLambda([&Refreshes]() { ++Refreshes; });
+	{
+		const FScopedFactChanges Outer(Fixture.WorldState);
+		{
+			const FScopedFactChanges Inner(Fixture.WorldState);
+			Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+			Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		}
+		TestEqual(TEXT("facts told when the inner scope ends"), Fixture.Listener->Told.Num(), 0);
+		TestTrue(TEXT("the store has the new fact already"), Fixture.WorldState->HasFact(TAG_CatchUpFixture_Alpha));
+		Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Unrelated);
+		TestEqual(TEXT("refreshes inside the scope"), Refreshes, 0);
+	}
+	Fixture.WorldState->OnAnyFactChanged.Remove(Refresh);
+
+	// Deep was added by the handler that was told about Bravo, so it is the last change made.
+	const TArray<FGameplayTag> InOrder = { TAG_CatchUpFixture_Bravo, TAG_CatchUpFixture_Alpha, TAG_CatchUpFixture_Deep };
+	TestTrue(TEXT("facts told in the order they were added"), Fixture.Listener->Told == InOrder);
+	TestFalse(TEXT("a handler found the old fact still there"), bOldFactStillThere);
+	TestEqual(TEXT("refreshes"), Refreshes, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateChanges_SubscribingInsideAScope,
+	"SimpleCore.WorldState.Changes.SubscribingInsideAScope", CatchUpTestFlags)
+bool FWorldStateChanges_SubscribingInsideAScope::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	{
+		const FScopedFactChanges Together(Fixture.WorldState);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		Fixture.Watch(TAG_CatchUpFixture_Root);
+		TestEqual(TEXT("times told about the older fact by the subscribe call"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Bravo), 1);
+		TestEqual(TEXT("times told about the new one before the scope ends"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 0);
+	}
+	TestEqual(TEXT("times told about the new one"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("deliveries marked as catch-up"), Fixture.Listener->CatchUps, 1);
 	return true;
 }
 

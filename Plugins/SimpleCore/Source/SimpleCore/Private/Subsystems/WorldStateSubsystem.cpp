@@ -160,11 +160,13 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAddedDynamic(const FGamepla
 		[&](const FGameplayTag FactTag)
 		{
 			Delegate.ExecuteIfBound(FactTag, FInstancedStruct::Make<FWorldStateFactAddedEvent>(FWorldStateFactAddedEvent(FactTag, true)));
-		});
+		},
+		nullptr);
 }
 
 FDelegateHandle UWorldStateSubsystem::SubscribeWithCatchUp(const FGameplayTag Channel, const ESignalRoutingMode Routing, const UObject* Listener,
-	const uint64 HandlerKey, const TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, const TFunctionRef<void(FGameplayTag)> Tell)
+	const uint64 HandlerKey, const TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, const TFunctionRef<void(FGameplayTag)> Tell,
+	FDelegateHandle* OutHandle)
 {
 	USignalSubsystem* Signals = GetSignalSubsystem();
 	if (!Signals || !Listener || !Channel.IsValid()) return FDelegateHandle();
@@ -186,11 +188,12 @@ FDelegateHandle UWorldStateSubsystem::SubscribeWithCatchUp(const FGameplayTag Ch
 	// it adds reaches it live, and a fact it removes is no longer true when its turn comes.
 	const FDelegateHandle Handle = Subscribe(*Signals);
 	Signals->MarkCaughtUp(Channel, Handle);
+	if (OutHandle) { *OutHandle = Handle; }
 
-	const TWeakObjectPtr<const UObject> WeakListener(Listener);
 	for (const FGameplayTag& FactTag : ToTell)
 	{
-		if (!WeakListener.IsValid()) break;
+		// The last delivery may have unsubscribed the handler, or destroyed its object. That ends the catch-up as well.
+		if (!Signals->IsSubscribed(Channel, Handle)) break;
 		if (HasFact(FactTag)) { Tell(FactTag); }
 	}
 
@@ -203,16 +206,21 @@ void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts
 {
 	const TMap<FGameplayTag, int32> Before = WorldFacts;
 	WorldFacts = InFacts;
-	UnpublishedChanges.Reset();
 
-	// Nothing is published here, so whoever is subscribed hasn't been told about the facts that just became true.
+	// Nothing is published here, so whoever is subscribed hasn't been told about the facts that just became true. Nor about one
+	// added a moment ago, if its event was still waiting to go out: that event is dropped below.
 	if (USignalSubsystem* Signals = GetSignalSubsystem())
 	{
+		for (const FUnpublishedChange& Change : UnpublishedChanges)
+		{
+			if (Change.bAdded) { Signals->ClearCaughtUpOn(Change.Tag); }
+		}
 		for (const TPair<FGameplayTag, int32>& Fact : WorldFacts)
 		{
 			if (Fact.Value > 0 && Before.FindRef(Fact.Key) <= 0) { Signals->ClearCaughtUpOn(Fact.Key); }
 		}
 	}
+	UnpublishedChanges.Reset();
 	OnAnyFactChanged.Broadcast();
 }
 

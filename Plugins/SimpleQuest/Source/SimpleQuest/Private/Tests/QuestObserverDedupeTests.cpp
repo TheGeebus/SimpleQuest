@@ -3,9 +3,15 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
+#include "TimerManager.h"
+#include "Components/QuestGiverComponent.h"
 #include "Components/QuestObserverComponent.h"
+#include "Components/QuestTriggerComponent.h"
 #include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Subsystems/QuestStateSubsystem.h"
@@ -13,13 +19,14 @@
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Tests/QuestObserverDedupeTestTypes.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
 
 /**
  * A parent and two children, plus the lifecycle facts a reconstruction reads. The state tags have to be registered too:
- * catch-up asks the tag manager for them by name, and an unregistered name comes back invalid. FObsFixture registers all
- * five for each test, so outside a test none of them exist and no project's tag pickers list them.
+ * catch-up asks the tag manager for them by name, and an unregistered name comes back invalid. Each fixture registers all
+ * of them for each test, so outside a test none of them exist and no project's tag pickers list them.
  */
 namespace
 {
@@ -28,6 +35,10 @@ namespace
 	FGameplayTag TAG_ObsFixture_Sibling;
 	FGameplayTag TAG_ObsFixture_ChildStarted;
 	FGameplayTag TAG_ObsFixture_ChildLive;
+	FGameplayTag TAG_ObsFixture_ChildPendingGiver;
+	FGameplayTag TAG_ObsFixture_SiblingStarted;
+	FGameplayTag TAG_ObsFixture_SiblingLive;
+	FGameplayTag TAG_ObsFixture_Fact;
 
 	struct FObsFixtureTags : FScopedFixtureGameplayTags
 	{
@@ -36,7 +47,11 @@ namespace
 			{ TAG_ObsFixture_Child,        TEXT("SimpleQuest.Questline.ObsFixture.Child") },
 			{ TAG_ObsFixture_Sibling,      TEXT("SimpleQuest.Questline.ObsFixture.Sibling") },
 			{ TAG_ObsFixture_ChildStarted, TEXT("SimpleQuest.State.ObsFixture.Child.Started") },
-			{ TAG_ObsFixture_ChildLive,    TEXT("SimpleQuest.State.ObsFixture.Child.Live") } })
+			{ TAG_ObsFixture_ChildLive,    TEXT("SimpleQuest.State.ObsFixture.Child.Live") },
+			{ TAG_ObsFixture_ChildPendingGiver, TEXT("SimpleQuest.State.ObsFixture.Child.PendingGiver") },
+			{ TAG_ObsFixture_SiblingStarted, TEXT("SimpleQuest.State.ObsFixture.Sibling.Started") },
+			{ TAG_ObsFixture_SiblingLive,  TEXT("SimpleQuest.State.ObsFixture.Sibling.Live") },
+			{ TAG_ObsFixture_Fact,         TEXT("SimpleQuest.ObsFixtureFact") } })
 		{
 		}
 	};
@@ -110,6 +125,94 @@ namespace
 			Descendant.bObserveStarted = true;
 
 			return { { TAG_ObsFixture_Root, Ancestor }, { TAG_ObsFixture_Child, Descendant } };
+		}
+	};
+
+	/**
+	 * A real game instance and world, so a component registers the way it does in a game: its actor begins play, and it registers
+	 * and catches up on the next tick. Child and Sibling have both started, so both have something to catch up on.
+	 */
+	struct FLiveObsFixture
+	{
+		FObsFixtureTags Tags;   // first, so the tags exist before anything else in the fixture is built
+		TStrongObjectPtr<UGameInstance> GameInstance;
+		TStrongObjectPtr<UQuestObserverDedupeSink> Sink;
+		USignalSubsystem* Signals = nullptr;
+		UWorldStateSubsystem* WorldState = nullptr;
+		AActor* Owner = nullptr;
+
+		FLiveObsFixture()
+			: GameInstance(NewObject<UGameInstance>(GEngine, UGameInstance::StaticClass()))
+			, Sink(NewObject<UQuestObserverDedupeSink>())
+		{
+			GameInstance->InitializeStandalone();
+			Signals = GameInstance->GetSubsystem<USignalSubsystem>();
+			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			Owner = GameInstance->GetWorld()->SpawnActor<AActor>();
+			UQuestStateSubsystem* QuestState = GameInstance->GetSubsystem<UQuestStateSubsystem>();
+			if (!IsValid() || !QuestState) return;
+
+			for (const FGameplayTag& Tag : { TAG_ObsFixture_Root, TAG_ObsFixture_Child, TAG_ObsFixture_Sibling })
+			{
+				FQuestObserverDedupeTestAccess::KnowTag(QuestState, Tag);
+			}
+			for (const FGameplayTag& Fact : { TAG_ObsFixture_ChildStarted, TAG_ObsFixture_ChildLive, TAG_ObsFixture_SiblingStarted,
+				TAG_ObsFixture_SiblingLive, TAG_ObsFixture_Fact })
+			{
+				WorldState->AddFact(Fact);
+			}
+		}
+
+		~FLiveObsFixture()
+		{
+			UWorld* World = GameInstance->GetWorld();
+			GameInstance->Shutdown();
+			if (World)
+			{
+				GEngine->DestroyWorldContext(World);
+				World->DestroyWorld(false);
+			}
+		}
+
+		bool IsValid() const { return Signals && WorldState && Owner; }
+
+		/** An Observer, Giver, or Trigger that also watches the fixture's fact, reporting to the sink. */
+		template<typename ComponentType>
+		ComponentType* Add() const
+		{
+			ComponentType* Component = NewObject<ComponentType>(Owner);
+			Component->RegisterComponent();
+			Component->OnFactAdded.AddDynamic(Sink.Get(), &UQuestObserverDedupeSink::OnFact);
+			Component->AddObservedFact(TAG_ObsFixture_Fact, FObservedFactSettings());
+			return Component;
+		}
+
+		UQuestObserverComponent* AddObserver() const
+		{
+			UQuestObserverComponent* Observer = Add<UQuestObserverComponent>();
+			Observer->OnAnyQuestEvent.AddDynamic(Sink.Get(), &UQuestObserverDedupeSink::OnAny);
+			return Observer;
+		}
+
+		/** Begins play, then runs the next-tick timer that registers the component. Once per fixture: a timer manager ticks once a frame. */
+		void Play() const
+		{
+			Owner->PostInitializeComponents();   // this world never does it, and without it the actor's end of play is skipped
+			Owner->DispatchBeginPlay();
+			GameInstance->GetTimerManager().Tick(0.1f);
+		}
+
+		void PublishStarted(const FGameplayTag Tag) const
+		{
+			Signals->PublishMessage<FQuestStartedEvent>(Tag, FQuestStartedEvent(Tag, FQuestEventPayload(), nullptr));
+		}
+
+		/** The default events, STARTED among them. */
+		static FObservedQuestEventSettings WithRouting(const ESignalRoutingMode Routing = FSignalRoutingDefaults::ExactOnly)
+		{
+			FObservedQuestEventSettings Settings;
+			Settings.Routing = Routing;
+			return Settings;
 		}
 	};
 }
@@ -234,6 +337,169 @@ bool FQuestObserver_ReportsPrerequisiteStatusFlipped::RunTest(const FString& Par
 		Fixture.Sink->CountFor(TAG_ObsFixture_Child, EQuestLifecycleEventType::PrerequisiteStatusFlipped), 1);
 	TestEqual(TEXT("reports for the tag left on its defaults"),
 		Fixture.Sink->CountFor(TAG_ObsFixture_Sibling, EQuestLifecycleEventType::PrerequisiteStatusFlipped), 0);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Registration takes the observed tags one at a time, and catching up on one can call a handler that edits the
+// list. Which of two tags goes first isn't promised, so each handler here acts on whichever one it wasn't told about.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserverRegistration_ListChangesDuringCatchUp,
+	"SimpleQuest.Observer.Registration.ListChangesDuringCatchUp", ObsTestFlags)
+bool FQuestObserverRegistration_ListChangesDuringCatchUp::RunTest(const FString& Parameters)
+{
+	auto OtherThan = [](const FGameplayTag& Tag) { return Tag == TAG_ObsFixture_Child ? TAG_ObsFixture_Sibling : TAG_ObsFixture_Child; };
+	{
+		// Two quests are two events. With no handler changing the list, both are reported.
+		FLiveObsFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		UQuestObserverComponent* Observer = Fixture.AddObserver();
+		Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting());
+		Observer->AddObservedTag(TAG_ObsFixture_Sibling, FLiveObsFixture::WithRouting());
+		Fixture.Play();
+		TestEqual(TEXT("nothing changed: reports for the first"), Fixture.Sink->CountFor(TAG_ObsFixture_Child, EQuestLifecycleEventType::Started), 1);
+		TestEqual(TEXT("nothing changed: reports for the second"), Fixture.Sink->CountFor(TAG_ObsFixture_Sibling, EQuestLifecycleEventType::Started), 1);
+	}
+	{
+		FLiveObsFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		UQuestObserverComponent* Observer = Fixture.AddObserver();
+		Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting());
+		Observer->AddObservedTag(TAG_ObsFixture_Sibling, FLiveObsFixture::WithRouting());
+		Fixture.Sink->OnTold = [Observer, &OtherThan](const FGameplayTag Tag) { Observer->RemoveObservedTag(OtherThan(Tag)); };
+		Fixture.Play();
+		TestEqual(TEXT("the other tag, removed: reports from the catch-up"), Fixture.Sink->Total, 1);
+		if (Fixture.Sink->Reports.IsEmpty()) return false;
+
+		Fixture.PublishStarted(OtherThan(Fixture.Sink->Reports[0].QuestTag));
+		TestEqual(TEXT("the other tag, removed: reports once it starts again"), Fixture.Sink->Total, 1);
+	}
+	{
+		FLiveObsFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		UQuestObserverComponent* Observer = Fixture.AddObserver();
+		Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting());
+		Observer->AddObservedTag(TAG_ObsFixture_Sibling, FLiveObsFixture::WithRouting());
+		Fixture.Sink->OnTold = [&Fixture, Observer, &OtherThan](const FGameplayTag Tag)
+		{
+			if (Fixture.Sink->Total == 1) { Observer->AddObservedTag(OtherThan(Tag), FLiveObsFixture::WithRouting()); }
+		};
+		Fixture.Play();
+		TestEqual(TEXT("the other tag, added again: reports for the first"), Fixture.Sink->CountFor(TAG_ObsFixture_Child, EQuestLifecycleEventType::Started), 1);
+		TestEqual(TEXT("the other tag, added again: reports for the second"), Fixture.Sink->CountFor(TAG_ObsFixture_Sibling, EQuestLifecycleEventType::Started), 1);
+	}
+	{
+		FLiveObsFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		UQuestObserverComponent* Observer = Fixture.AddObserver();
+		Observer->AddObservedTag(TAG_ObsFixture_Root, FLiveObsFixture::WithRouting(FSignalRoutingDefaults::HierarchicalSubscribe));
+		Fixture.Sink->OnTold = [Observer](const FGameplayTag) { Observer->AddObservedTag(TAG_ObsFixture_Root, FLiveObsFixture::WithRouting()); };
+		Fixture.Play();
+		TestEqual(TEXT("its own tag, narrowed to the exact one: reports for the two below it"), Fixture.Sink->Total, 1);
+	}
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The facts an Observer watches catch up first. A handler told about one can already add a quest tag, which the
+// quest half then registers with the rest.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserverRegistration_AFactHandlerAddsATag,
+	"SimpleQuest.Observer.Registration.AFactHandlerAddsATag", ObsTestFlags)
+bool FQuestObserverRegistration_AFactHandlerAddsATag::RunTest(const FString& Parameters)
+{
+	FLiveObsFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	UQuestObserverComponent* Observer = Fixture.AddObserver();
+	Fixture.Sink->OnFactTold = [Observer]() { Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting()); };
+	Fixture.Play();
+	TestEqual(TEXT("reports from the catch-up"), Fixture.Sink->Total, 1);
+	Fixture.PublishStarted(TAG_ObsFixture_Child);
+	TestEqual(TEXT("reports once it starts again"), Fixture.Sink->Total, 2);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A Blueprint child of the component can call Register Quest Observer itself. What it registered before is replaced.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserverRegistration_RegisteringAgainStartsOver,
+	"SimpleQuest.Observer.Registration.RegisteringAgainStartsOver", ObsTestFlags)
+bool FQuestObserverRegistration_RegisteringAgainStartsOver::RunTest(const FString& Parameters)
+{
+	FLiveObsFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	UQuestObserverComponent* Observer = Fixture.AddObserver();
+	Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting());
+	Fixture.Play();
+	FQuestObserverDedupeTestAccess::Register(Observer);
+	TestEqual(TEXT("the same list: reports, one for each registration"), Fixture.Sink->Total, 2);
+
+	FQuestObserverDedupeTestAccess::SetObserved(Observer, { { TAG_ObsFixture_Sibling, FLiveObsFixture::WithRouting() } });
+	FQuestObserverDedupeTestAccess::Register(Observer);
+	const int32 ReportsBefore = Fixture.Sink->Total;
+	Fixture.PublishStarted(TAG_ObsFixture_Child);
+	TestEqual(TEXT("a new list: reports for a tag it no longer has"), Fixture.Sink->Total - ReportsBefore, 0);
+	Fixture.PublishStarted(TAG_ObsFixture_Sibling);
+	TestEqual(TEXT("a new list: reports for a tag it has"), Fixture.Sink->Total - ReportsBefore, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// "If this already happened, destroy me." A handler that does it ends the component, and whatever it had yet to
+// register or catch up on goes with it.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserverRegistration_DestroyingTheOwnerEndsIt,
+	"SimpleQuest.Observer.Registration.DestroyingTheOwnerEndsIt", ObsTestFlags)
+bool FQuestObserverRegistration_DestroyingTheOwnerEndsIt::RunTest(const FString& Parameters)
+{
+	for (const bool bByAFact : { false, true })
+	{
+		const TCHAR* When = bByAFact ? TEXT("by the fact handler") : TEXT("by the first quest event");
+		const int32 Expected = bByAFact ? 0 : 1;
+		{
+			FLiveObsFixture Fixture;
+			if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+			if (bByAFact) { Fixture.Sink->OnFactTold = [&Fixture]() { Fixture.Owner->Destroy(); }; }
+			else { Fixture.Sink->OnTold = [&Fixture](const FGameplayTag) { Fixture.Owner->Destroy(); }; }
+			UQuestObserverComponent* Observer = Fixture.AddObserver();
+			Observer->AddObservedTag(TAG_ObsFixture_Child, FLiveObsFixture::WithRouting());
+			Observer->AddObservedTag(TAG_ObsFixture_Sibling, FLiveObsFixture::WithRouting());
+			Fixture.Play();
+			TestEqual(FString::Printf(TEXT("Observer, destroyed %s: reports"), When), Fixture.Sink->Total, Expected);
+		}
+		{
+			FLiveObsFixture Fixture;
+			if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+			if (bByAFact) { Fixture.Sink->OnFactTold = [&Fixture]() { Fixture.Owner->Destroy(); }; }
+			else { Fixture.Sink->OnTold = [&Fixture](const FGameplayTag) { Fixture.Owner->Destroy(); }; }
+			UQuestTriggerComponent* Trigger = Fixture.Add<UQuestTriggerComponent>();
+			Trigger->OnQuestTriggerActivated.AddDynamic(Fixture.Sink.Get(), &UQuestObserverDedupeSink::OnTriggerActivated);
+			Trigger->AddTagsToTrigger(FGameplayTagContainer::CreateFromArray(TArray<FGameplayTag>{ TAG_ObsFixture_Child, TAG_ObsFixture_Sibling }));
+			Fixture.Play();
+			TestEqual(FString::Printf(TEXT("Trigger, destroyed %s: Steps activated"), When), Fixture.Sink->TriggersActivated, Expected);
+		}
+		if (bByAFact)
+		{
+			FLiveObsFixture Fixture;
+			if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+			Fixture.WorldState->AddFact(TAG_ObsFixture_ChildPendingGiver);
+			Fixture.Sink->OnFactTold = [&Fixture]() { Fixture.Owner->Destroy(); };
+			UQuestGiverComponent* Giver = Fixture.Add<UQuestGiverComponent>();
+			Giver->OnGiveAvailabilityChanged.AddDynamic(Fixture.Sink.Get(), &UQuestObserverDedupeSink::OnAvailabilityChanged);
+			Giver->AddTagsToGive(FGameplayTagContainer(TAG_ObsFixture_Child));
+			Fixture.Play();
+			TestEqual(FString::Printf(TEXT("Giver, destroyed %s: availability changes"), When), Fixture.Sink->AvailabilityChanges, 0);
+		}
+	}
 	return true;
 }
 

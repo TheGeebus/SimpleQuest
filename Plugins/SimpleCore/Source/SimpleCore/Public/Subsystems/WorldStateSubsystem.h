@@ -155,6 +155,9 @@ public:
      * A handler is told once about each fact, as it is for live events. If the same function on the same object already
      * watches Power, subscribing it to Power.On as well doesn't tell it again that Power.On is true.
      *
+     * A handler can unsubscribe while it is being caught up, and then hears no more. To do that with the handle, pass a
+     * member as OutHandle. It is set before the first delivery, and the return value only arrives after the last one.
+     *
      * A catch-up delivery goes only to the arriving subscriber - nothing is published and no other subscriber on the
      * channel sees anything. The callback's channel argument is the specific fact's tag, exactly as it would be on a
      * live delivery to a subscriber bound further up the hierarchy.
@@ -168,7 +171,8 @@ public:
         FGameplayTag Channel, 
         ListenerType* Listener, 
         void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&), 
-        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe,
+        FDelegateHandle* OutHandle = nullptr);
     
     /**
      * SubscribeToFactAdded for a Blueprint event, with the same catch-up. Blueprint reaches this via
@@ -304,10 +308,10 @@ private:
 
     /**
      * The catch-up itself, shared by both forms of SubscribeToFactAdded. Subscribe makes the live subscription, and Tell
-     * delivers one already-true fact to the handler.
+     * delivers one already-true fact to the handler. OutHandle, when there is one, is set between the two.
      */
     FDelegateHandle SubscribeWithCatchUp(FGameplayTag Channel, ESignalRoutingMode Routing, const UObject* Listener, uint64 HandlerKey,
-        TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, TFunctionRef<void(FGameplayTag)> Tell);
+        TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, TFunctionRef<void(FGameplayTag)> Tell, FDelegateHandle* OutHandle);
 };
 
 
@@ -316,7 +320,8 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
     const FGameplayTag Channel, 
     ListenerType* Listener, 
     void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&), 
-    const ESignalRoutingMode Routing)
+    const ESignalRoutingMode Routing,
+    FDelegateHandle* OutHandle)
 {
     if (!Listener || !Function) return FDelegateHandle();
 
@@ -328,7 +333,8 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
         [&](const FGameplayTag FactTag)
         {
             (Listener->*Function)(FactTag, FWorldStateFactAddedEvent(FactTag, true));
-        });
+        },
+        OutHandle);
 }
 
 template<typename ListenerType>

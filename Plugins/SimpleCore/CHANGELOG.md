@@ -30,7 +30,11 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 - **Catching up tells each handler about a fact once.** A handler watching both `Power` and `Power.On` was told twice that `Power.On` was already true. Subscribing again after unsubscribing still tells it afresh.
 
-- **A handler that changes facts while catching up hears about it.** A fact it added under the tag it was subscribing to never reached it, and a fact it removed could still be reported as true.
+- **A handler that changes facts while catching up hears about it.** A fact it added under the tag it was subscribing to never reached it, and a fact it removed could still be reported as true. An Observer component also missed On Fact Removed for it.
+
+- **A handler can stop watching while it's being caught up.** An Observer entry removed from inside its own catch-up went on watching. So did a later entry in the list, and an entry added again with new settings kept its old ones as well.
+
+- **A handler that subscribes while an event is going out isn't called for that event.** It was, if it subscribed to a tag further up, and it could be told twice about the same fact.
 
 - **SimpleCore can be packaged on its own.** Unreal's plugin packaging stopped on properties without a category and on two missing includes. A package now includes the docs and the license too.
 

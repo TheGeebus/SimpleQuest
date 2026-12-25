@@ -459,5 +459,45 @@ bool FSignalDedupe_EveryKindOfSubscriptionDeliversOnce::RunTest(const FString& P
 	return true;
 }
 
+// -------------------------------------------------------------------------------------------------
+// A subscriber hears what is published after it subscribes. One that a handler adds while an event is still
+// going out is too late for that event, even on a parent tag the event has yet to reach.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDelivery_NewSubscriberWaitsForTheNextEvent,
+	"SimpleCore.Signal.Delivery.NewSubscriberWaitsForTheNextEvent", DedupeTestFlags)
+bool FSignalDelivery_NewSubscriberWaitsForTheNextEvent::RunTest(const FString& Parameters)
+{
+	const TArray<FString> Kinds = { TEXT("one channel"), TEXT("two channels"), TEXT("every channel on its own") };
+	const int32 CallsFromTheNextEvent[] = { 1, 1, 2 };   // the last kind calls a parent's subscriber once per channel
+	for (int32 Kind = 0; Kind < Kinds.Num(); ++Kind)
+	{
+		FDedupeFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+		FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+		FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
+		USignalDedupeTestListener* Newcomer = NewObject<USignalDedupeTestListener>(Fixture.GameInstance);
+		FGCObjectScopeGuard NewcomerGuard(Newcomer);
+
+		Fixture.Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, Fixture.Listener, &USignalDedupeTestListener::HandlerA);
+		Fixture.Listener->OnA = [&Fixture, Newcomer]()
+		{
+			Fixture.Listener->OnA = nullptr;
+			Fixture.Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Root, Newcomer, &USignalDedupeTestListener::HandlerA);
+		};
+
+		auto Publish = [&Fixture, Kind]()
+		{
+			if (Kind == 0) { Fixture.Signals->PublishMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, FSignalDedupeTestEvent()); return; }
+			Fixture.Signals->PublishMessageOnChannels<FSignalDedupeTestEvent>({ TAG_DedupeFixture_Child, TAG_DedupeFixture_Other }, FSignalDedupeTestEvent(), Kind == 2);
+		};
+		Publish();
+		TestEqual(FString::Printf(TEXT("%s: calls from the event it subscribed during"), *Kinds[Kind]), Newcomer->CallsA, 0);
+		Newcomer->CallsA = 0;
+		Publish();
+		TestEqual(FString::Printf(TEXT("%s: calls from the next event"), *Kinds[Kind]), Newcomer->CallsA, CallsFromTheNextEvent[Kind]);
+	}
+	return true;
+}
+
 #endif
 

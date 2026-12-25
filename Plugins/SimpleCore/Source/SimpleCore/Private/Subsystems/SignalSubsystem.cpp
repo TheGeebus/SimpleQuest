@@ -31,6 +31,10 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
     // Inline storage and a linear scan, which beats a TSet's hashing at these counts.
     TArray<uint64, TInlineAllocator<8>> DeliveredKeys;
 
+    // Each tag's subscribers are read when the walk gets there, so a handler may have added some by then. They are too late for
+    // this event, and one that caught up on a fact as it subscribed has already been told what this event says.
+    const uint64 NewestSubscription = SubscriptionsMade;
+
     while (CurrentTag.IsValid())
     {
         if (VisitedTags.Contains(CurrentTag)) break;
@@ -46,7 +50,7 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
             TArray<FSignalSubscriberRecord> RecordsSnapshot = *Records;
             for (const FSignalSubscriberRecord& Record : RecordsSnapshot)
             {
-                if (!Record.Listener.IsValid()) continue;
+                if (Record.Number > NewestSubscription || !Record.Listener.IsValid()) continue;
                 if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
 
                 const uint64 Key = Record.HandlerKey;
@@ -118,9 +122,7 @@ FDelegateHandle USignalSubsystem::SubscribeMessageDynamic(FGameplayTag Channel, 
         return true;
     };
 
-    const FDelegateHandle Handle = Record.Handle;
-    ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
-    return Handle;
+    return AddSubscription(Channel, MoveTemp(Record));
 }
 
 FDelegateHandle USignalSubsystem::SubscribeMessageOfType(FGameplayTag Channel, UScriptStruct* PayloadType, FOnSignalReceived Delegate, ESignalRoutingMode Routing)
@@ -159,6 +161,12 @@ FDelegateHandle USignalSubsystem::SubscribeMessageOfType(FGameplayTag Channel, U
         return true;
     };
 
+    return AddSubscription(Channel, MoveTemp(Record));
+}
+
+FDelegateHandle USignalSubsystem::AddSubscription(const FGameplayTag Channel, FSignalSubscriberRecord&& Record)
+{
+    Record.Number = ++SubscriptionsMade;
     const FDelegateHandle Handle = Record.Handle;
     ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
     return Handle;
@@ -215,6 +223,12 @@ int32 USignalSubsystem::UnsubscribeFromChannel(const FGameplayTag Channel, UObje
             RemovedCount);
     }
     return RemovedCount;
+}
+
+bool USignalSubsystem::IsSubscribed(const FGameplayTag Channel, const FDelegateHandle Handle) const
+{
+    const TArray<FSignalSubscriberRecord>* Records = ChannelSubscribers.Find(Channel);
+    return Records && Records->ContainsByPredicate([Handle](const FSignalSubscriberRecord& R) { return R.Handle == Handle && R.Listener.IsValid(); });
 }
 
 void USignalSubsystem::MarkCaughtUp(const FGameplayTag Channel, const FDelegateHandle Handle)
@@ -287,6 +301,7 @@ void USignalSubsystem::DispatchOnChannels(const TArray<FGameplayTag>& Channels, 
 {
     int32 LevelsFired = 0;
     int32 DedupedSkipped = 0;
+    const uint64 NewestSubscription = SubscriptionsMade;   // as in PublishRawMessage: later ones are too late for this event
 
     if (bAllChannels)
     {
@@ -311,7 +326,7 @@ void USignalSubsystem::DispatchOnChannels(const TArray<FGameplayTag>& Channels, 
                     TArray<FSignalSubscriberRecord> RecordsSnapshot = *Records;
                     for (const FSignalSubscriberRecord& Record : RecordsSnapshot)
                     {
-                        if (!Record.Listener.IsValid()) continue;
+                        if (Record.Number > NewestSubscription || !Record.Listener.IsValid()) continue;
                         if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
                         Record.Dispatcher(Channel, Payload);
                     }
@@ -354,7 +369,7 @@ void USignalSubsystem::DispatchOnChannels(const TArray<FGameplayTag>& Channels, 
                             ? Delivered.Contains(Record.HandlerKey)
                             : DeliveredUnkeyed.Contains(Record.Handle);
                         if (bSeen) { ++DedupedSkipped; continue; }
-                        if (!Record.Listener.IsValid()) continue;
+                        if (Record.Number > NewestSubscription || !Record.Listener.IsValid()) continue;
                         if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
 
                         const FGameplayTag MatchedChannel = FSignalChannelUtils::PickBestMatchChannel(Channels, CurrentTag);

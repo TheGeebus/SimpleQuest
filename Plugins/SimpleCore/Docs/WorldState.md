@@ -79,6 +79,7 @@ A few details:
 
 - The catch-up runs inside the subscribe call. If you subscribe in Begin Play, anything your handler uses has to be ready before that.
 - A handler is told about each fact once, as with live events. If one handler watches both `Power` and `Power.On`, it is told once that `Power.On` is true. To be told again, unsubscribe and subscribe again. On the component, **Register Fact Observer** does that for every entry.
+- A handler can stop watching while it is being caught up, with **Remove Observed Fact** on the component or **Unsubscribe From Channel** for a subscription. It gets nothing more, not even the rest of the catch-up. In C++, `SubscribeToFactAdded` can also give you the handle before the first call: pass a pointer to it as the last argument.
 - Removals aren't replayed. Nearly every tag is absent at any moment, so there would be nothing useful to report. If you need to know that something *was* true once, give that its own fact, and never remove it.
 - Subscribing to a fact's tag with the plain **Subscribe Message** node gives you no catch-up.
 

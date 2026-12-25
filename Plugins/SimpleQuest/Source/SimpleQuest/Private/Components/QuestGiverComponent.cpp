@@ -33,6 +33,7 @@ UQuestGiverComponent::UQuestGiverComponent()
 void UQuestGiverComponent::PerformDeferredRegistration()
 {
 	Super::PerformDeferredRegistration();
+	if (!HasBegunPlay()) return;   // a handler told about a fact destroyed the owner
 	RegisterQuestGiver();
 }
 

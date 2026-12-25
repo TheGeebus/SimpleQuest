@@ -48,6 +48,9 @@ struct FSignalSubscriberRecord
      * subscription doesn't tell it the same facts again. An ordinary subscription never has it.
      */
     bool bCaughtUp = false;
+
+    /** Which subscription this is, counting from the first one made. A publish skips those made after it began. */
+    uint64 Number = 0;
 };
 
 /**
@@ -113,6 +116,9 @@ public:
     /**
      * Subscribe to messages published on Channel or any of its descendant tags. Callback receives the original published tag
      * and the typed payload. ListenerType must be a UObject subclass (held as TWeakObjectPtr - no manual lifetime management).
+     *
+     * It hears what is published from now on. A handler that subscribes something while a message is being delivered is too
+     * late for that message, whichever tag it subscribes to. This goes for every Subscribe function here.
      */
     template<typename T, typename ListenerType>
     FDelegateHandle SubscribeMessage(
@@ -242,9 +248,15 @@ private:
      */
     void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels);
 
-    // The three below are the world state's bookkeeping for FSignalSubscriberRecord::bCaughtUp. It lives here because it has
-    // to end when the subscription does.
+    /** Every Subscribe function ends here. Numbers the record, stores it, and returns its handle. */
+    FDelegateHandle AddSubscription(FGameplayTag Channel, FSignalSubscriberRecord&& Record);
+
+    // The four below are the world state's bookkeeping for catching a subscriber up. It lives here because it has to end when
+    // the subscription does.
     friend class UWorldStateSubsystem;
+
+    /** False once the subscription has been removed, or its listener is gone. */
+    bool IsSubscribed(FGameplayTag Channel, FDelegateHandle Handle) const;
 
     /** Marks one subscription as caught up. */
     void MarkCaughtUp(FGameplayTag Channel, FDelegateHandle Handle);
@@ -256,6 +268,10 @@ private:
     void ClearCaughtUpOn(FGameplayTag Tag);
 
     TMap<FGameplayTag, TArray<FSignalSubscriberRecord>> ChannelSubscribers;
+
+    /** How many subscriptions have ever been made. The newest one's Number. */
+    uint64 SubscriptionsMade = 0;
+
     bool bIsShuttingDown = false;
 };
 
@@ -297,9 +313,7 @@ FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, L
             return true;
         };
 
-    const FDelegateHandle Handle = Record.Handle;
-    ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
-    return Handle;
+    return AddSubscription(Channel, MoveTemp(Record));
 }
 
 template<typename T, typename ListenerType>
@@ -326,9 +340,7 @@ FDelegateHandle USignalSubsystem::SubscribeRawMessage(const FGameplayTag Channel
             return true;
         };
 
-    const FDelegateHandle Handle = Record.Handle;
-    ChannelSubscribers.FindOrAdd(Channel).Add(MoveTemp(Record));
-    return Handle;
+    return AddSubscription(Channel, MoveTemp(Record));
 }
 
 template<typename T>

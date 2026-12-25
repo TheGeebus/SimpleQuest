@@ -34,6 +34,7 @@ UQuestObserverComponent::UQuestObserverComponent()
 void UQuestObserverComponent::PerformDeferredRegistration()
 {
 	Super::PerformDeferredRegistration();   // the base registers its fact entries; this class adds the quest half
+	if (!HasBegunPlay()) return;   // a handler told about a fact destroyed the owner
 	RegisterQuestObserver();
 }
 
@@ -60,7 +61,7 @@ void UQuestObserverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		}
 	}
 	SubscriptionHandlesByTag.Empty();
-	bRegistered = false;
+	bQuestTagsRegistered = false;
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -305,23 +306,18 @@ void UQuestObserverComponent::RegisterQuestObserver()
 		return;
 	}
 
-	// The observed set is exactly what the designer authored. There is no implicit overlay any more: nothing derives
-	// from this component, so no child can inject tags into its subscription set, and no child's role can be silenced
-	// by this component's flags. The three pieces of machinery that used to live here - the implicit-tag loop, the
-	// implicit-default flags, and the force-on of bObserveStarted + bObserveGiveBlocked - existed only to referee
-	// that injection, and a flat component has nothing to referee.
-	//
-	// Still a deliberate COPY, for an unrelated reason that outlives the overlay: RegisterSingleObservedTag hands its
-	// settings on as a const reference that survives across Blueprint broadcasts during catch-up, so iterating
-	// ObservedTags directly would let a handler calling RemoveObservedTag dangle it mid-fan-out.
-	TMap<FGameplayTag, FObservedQuestEventSettings> EffectiveObserved = ObservedTags;
+	// Registering again starts over, so drop whatever an earlier call registered.
+	TArray<FGameplayTag> AlreadyRegistered;
+	SubscriptionHandlesByTag.GetKeys(AlreadyRegistered);
+	for (const FGameplayTag& Tag : AlreadyRegistered)
+	{
+		UnregisterSingleObservedTag(Tag);
+	}
 
-	// The deferred registration pass has run - flip the flag BEFORE the empty-set early-out so a component that
-	// starts with no tags (the runtime-AddObservedTag case) still counts as registered. Without this, AddObservedTag's
-	// bRegistered guard never trips and runtime adds silently skip the live subscribe + catch-up.
-	bRegistered = true;
+	// Set before the early return below, so a component that starts with no tags still registers the ones added at runtime.
+	bQuestTagsRegistered = true;
 
-	if (EffectiveObserved.IsEmpty())
+	if (ObservedTags.IsEmpty())
 	{
 		if (GetOwner())
 		{
@@ -342,8 +338,9 @@ void UQuestObserverComponent::RegisterQuestObserver()
 		return Dots;
 	};
 
+	// A list of its own, because catching up calls owner handlers, and those can add and remove observed tags.
 	TArray<FGameplayTag> Ordered;
-	EffectiveObserved.GetKeys(Ordered);
+	ObservedTags.GetKeys(Ordered);
 	Ordered.Sort([&TagDepth](const FGameplayTag& A, const FGameplayTag& B) { return TagDepth(A) > TagDepth(B); });
 
 	// *** ONE CATCH-UP PER TAG ACROSS THE WHOLE PASS. *** An entry on a questline with Descendants routing and an
@@ -353,7 +350,12 @@ void UQuestObserverComponent::RegisterQuestObserver()
 	TSet<FGameplayTag> CaughtUpThisPass;
 	for (const FGameplayTag& Tag : Ordered)
 	{
-		RegisterSingleObservedTag(Tag, EffectiveObserved[Tag], &CaughtUpThisPass);
+		// The tags before this one may have called a handler that ended this component, removed this tag, or added it again,
+		// which already registered it.
+		if (!bQuestTagsRegistered) break;
+		const FObservedQuestEventSettings* Settings = ObservedTags.Find(Tag);
+		if (!Settings || SubscriptionHandlesByTag.Contains(Tag)) continue;
+		RegisterSingleObservedTag(Tag, FObservedQuestEventSettings(*Settings), &CaughtUpThisPass);
 	}
 }
 
@@ -363,7 +365,7 @@ void UQuestObserverComponent::AddObservedTag(FGameplayTag QuestTag, FObservedQue
 
 	ObservedTags.Add(QuestTag, Settings);  // TMap::Add overwrites - updates settings if the tag was already present
 
-	if (bRegistered)
+	if (bQuestTagsRegistered)
 	{
 		// If this tag is already live, drop its old subscriptions first so we neither double-subscribe nor strand
 		// stale Settings, then (re-)subscribe + catch up with the current settings.
@@ -379,7 +381,7 @@ void UQuestObserverComponent::RemoveObservedTag(FGameplayTag QuestTag)
 {
 	ObservedTags.Remove(QuestTag);
 
-	if (bRegistered)
+	if (bQuestTagsRegistered)
 	{
 		UnregisterSingleObservedTag(QuestTag);
 	}
@@ -446,13 +448,22 @@ void UQuestObserverComponent::CatchUpSingleTag(const FGameplayTag& QuestTag, con
 	// (PerformDeferredRegistration) so the owning actor initializes first, but subscribe + catch-up stay atomic within it.
 	const TArray<FGameplayTag> CatchUpTags = FQuestCatchUpFanout::EnumerateTagsForCatchUp(QuestTag, QuestState, Settings.Routing);
 
+	// A handler on any delegate below can remove this tag, or add it again, which registers it afresh and catches it up under its
+	// new settings. Either way this catch-up is over. The first handle tells a new registration from the one this is for.
+	auto FirstHandle = [this, &QuestTag]()
+	{
+		const TArray<FDelegateHandle>* Handles = SubscriptionHandlesByTag.Find(QuestTag);
+		return Handles && !Handles->IsEmpty() ? (*Handles)[0] : FDelegateHandle();
+	};
+	const FDelegateHandle StartedWith = FirstHandle();
+	auto IsOver = [this, &QuestTag, &FirstHandle, StartedWith]()
+	{
+		return !SubscriptionHandlesByTag.Contains(QuestTag) || FirstHandle() != StartedWith;
+	};
+
 	for (const FGameplayTag& EachTag : CatchUpTags)
 	{
-		// RemoveObservedTag is BlueprintCallable, so a handler on any pin below can unregister this tag mid-fan-out.
-		// SubscriptionHandlesByTag is written just before catch-up runs and cleared by UnregisterSingleObservedTag,
-		// which makes its absence the honest "we were stopped" signal. Settings is a reference into the caller's
-		// local EffectiveObserved copy, so returning here strands nothing.
-		if (!SubscriptionHandlesByTag.Contains(QuestTag)) return;
+		if (IsOver()) return;
 
 		// Another entry in this same registration pass already reported this tag - see RegisterQuestObserver. Marked
 		// before the reconstruction rather than after, so a tag with nothing to replay is still only considered once.
@@ -466,7 +477,7 @@ void UQuestObserverComponent::CatchUpSingleTag(const FGameplayTag& QuestTag, con
 
 		for (const FQuestCatchUpFanout::FReconstructedEvent& Event : R.Events)
 		{
-			if (!SubscriptionHandlesByTag.Contains(QuestTag)) return;
+			if (IsOver()) return;
 
 			switch (Event.EventType)
 			{

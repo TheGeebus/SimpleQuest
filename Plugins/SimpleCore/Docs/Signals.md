@@ -134,5 +134,5 @@ Call **Unsubscribe Listener** in End Play, or in Destruct for a widget. The bus 
 
 - Handlers run inside the publish call. When it returns, every handler has finished.
 - Subscribers on the published tag are called first, then those on its parent, and so on up. On the same tag, they are called in the order they subscribed.
-- A handler can publish, subscribe, and unsubscribe. A subscriber removed while a signal is being delivered may still be called for that one signal.
+- A handler can publish, subscribe, and unsubscribe. A subscriber removed while a signal is being delivered may still be called for that one signal. One added while it is being delivered isn't.
 - Use the bus on the game thread only.

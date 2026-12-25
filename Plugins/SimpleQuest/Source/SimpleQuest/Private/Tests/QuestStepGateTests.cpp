@@ -11,6 +11,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Engine/WorldInitializationValues.h"
+#include "GameFramework/Actor.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "SimpleQuestLog.h"
@@ -227,6 +228,21 @@ public:
 	{
 		Quest->bIsLinkedQuestlinePlacement = true;
 		Quest->LinkedInnerIdentityTag = Identity;
+	}
+
+	/** Gives a node a second tag that it shares with every other copy of the same Step, as the compiler does for what a Linked Questline places. */
+	static void ShareTag(UQuestlineGraph* Graph, const FGameplayTag NodeTag, const FGameplayTag Shared)
+	{
+		FQuestCompiledNodeAlias& Alias = Graph->CompiledNodeAliases.AddDefaulted_GetRef();
+		Alias.ContextualFName = NodeTag.GetTagName();
+		Alias.AliasFName      = Shared.GetTagName();
+	}
+
+	/** Turns Resettable Replay on for the questline itself. SetResettable does it for what is inside. */
+	static void SetQuestlineResettable(UQuestlineGraph* Graph)
+	{
+		Graph->ResettableReplay = EResettableReplay::Enabled;
+		Graph->bCompiledResettableReplay = true;
 	}
 
 	/** Starts the questline as Start Questline does, which registers it first. */
@@ -1244,6 +1260,248 @@ bool FQuestStepGate_BlockGatesTheGiveNotTheOffer::RunTest(const FString& Paramet
 	TestTrue(TEXT("Gated went Live when given after the clear"), F.IsLive(TAG_StepGate_Gated));
 	TestEqual(TEXT("the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
 		FString(TEXT("Blocked, Activated, GiveBlocked, Unblocked, Enabled, Started")));
+	return true;
+}
+
+/**
+ * A questline placed twice has two copies of each Step, and they share a tag that a Giver can name. Gated and Source stand for two such
+ * copies. A give starts the copy that is on offer. The other one takes no part, whatever state it is in: it doesn't start, and it doesn't
+ * get in the way. With both on offer, a give starts each one that is ready. What a UI or a late subscriber reads agrees with that.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GiveStartsOnlyWhatIsOnOffer,
+	"SimpleQuest.StepGate.AGiveStartsOnlyTheCopiesOnOffer", QuestStepGateTest::Flags)
+bool FQuestStepGate_GiveStartsOnlyWhatIsOnOffer::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	const auto GiveSource = [](FChapterFixture& F) { F.RequestActivation(TAG_StepGate_Source); F.Give(TAG_StepGate_Linked); };
+	struct FOtherCopy
+	{
+		const TCHAR* State;
+		TFunction<void(FChapterFixture&)> Prepare;
+		bool bRunning = false;
+	};
+	const FOtherCopy OtherCopies[] = {
+		{ TEXT("never reached"), [](FChapterFixture&) {} },
+		{ TEXT("running"),       GiveSource, true },
+		{ TEXT("running, its prerequisites unmet"), [=](FChapterFixture& F)
+			{ F.WorldState->AddFact(TAG_StepGate_DoorOpen); GiveSource(F); F.WorldState->RemoveFact(TAG_StepGate_DoorOpen); }, true },
+		{ TEXT("finished"),      [=](FChapterFixture& F) { GiveSource(F); F.ObjectiveOf(F.Source)->CompleteNow(TAG_StepGate_Done); } },
+		{ TEXT("deactivated"),   [=](FChapterFixture& F) { GiveSource(F); F.Deactivate(TAG_StepGate_Source); } },
+		{ TEXT("Blocked"),       [](FChapterFixture& F) { F.Block(TAG_StepGate_Source); } },
+	};
+	for (const FOtherCopy& Other : OtherCopies)
+	{
+		const auto Label = [&Other](const TCHAR* Claim) { return FString::Printf(TEXT("the other copy %s: %s"), Other.State, Claim); };
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		if (FCString::Strstr(Other.State, TEXT("unmet"))) { FAccess::Prerequisites(F.Source).AddFactLeaf(TAG_StepGate_DoorOpen); }
+		F.Register();
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Linked));
+		Other.Prepare(F);
+		if (!TestEqual(*Label(TEXT("it is running before the give")), F.IsLive(TAG_StepGate_Source), Other.bRunning)) return false;
+		const int32 StartsBefore = F.StartsOf(TAG_StepGate_Source);
+
+		F.RequestActivation(TAG_StepGate_Gated);
+		if (!TestTrue(*Label(TEXT("this copy waits for the Giver")), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+		TestTrue(*Label(TEXT("the tag they share reads as Enabled")), F.IsEnabled(TAG_StepGate_Linked));
+		TestEqual(*Label(TEXT("what stands in the way of a give")), F.QuestState->QueryQuestActivationBlockers(TAG_StepGate_Linked).Num(), 0);
+
+		F.Give(TAG_StepGate_Linked);
+		TestTrue(*Label(TEXT("this copy started")), F.IsLive(TAG_StepGate_Gated));
+		TestEqual(*Label(TEXT("times the other one started because of it")), F.StartsOf(TAG_StepGate_Source) - StartsBefore, 0);
+		TestEqual(*Label(TEXT("it is running after the give")), F.IsLive(TAG_StepGate_Source), Other.bRunning);
+	}
+	{
+		// Two copies on offer were both given, so both start.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		F.Offer(TAG_StepGate_Linked);
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { F.RequestActivation(Copy); }
+		F.Give(TAG_StepGate_Linked);
+		TestTrue(TEXT("both on offer: this copy started"), F.IsLive(TAG_StepGate_Gated));
+		TestTrue(TEXT("both on offer: the other copy started"), F.IsLive(TAG_StepGate_Source));
+	}
+	{
+		// With both on offer and one of them Blocked, the other starts. A second give is refused, for the reason the Blocked one has.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Linked));
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { F.RequestActivation(Copy); }
+		F.Block(TAG_StepGate_Source);
+		F.Give(TAG_StepGate_Linked);
+		TestTrue(TEXT("one Blocked: the ready copy started"), F.IsLive(TAG_StepGate_Gated));
+		TestFalse(TEXT("one Blocked: the Blocked copy started"), F.IsLive(TAG_StepGate_Source));
+		TestTrue(TEXT("one Blocked: it still waits for the Giver"), F.IsPendingGiver(TAG_StepGate_Source));
+		TestFalse(TEXT("one Blocked: the tag they share reads as Enabled after the give"), F.IsEnabled(TAG_StepGate_Linked));
+
+		AddExpectedMessagePlain(TEXT("refused - 1 blocker"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		F.Give(TAG_StepGate_Linked);
+		const TArray<FQuestActivationBlocker> Why = F.QuestState->QueryQuestActivationBlockers(TAG_StepGate_Linked);
+		TestTrue(TEXT("one Blocked: Blocked is the only reason the second give was refused"), Why.Num() == 1 && Why[0].Reason == EQuestActivationBlocker::Blocked);
+	}
+	{
+		// The other copy is the original: loaded, but its questline was never started. The tag they share is its own.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Gated, TAG_StepGate_Source);
+		F.Register();
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Source));
+		F.RequestActivation(TAG_StepGate_Gated);
+		F.Give(TAG_StepGate_Source);
+		TestTrue(TEXT("the other copy is the original: this copy started"), F.IsLive(TAG_StepGate_Gated));
+		TestNull(TEXT("the other copy is the original: the objective it is running"), F.Source->GetLiveObjective());
+	}
+	return true;
+}
+
+/** A Trigger component that watches the tag two copies share still reaches the running one while the other is on offer. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_TriggerReachesTheRunningCopy,
+	"SimpleQuest.StepGate.ATriggerReachesTheRunningCopyWhileAnotherIsOnOffer", QuestStepGateTest::Flags)
+bool FQuestStepGate_TriggerReachesTheRunningCopy::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source })
+	{
+		FQuestStepGateTestAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked);
+	}
+	F.Register();
+	F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Linked));
+	F.RequestActivation(TAG_StepGate_Source);
+	F.Give(TAG_StepGate_Linked);
+	F.RequestActivation(TAG_StepGate_Gated);
+	UQuestStepGateTestObjective* Running = F.ObjectiveOf(F.Source);
+	if (!TestNotNull(TEXT("the running copy's objective"), Running)) return false;
+	if (!TestTrue(TEXT("the other copy waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	AActor* Owner = F.World.GetTestWorld()->SpawnActor<AActor>();
+	UQuestTriggerComponent* Trigger = NewObject<UQuestTriggerComponent>(Owner);
+	Trigger->AddTagsToTrigger(FGameplayTagContainer(TAG_StepGate_Linked));
+	Trigger->RegisterComponent();
+	Owner->DispatchBeginPlay();
+	Trigger->SendTriggerEvent();
+	TestEqual(TEXT("fires that reached the running copy's objective"), Running->FiresReceived, 1);
+	return true;
+}
+
+/**
+ * A questline with Resettable Replay on starts over with a clean slate: nothing inside it still answers for the last run before this one gets
+ * there. Nested waits for Source, which something outside the questline activates, and Inner was deactivated last time. It is the same when
+ * the replay comes after a load. What has Resettable Replay off keeps its answer.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ReplayedQuestlineForgetsItsLastRun,
+	"SimpleQuest.StepGate.AReplayedQuestlineForgetsItsLastRun", QuestStepGateTest::Flags)
+bool FQuestStepGate_ReplayedQuestlineForgetsItsLastRun::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FGameplayTag PathFacts[2];
+	const FScopedFixtureGameplayTags PathTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+		{ PathFacts[0], TEXT("SimpleQuest.State.StepGateFixture.Path.StepGateFixture.Done") },
+		{ PathFacts[1], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Nested.Deep.Path.StepGateFixture.Done") } });
+
+	const auto Build = [this](FChapterFixture& F, const bool bSourceForgets)
+	{
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Nested);
+		FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		FAccess::Prerequisites(F.Nested).AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName(), bSourceForgets);
+		FAccess::WireQuestlineExit(F.Gated, TAG_StepGate_Done, TAG_StepGate_Questline);
+		FAccess::SetQuestlineResettable(F.Graph.Get());
+		for (UQuestStep* Step : { F.Gated, F.Inner, F.Deep }) { FAccess::SetResettable(Step, true); }
+		for (UQuest* Quest : { F.Chapter, F.Nested }) { FAccess::SetResettable(Quest, true); }
+		FAccess::SetResettable(F.Source, bSourceForgets);
+		return true;
+	};
+	const auto PlayOnce = [this](FChapterFixture& F)
+	{
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestFalse(TEXT("first run: Nested started before Source was done"), F.IsLive(TAG_StepGate_Nested))) return false;
+		if (!F.StartLive(*this, F.Inner)) return false;
+		F.Deactivate(TAG_StepGate_Inner);
+		if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
+		if (!TestTrue(TEXT("first run: Nested started once Source was done"), F.IsLive(TAG_StepGate_Nested))) return false;
+		if (!F.CompleteObjective(*this, F.Deep) || !F.CompleteObjective(*this, F.Gated)) return false;
+		return TestTrue(TEXT("first run: the questline completed"), F.IsCompleted(TAG_StepGate_Questline));
+	};
+
+	for (const bool bAfterALoad : { false, true })
+	{
+		for (const bool bSourceForgets : { true, false })
+		{
+			const FString Case = FString::Printf(TEXT("%s, Source's Resettable Replay %s: "), bAfterALoad ? TEXT("after a load") : TEXT("same session"),
+				bSourceForgets ? TEXT("on") : TEXT("off"));
+			FChapterFixture First;
+			if (!Build(First, bSourceForgets) || !PlayOnce(First)) return false;
+
+			FChapterFixture Loaded;
+			if (bAfterALoad)
+			{
+				if (!Build(Loaded, bSourceForgets)) return false;
+				FSimpleQuestSaveSnapshot Save = USimpleQuestBlueprintLibrary::CaptureQuestState(First.World.GetTestWorld());
+				Save.ActiveGraphs.Reset();   // the questline is over, so this game loads it only when it is started again
+				USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(Loaded.World.GetTestWorld(), Save, false);
+			}
+			FChapterFixture& F = bAfterALoad ? Loaded : First;
+
+			FAccess::StartQuestline(F.Manager, F.Graph.Get());
+			if (!TestTrue(*(Case + TEXT("Gated runs again")), F.IsLive(TAG_StepGate_Gated))) return false;
+			TestEqual(*(Case + TEXT("Nested started on what Source did last time")), F.IsLive(TAG_StepGate_Nested), !bSourceForgets);
+			TestFalse(*(Case + TEXT("Inner is still Deactivated from last time")), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Inner));
+
+			if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
+			TestTrue(*(Case + TEXT("Nested runs once Source is done")), F.IsLive(TAG_StepGate_Nested));
+		}
+	}
+	return true;
+}
+
+/** The same for a Quest with Resettable Replay on that was deactivated partway through and starts over. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ReplayAfterDeactivation,
+	"SimpleQuest.StepGate.AQuestDeactivatedPartwayForgetsItsLastRun", QuestStepGateTest::Flags)
+bool FQuestStepGate_ReplayAfterDeactivation::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FGameplayTag PathFact;
+	const FScopedFixtureGameplayTags PathTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+		{ PathFact, TEXT("SimpleQuest.State.StepGateFixture.Chapter.Inner.Path.StepGateFixture.Done") } });
+
+	// Chapter starts Inner, and Deep once Inner is done. Nested comes first, so it asks about Inner before Inner has started over.
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+	FAccess::Prerequisites(F.Nested).AddPathLeaf(TAG_StepGate_Inner.GetTagName(), TAG_StepGate_Done.GetTagName(), true);
+	for (UQuestStep* Step : { F.Inner, F.Deep }) { FAccess::SetResettable(Step, true); }
+	for (UQuest* Quest : { F.Chapter, F.Nested }) { FAccess::SetResettable(Quest, true); }
+	F.Register();
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!F.CompleteObjective(*this, F.Inner)) return false;
+	if (!TestTrue(TEXT("first run: Deep started once Inner was done"), F.IsLive(TAG_StepGate_Deep))) return false;
+	F.Deactivate(TAG_StepGate_Chapter);
+	F.Deactivate(TAG_StepGate_Deep);   // deactivating a Quest leaves the Steps inside it running
+	if (!TestFalse(TEXT("Chapter is still Live once both are deactivated"), F.IsLive(TAG_StepGate_Chapter))) return false;
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	TestTrue(TEXT("Inner runs again"), F.IsLive(TAG_StepGate_Inner));
+	TestFalse(TEXT("Deep started on what Inner did last time"), F.IsLive(TAG_StepGate_Deep));
+	TestFalse(TEXT("Deep is still Deactivated from last time"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Deep));
+	if (!F.CompleteObjective(*this, F.Inner)) return false;
+	TestTrue(TEXT("Deep runs once Inner is done"), F.IsLive(TAG_StepGate_Deep));
 	return true;
 }
 

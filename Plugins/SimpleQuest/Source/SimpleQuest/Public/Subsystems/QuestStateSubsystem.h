@@ -307,11 +307,12 @@ public:
 	FQuestPhaseSnapshot GetQuestPhase(FGameplayTag QuestTag) const;
 
 	/**
-	 * Returns the current set of activation blockers for ContextualTag - empty array means the quest is currently
-     * startable. State-fact blockers (UnknownQuest, AlreadyLive, Blocked, Deactivated, NotPendingGiver) come
-     * first; PrereqUnmet comes last with UnsatisfiedLeafTags populated. Computed from WorldState facts +
-     * cached prereq status. Pure read; no manager interaction.
-     */
+	 * Returns what stands in the way of giving QuestTag now. An empty array means a give would start it. UnknownQuest, AlreadyLive,
+	 * Blocked, and NotPendingGiver come first; PrereqUnmet comes last with UnsatisfiedLeafTags populated.
+	 *
+	 * When a questline is placed more than once, the placements of a quest inside it can share QuestTag. A give starts those that are
+	 * offered and ready, so this is empty while there is one, whatever the others are doing.
+	 */
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     TArray<FQuestActivationBlocker> QueryQuestActivationBlockers(FGameplayTag QuestTag) const;
 

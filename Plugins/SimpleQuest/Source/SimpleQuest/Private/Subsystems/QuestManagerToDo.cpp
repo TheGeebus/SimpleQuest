@@ -652,8 +652,8 @@ bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 		{
 			const bool bRefused = DecideActivation(*Node, Item.Tag, Item.Completion.OutcomeTag, Item.bBypassGiverGate) == EQuestActivationGuardDecision::RefuseBlocked;
 			const FScopedFactChanges Together(WorldState);
-			RemoveStateFactAcrossPerspectives(Item.Tag, EQuestStateLeaf::Deactivated);
-			if (!bRefused) ResetForReplay(*Node, Item.Tag, Item.bBypassPrerequisites);
+			if (!bRefused) ResetForReplay(*Node, Item.Tag, Item.bBypassPrerequisites);   // first, because it asks whether the quest was deactivated
+			if (FQuestLifecycleQuery::IsDeactivated(WorldState, Item.Tag)) RemoveStateFactAcrossPerspectives(Item.Tag, EQuestStateLeaf::Deactivated);
 		}
 		return true;
 

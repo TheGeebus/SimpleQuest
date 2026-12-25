@@ -18,6 +18,19 @@ namespace FQuestLifecycleQuery
 			const FGameplayTag Fact = FQuestTagComposer::ResolveStateFactTag(QuestTag, Leaf);
 			return Fact.IsValid() && WS->HasFact(Fact);
 		}
+
+		/** How many offers are QuestTag's own. Its fact also counts the offers of the placements that share the tag. */
+		int32 CountOwnOffers(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
+		{
+			const FGameplayTag Fact = FQuestTagComposer::ResolveStateFactTag(QuestTag, EQuestStateLeaf::PendingGiver);
+			int32 Offers = Fact.IsValid() ? WS->GetFactValue(Fact) : 0;
+			if (Offers <= 0) return 0;
+			for (const FGameplayTag& Placement : QSS->ResolveCanonicalTags(QuestTag))
+			{
+				if (Placement != QuestTag) Offers -= CountOwnOffers(WS, QSS, Placement);
+			}
+			return Offers;
+		}
 	}
 
 	bool IsLive (const UWorldStateSubsystem* WS, FGameplayTag QuestTag) { return ProbeLeaf(WS, QuestTag, EQuestStateLeaf::Live); }
@@ -38,9 +51,23 @@ namespace FQuestLifecycleQuery
 		return IsCompleted(WS, QuestTag) || IsDeactivated(WS, QuestTag);
 	}
 
+	TArray<FGameplayTag> GetOfferedPlacements(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
+	{
+		if (!WS || !QSS) return {};
+		return QSS->ResolveCanonicalTags(QuestTag).FilterByPredicate([WS, QSS](const FGameplayTag& Placement) { return CountOwnOffers(WS, QSS, Placement) > 0; });
+	}
+
+	TArray<FGameplayTag> GetEnabledPlacements(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
+	{
+		return GetOfferedPlacements(WS, QSS, QuestTag).FilterByPredicate([WS, QSS](const FGameplayTag& Placement)
+		{
+			return !IsBlocked(WS, Placement) && QSS->GetQuestPrereqStatus(Placement).bSatisfied;
+		});
+	}
+
 	bool IsEnabled(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)
 	{
-		return QSS && IsPendingGiver(WS, QuestTag) && !IsBlocked(WS, QuestTag) && QSS->GetQuestPrereqStatus(QuestTag).bSatisfied;
+		return !GetEnabledPlacements(WS, QSS, QuestTag).IsEmpty();
 	}
 
 	FQuestPhaseSnapshot GetPhase(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag)

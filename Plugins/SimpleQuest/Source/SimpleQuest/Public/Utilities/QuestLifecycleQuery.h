@@ -18,7 +18,7 @@ class UWorldStateSubsystem;
  * "is this state asserted?" routes through a single named predicate rather than hand-rolling the two-step
  * resolve+probe at the call site.
  *
- * Predicates are side-effect-free - no per-call logging, no tag registration, no allocation. Null WS or
+ * Predicates are side-effect-free - no per-call logging and no tag registration. Null WS or
  * invalid ContextualTag returns false (defensive default for early-shutdown / late-construction call sites).
  *
  * Distinct from FQuestActivationGuard, which evaluates compound activation policy (the diamond + giver-gate
@@ -60,8 +60,19 @@ namespace FQuestLifecycleQuery
 	SIMPLEQUEST_API bool IsHeld(const UWorldStateSubsystem* WS, FGameplayTag QuestTag);
 
 	/**
+	 * The placements of a quest that wait for a giver now. A questline that is placed more than once has a copy of each quest inside
+	 * it per placement, and the copies share a tag that a giver can name. For a tag that only one quest has, that quest is the only
+	 * candidate.
+	 */
+	SIMPLEQUEST_API TArray<FGameplayTag> GetOfferedPlacements(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag);
+
+	/** The offered placements that a give would start: their prerequisites are met, and they aren't Blocked. */
+	SIMPLEQUEST_API TArray<FGameplayTag> GetEnabledPlacements(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag);
+
+	/**
 	 * True when a give would succeed now: the quest waits for its giver, its prerequisites are met, and it isn't Blocked. The
 	 * condition behind FQuestEnabledEvent. The prerequisite status is the one the manager keeps on QSS while a quest is offered.
+	 * A tag that several placements share is Enabled while any of them is.
 	 */
 	SIMPLEQUEST_API bool IsEnabled(const UWorldStateSubsystem* WS, const UQuestStateSubsystem* QSS, FGameplayTag QuestTag);
 

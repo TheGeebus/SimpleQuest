@@ -11,6 +11,7 @@
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
+#include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/QuestTagComposer.h"
 
 UQuestTriggerComponent::UQuestTriggerComponent()
@@ -218,9 +219,9 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
     if (!EchoContext.TriggeredActor) EchoContext.TriggeredActor = OwnerActor;
     EchoContext.OriginatingTriggerComponent = this;
 
-    UQuestStateSubsystem* StateSubsystem = GetWorld() && GetWorld()->GetGameInstance()
-        ? GetWorld()->GetGameInstance()->GetSubsystem<UQuestStateSubsystem>()
-        : nullptr;
+    const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    UQuestStateSubsystem* StateSubsystem = GameInstance ? GameInstance->GetSubsystem<UQuestStateSubsystem>() : nullptr;
+    const UWorldStateSubsystem* WorldState = GameInstance ? GameInstance->GetSubsystem<UWorldStateSubsystem>() : nullptr;
 
     const FGameplayTagContainer Registered = GetRegisteredStepTagsToTrigger();
     UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("UQuestTriggerComponent::SendTriggerEvent : '%s' fired by '%s' against %d watched step(s); CustomData %s"),
@@ -245,18 +246,10 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
 
     for (const FGameplayTag& StepTag : Registered)
     {
-        // Branch per-step on state. Use the activation-blocker query as the single source of truth: AlreadyLive
-        // in the result means route to objective for per-fire Response; Blocked / PrereqUnmet (without AlreadyLive)
-        // means publish Blocked for adopter UI feedback; anything else (Idle, Completed, unknown) means silent -
-        // a trigger fire against a step the runtime hasn't activated isn't the trigger's concern.
-        TArray<FQuestActivationBlocker> Blockers;
-        if (StateSubsystem) Blockers = StateSubsystem->QueryQuestActivationBlockers(StepTag);
-
+        // Branch per-step on state. A fire goes to a running step's objective, which answers it. For a step that isn't running,
+        // Blocked and PrereqUnmet are published as a refusal, for adopter UI feedback. Anything else (Idle, Completed, unknown) is
+        // silent - a trigger fire against a step the runtime hasn't activated isn't the trigger's concern.
         FStepDispatch Dispatch;
-        for (const FQuestActivationBlocker& Blocker : Blockers)
-        {
-            if (Blocker.Reason == EQuestActivationBlocker::AlreadyLive) { Dispatch.bIsLive = true; break; }
-        }
 
         // Resolve watched-tag perspective to canonical + all aliases. The designer's authored StepTagsToTrigger may
         // hold any perspective form (canonical on standalone content; alias on LinkedQuestline content); the
@@ -268,6 +261,7 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
         {
             for (const FGameplayTag& Canonical : StateSubsystem->ResolveCanonicalTags(StepTag))
             {
+                Dispatch.bIsLive |= FQuestLifecycleQuery::IsLive(WorldState, Canonical) && !StateSubsystem->IsContainerTag(Canonical);
                 Dispatch.Channels.AddUnique(Canonical);
                 for (const FGameplayTag& Alias : StateSubsystem->GetAssetScopedAliasTagsForCanonical(Canonical))
                 {
@@ -279,9 +273,9 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
 
         // Filter to structural blockers - the user-actionable subset. Other reasons (NotPendingGiver, UnknownQuest)
         // mean the step isn't yet activated; trigger fires against those aren't surfaced.
-        if (!Dispatch.bIsLive)
+        if (!Dispatch.bIsLive && StateSubsystem)
         {
-            Dispatch.StructuralBlockers = Blockers.FilterByPredicate([](const FQuestActivationBlocker& B)
+            Dispatch.StructuralBlockers = StateSubsystem->QueryQuestActivationBlockers(StepTag).FilterByPredicate([](const FQuestActivationBlocker& B)
             {
                 return B.Reason == EQuestActivationBlocker::Blocked || B.Reason == EQuestActivationBlocker::PrereqUnmet;
             });

@@ -352,6 +352,23 @@ event pins had fired since 0.8.1.
 
 ### Fixes
 
+- **A give starts only the quests that are on offer.** When a questline is
+  placed more than once, the copies of a quest inside it share a tag, and a
+  give that named that tag started all of them, even ones the player hadn't
+  reached yet. If one copy was already running, the give was refused instead.
+  A give now starts each copy that is on offer and ready, and leaves the others
+  alone.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #50](https://github.com/TheGeebus/SimpleQuest/issues/50).
+
+- **A replayed questline no longer remembers its last run.** With Resettable
+  Replay on, each quest inside it was reset only when the new run got there.
+  Until then, its last result could still meet a prerequisite, and a quest that
+  had been deactivated still counted as deactivated. Everything inside that has
+  Resettable Replay on is now reset as the questline starts, also when you
+  replay it after a load. A Quest that was deactivated partway and then started
+  again is reset the same way.
+
 - **Observe Quest Lifecycle hears events again.** Since 0.8.1, the Blueprint
   node never told the game which of its events were ticked, so none of its
   event pins fired. The only signs were a warning in the log when the Blueprint

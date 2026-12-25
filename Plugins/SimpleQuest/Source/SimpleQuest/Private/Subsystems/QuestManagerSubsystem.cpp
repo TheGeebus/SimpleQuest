@@ -848,6 +848,7 @@ void UQuestManagerSubsystem::ResetQuestRunState(FGameplayTag QuestTag)
             ClearedPaths.Add(Entry.PathIdentity);
         }
     }
+    if (FQuestLifecycleQuery::IsDeactivated(WorldState, QuestTag)) RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Deactivated);
 }
 
 TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherRegisteredNodes(const UQuestlineGraph* Graph) const
@@ -1409,22 +1410,19 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
         return;
     }
 
-    // Authored replay of a questline that has already run: clear the per-run mirrors on the asset identity before it
-    // runs again so gates wired from it re-gate honestly. Inner nodes need no explicit walk - each resets itself as the
-    // inward cascade reaches it, exactly as ActivateNodeByTag does. The append-only Started and Completed anchors are
-    // never touched; only the clearable projection. ResetQuestRunState no-ops on a Live quest as a second guard.
-    if (bAlreadyStarted && bAuthoredReplay)
-    {
-        ResetQuestRunState(QuestlineTag);
-        UE_LOG(LogSimpleQuestActivation, Verbose,
-            TEXT("[Resettable] ActivateQuestlineGraph: '%s' replaying - cleared run-state mirrors on the asset identity."),
-            *Graph->GetName());
-    }
-
     ActivatingGraphPaths.Add(GraphPath);
     ON_SCOPE_EXIT { ActivatingGraphPaths.Remove(GraphPath); };
 
     RegisterQuestlineGraph(Graph);
+
+    // Authored replay of a questline that has already run: clear what its last run left, on the questline and on everything inside it, so
+    // whatever reads it waits for this run. After a load the questline is only registered now, so this can't come any earlier. The
+    // append-only Started and Completed anchors are never touched.
+    if (bAlreadyStarted && bAuthoredReplay)
+    {
+        ResetQuestRunState(QuestlineTag);
+        ResetInsideForReplay(QuestlineTag);
+    }
 
     FQuestToDo Item(EQuestToDoKind::StartQuestline, nullptr, EndingsSoFar);
     Item.Tag = QuestlineTag;
@@ -2607,56 +2605,43 @@ void UQuestManagerSubsystem::RefuseActivation(UQuestNodeBase& Node, const FGamep
 
 void UQuestManagerSubsystem::ResetForReplay(const UQuestNodeBase& Node, const FGameplayTag NodeTag, const bool bBypassPrerequisites)
 {
-    // Resettable-replay reset. A resettable-scoped node that (re-)activates after having completed - or via an
-    // explicit prerequisite bypass - begins a fresh run, so clear its per-run path mirror(s) before it runs so
-    // gates wired from it re-gate honestly. The append-only resolution registry and the Completed anchor are NEVER
-    // touched; only the clearable projection (ClearFact, count-agnostic). Guards: the activation must proceed (a
-    // Block-refused activation doesn't re-run, so DoActivate doesn't call this for one), and the node must not already be Live (a no-op mid-run re-entry must
-    // not wipe in-flight mirrors). Mirrors to clear come from the node's own resolution history (the registry knows
-    // the paths).
-    //
-    // *** A CONTAINER'S REPLAY ALSO RESETS ITS DESCENDANTS, EAGERLY. *** This used to be left to the inward cascade,
-    // on the theory that each descendant resets itself as the cascade re-enters it and any branch the replay does not
-    // re-enter keeps its mirror "correctly". That reasoning has a hole: a branch the replay has not re-entered YET is
-    // indistinguishable from one it never will, and its mirror is last run's answer either way. Content activated
-    // out of band - a room manager calling Activate Quest on containers deliberately left unwired from Start - is
-    // never reached by the cascade at all, so a gate across those containers read two of three as already true on
-    // the first beat of the second run and resolved the whole chapter. A per-run mirror surviving into the next run
-    // is stale by definition; clearing it up front is what makes it per-run. ResetQuestRunState still refuses to
-    // touch anything Live, so a descendant that is genuinely mid-flight keeps its state.
+    // Starting a quest over with Resettable Replay on clears what its last run left, so whatever waits on it waits for the new run. Only the
+    // facts go. Its history stays, and says which facts there are. A quest that is Live is left alone, because its facts are from the run it
+    // is in. A Quest clears what is inside it too.
     if (!Node.IsResettableReplay() || !WorldState) return;
 
-    const FGameplayTag CompletedFact = FQuestTagComposer::ResolveStateFactTag(NodeTag, EQuestStateLeaf::Completed);
-    const FGameplayTag LiveFact = FQuestTagComposer::ResolveStateFactTag(NodeTag, EQuestStateLeaf::Live);
-    const bool bWasCompleted = CompletedFact.IsValid() && WorldState->HasFact(CompletedFact);
-    const bool bCurrentlyLive = LiveFact.IsValid() && WorldState->HasFact(LiveFact);
-    if (!bCurrentlyLive && (bWasCompleted || bBypassPrerequisites))
+    const bool bWasOver = FQuestLifecycleQuery::IsTerminal(WorldState, NodeTag);
+    if (!FQuestLifecycleQuery::IsLive(WorldState, NodeTag) && (bWasOver || bBypassPrerequisites))
     {
         ResetQuestRunState(NodeTag);
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("[Resettable] reset path mirrors for '%s' (completed=%d bypass=%d)"),
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("[Resettable] reset path mirrors for '%s' (over=%d bypass=%d)"),
             *NodeTag.ToString(),
-            bWasCompleted,
+            bWasOver,
             bBypassPrerequisites);
 
-        if (Node.IsContainerNode())
-        {
-            int32 DescendantsReset = 0;
-            for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Loaded : LoadedNodeInstances)
-            {
-                const UQuestNodeBase* Descendant = Loaded.Value;
-                if (!Descendant || !Descendant->IsResettableReplay()) continue;
-
-                // MatchesTag is "this tag is the argument or a descendant of it"; exclude the container itself.
-                const FGameplayTag DescendantTag = Descendant->GetContextualTag();
-                if (!DescendantTag.IsValid() || DescendantTag == NodeTag || !DescendantTag.MatchesTag(NodeTag)) continue;
-
-                ResetQuestRunState(DescendantTag);
-                ++DescendantsReset;
-            }
-            UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("[Resettable] '%s' replay reset %d descendant(s) eagerly"),
-                *NodeTag.ToString(), DescendantsReset);
-        }
+        if (Node.IsContainerNode()) ResetInsideForReplay(NodeTag);
     }
+}
+
+void UQuestManagerSubsystem::ResetInsideForReplay(const FGameplayTag QuestTag)
+{
+    // *** A REPLAY RESETS EVERYTHING INSIDE UP FRONT, *** rather than leaving each quest to be reset when it is activated again. Until then
+    // it would go on answering for the last run, and a prerequisite can ask at any time. Something activated from outside the questline
+    // may not come up until much later, or at all.
+    int32 QuestsReset = 0;
+    for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Loaded : LoadedNodeInstances)
+    {
+        const UQuestNodeBase* Inner = Loaded.Value;
+        if (!Inner || !Inner->IsResettableReplay()) continue;
+
+        // MatchesTag is "this tag is the argument or a descendant of it"; exclude the argument itself.
+        const FGameplayTag InnerTag = Inner->GetContextualTag();
+        if (!InnerTag.IsValid() || InnerTag == QuestTag || !InnerTag.MatchesTag(QuestTag)) continue;
+
+        ResetQuestRunState(InnerTag);
+        ++QuestsReset;
+    }
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("[Resettable] '%s' starts over - reset %d quest(s) inside it"), *QuestTag.ToString(), QuestsReset);
 }
 
 void UQuestManagerSubsystem::ActOnActivation(const FQuestToDo& Item)
@@ -3146,46 +3131,28 @@ void UQuestManagerSubsystem::HandleGiveQuestEvent(FGameplayTag Channel, const FQ
         return;
     }
 
-    // Resolve canonical tags so each placement (standalone + every aliased contextual) gets the give-completion
-    // side effects independently. Single-instance case (no LinkedQuestline placements) collapses to one iteration.
-    // Without this, a giver firing for a quest reached via a LinkedQuestline would only target the standalone
-    // placement and leave the inlined contextual stuck in PendingGiver. RegisteredGiverQuestTags is the structural
-    // "this quest has a giver" set, populated at startup and never mutated at runtime; bBypassGiverGate=true on the
-    // ActivateNodeByTag below routes past the gate without re-entering PendingGiver while leaving the set intact
-    // for the next loop iteration / external re-activation.
-    TArray<FGameplayTag> CanonicalTags = StateSubsystem ? StateSubsystem->ResolveCanonicalTags(QuestTag) : TArray<FGameplayTag>{ QuestTag };
-
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleGiveQuestEvent: '%s' - clearing PendingGiver, activating %d placement(s) (CustomData %s, Instigator %s)"),
-        *QuestTag.ToString(),
-        CanonicalTags.Num(),
-        Event.Params.CustomData.IsValid() ? TEXT("populated") : TEXT("empty"),
-        Event.Params.Instigator.IsValid() ? *Event.Params.Instigator->GetName() : TEXT("null"));
-
-    // Deduplication by Instance pointer - same rationale as HandleActivationRequest's loop. ResolveCanonicalTags returns
-    // multiple entries when input is an alias; for multi-alias-of-single-Instance scenarios all entries resolve
-    // to the same pointer and the per-canonical work would be redundantly applied to the same Instance. State
-    // writes (ClearQuestPendingGiver) already fan out across perspectives via RemoveStateFactAcrossPerspectives;
-    // the attribution block already iterates Instance.GetAssetScopedAliasTags so all perspectives are covered in
-    // one iteration. Deduplication keeps multi-PLACEMENT iterations distinct since their pointers genuinely differ.
-    TSet<UQuestNodeBase*> SeenInstances;
+    // *** A GIVE STARTS WHAT IS OFFERED, *** and nothing else. The giver may have named a tag that several placements of the quest share.
+    // One that is running, finished, or not reached yet stays as it is, and one that is offered but not ready stays offered.
     TArray<FQuestToDo> Items;
-    for (const FGameplayTag& CanonicalTag : CanonicalTags)
+    for (const FGameplayTag& Placement : FQuestLifecycleQuery::GetEnabledPlacements(WorldState, StateSubsystem, QuestTag))
     {
-        if (!CanonicalTag.IsValid()) continue;
-
-        UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(CanonicalTag.GetTagName());
-        if (!Instance) continue;  // Skip canonicals with no loaded instance - avoids ActivateNodeByTag's noisy warning.
-        if (SeenInstances.Contains(Instance)) continue;
-        SeenInstances.Add(Instance);
+        UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(Placement.GetTagName());
+        if (!Instance) continue;
 
         FQuestToDo& Item = Items.Emplace_GetRef(EQuestToDoKind::Give, Instance, EndingsSoFar);
-        Item.Tag = CanonicalTag;
+        Item.Tag = Placement;
         Item.Giver = Event.Params.Instigator.Get();
 
         // What the giver passed goes to a Step, where it is merged with the Step's own settings.
         Item.Context = Instance->PendingActivationContext;
         if (Instance->IsStepNode()) Item.Context.IncomingParams = Event.Params;
     }
+
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleGiveQuestEvent: '%s' - clearing PendingGiver, activating %d placement(s) (CustomData %s, Instigator %s)"),
+        *QuestTag.ToString(),
+        Items.Num(),
+        Event.Params.CustomData.IsValid() ? TEXT("populated") : TEXT("empty"),
+        Event.Params.Instigator.IsValid() ? *Event.Params.Instigator->GetName() : TEXT("null"));
     WorkThrough(Items);
 }
 

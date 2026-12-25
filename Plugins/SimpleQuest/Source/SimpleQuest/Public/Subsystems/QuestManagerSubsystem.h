@@ -422,7 +422,7 @@ protected:
 	 */
 	virtual TArray<FGameplayTag> FindPlacementsOfAsset(FGameplayTag AssetIdentityTag) const;
 
-	/** Clears the clearable state mirror for every path a quest has resolved through (append-only registry untouched). Backs ResetQuestRunState. */
+	/** Clears what a quest's last run left: the fact for every path it has resolved through, and Deactivated. Its history stays. Does nothing while the quest is Live. */
 	virtual void ResetQuestRunState(FGameplayTag QuestTag);
 	
 	/**
@@ -1320,6 +1320,9 @@ private:
 
 	/** For a quest with Resettable Replay on that has finished before: clears what its last run left, and everything inside it left. */
 	void ResetForReplay(const UQuestNodeBase& Node, FGameplayTag NodeTag, bool bBypassPrerequisites);
+
+	/** Clears what the last run left on everything inside a Quest or a questline that has Resettable Replay on. */
+	void ResetInsideForReplay(FGameplayTag QuestTag);
 
 	/** Whether an outcome that Resolve Quest stored completes this quest as soon as it is active. */
 	bool CompletesAtOnce(FGameplayTag QuestTag) const;

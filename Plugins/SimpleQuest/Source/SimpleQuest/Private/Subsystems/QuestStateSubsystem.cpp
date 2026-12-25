@@ -318,12 +318,14 @@ TArray<FQuestActivationBlocker> UQuestStateSubsystem::QueryQuestActivationBlocke
 	UWorldStateSubsystem* WS = ResolveWorldState();
 	if (!WS) return Out;
 
-	// Resolve canonical placements so quest-by-name lifecycle checks consider every active placement (standalone
-	// + every aliased contextual). Without this, a quest reached only through a LinkedQuestline can never be given
-	// - the giver fires against the standalone-perspective tag (which has no PendingGiver fact set when only the
-	// inlined placement is active), and an exact-match check would refuse the give with NotPendingGiver despite
-	// the inlined placement being ready to receive. Top-level / non-aliased input collapses to a single iteration.
-	const TArray<FGameplayTag> CanonicalTags = ResolveCanonicalTags(QuestTag);
+	// A give starts every placement that is offered and ready, so nothing stands in its way while there is one.
+	if (FQuestLifecycleQuery::IsEnabled(WS, this, QuestTag)) return Out;
+
+	// Otherwise the offered placements say why not. The rest have no part in a give, whatever state they are in. They are only asked
+	// when no placement is offered at all.
+	TArray<FGameplayTag> CanonicalTags = FQuestLifecycleQuery::GetOfferedPlacements(WS, this, QuestTag);
+	const bool bOffered = !CanonicalTags.IsEmpty();
+	if (!bOffered) CanonicalTags = ResolveCanonicalTags(QuestTag);
 	auto AnyCanonical = [&CanonicalTags](TFunctionRef<bool(const FGameplayTag&)> Predicate) -> bool
 	{
 		for (const FGameplayTag& CanonicalTag : CanonicalTags)
@@ -339,7 +341,7 @@ TArray<FQuestActivationBlocker> UQuestStateSubsystem::QueryQuestActivationBlocke
 	//    from inner Step state, so a give forwarding activation to a Live wrapper with mixed-Live inner Steps is
 	//    valid - exactly the path the path-aware giver gate targets. Step Live blocks because Steps own
 	//    their Live state directly and re-activation while Live would corrupt lifecycle invariants.
-	if (AnyCanonical([WS, this](const FGameplayTag& Tag) { return FQuestLifecycleQuery::IsLive(WS, Tag) && !IsContainerTag(Tag); }))
+	if (!bOffered && AnyCanonical([WS, this](const FGameplayTag& Tag) { return FQuestLifecycleQuery::IsLive(WS, Tag) && !IsContainerTag(Tag); }))
 	{
 		FQuestActivationBlocker Blocker;
 		Blocker.Reason = EQuestActivationBlocker::AlreadyLive;
@@ -354,9 +356,8 @@ TArray<FQuestActivationBlocker> UQuestStateSubsystem::QueryQuestActivationBlocke
 		Out.Add(Blocker);
 	}
 
-	// 4. NotPendingGiver - quest hasn't been activated to giver-offer state on any placement. The give can target
-	//    whichever placement is in PendingGiver; only refuse when none is.
-	if (!AnyCanonical([WS](const FGameplayTag& Tag) { return FQuestLifecycleQuery::IsPendingGiver(WS, Tag); }))
+	// 4. NotPendingGiver - no placement of the quest waits for a giver.
+	if (!bOffered)
 	{
 		FQuestActivationBlocker Blocker;
 		Blocker.Reason = EQuestActivationBlocker::NotPendingGiver;

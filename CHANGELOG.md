@@ -45,9 +45,10 @@ become met or stop being met, whether it is waiting for a Giver or, for a
 Step, already running.
 
 Resolve Quest on an active quest now runs the graph, as if the quest had
-finished on its own. And ending a quest from inside one of its own events now
-really ends it: nothing more starts in it, and the rewards it earned are still
-paid.
+finished on its own. On a quest nothing has activated yet, it stores the
+outcome until something does, and saves keep it. And ending a quest from
+inside one of its own events now really ends it: nothing more starts in it,
+and the rewards it earned are still paid.
 
 ### Added
 
@@ -241,19 +242,34 @@ paid.
   keeping back inside a resolved Quest is dropped, and releasing that hold
   later does nothing. A linked questline's own tag now stands for the Linked
   Questline node that places it, unless the questline is running on its own;
-  if several nodes place it, the call logs a Warning and does nothing. A quest
-  that isn't active works as before: the outcome is recorded, COMPLETED is
-  published, and nothing starts. **This is a breaking change if you counted on
-  Resolve Quest leaving the graph where it was.**
+  if several nodes place it, the call logs a Warning and does nothing. **This
+  is a breaking change if you counted on Resolve Quest leaving the graph where
+  it was.**
+
+- **Resolve Quest on a quest nothing has activated yet now stores the
+  outcome.** It used to record the outcome and publish COMPLETED right away,
+  and nothing wired to that outcome happened. Now the outcome waits until
+  something activates the quest. The quest then publishes ACTIVATED and
+  COMPLETED without ever starting, its rewards are granted, and what comes
+  next starts. A Giver doesn't have to give it first. Unmet prerequisites
+  still make it wait, a Blocked quest still can't complete, and a hold still
+  delays what comes next. The outcome is used once, and calling Resolve Quest
+  again before then replaces it. Saves keep it. End Questline Run and Reset
+  Quest State drop it, but Deactivate Quest doesn't. **This is a breaking
+  change if you resolved a quest before it was active and relied on the
+  result at once:** check Force Forward Activation to complete it right away.
 
 - **Resolve Quest's Override Existing is now Force Forward Activation.** It is
-  still off by default, and still lets a finished quest complete again. On an
-  active quest, it also completes without waiting for prerequisites, and what
-  comes next starts at once, even if a hold is on that quest. The hold stays
-  on and still delays everything else. It doesn't get past a block. **This is
-  a breaking change if you used Override Existing:** set the new pin instead.
-  In C++, `bOverrideExisting` on `FQuestResolveRequestEvent` is now
-  `bForceForwardActivation`.
+  still off by default, and still lets a finished quest complete again, which
+  now also grants its rewards and starts what comes next. On an active quest,
+  it completes without waiting for prerequisites, and what comes next starts
+  at once, even if a hold is on that quest. The hold stays on and still delays
+  everything else. On a quest nothing has activated yet, it activates and
+  completes the quest right away. If no loaded questline has the quest's tag,
+  it records the outcome and publishes COMPLETED, and nothing starts. It
+  doesn't get past a block. **This is a breaking change if you used Override
+  Existing:** set the new pin instead. In C++, `bOverrideExisting` on
+  `FQuestResolveRequestEvent` is now `bForceForwardActivation`.
 
 - **`ChainToNextNodes` has a new last parameter.** It is an
   `EQuestResolutionSource`, and says whether the graph or an outside call
@@ -403,6 +419,11 @@ paid.
   the quest looked ready, its Giver could give it early, and no ENABLED or
   DISABLED followed when its prerequisites changed. Loading now works out
   again what each offer is waiting for.
+
+- **A completion waiting on prerequisites survives a save.** When a Step's
+  objective finishes while its prerequisites are unmet, the completion waits
+  for them. A save didn't keep that, so after loading, the player had to do
+  the objective again. Now the completion is still waiting after a load.
 
 - **Giving or blocking a quest from On Activated no longer sends a wrong
   ENABLED.** A quest given as soon as it was offered still published ENABLED,

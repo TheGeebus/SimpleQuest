@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "Quests/Types/QuestDeferredCompletion.h"
 #include "Quests/Types/QuestResolutionRecord.h"
 #include "Quests/Types/QuestEntryRecord.h"
 #include "Quests/Types/QuestObjectiveRuntimeContext.h"
@@ -93,4 +94,20 @@ struct SIMPLEQUEST_API FSimpleQuestSaveSnapshot
 	 */
 	UPROPERTY(SaveGame)
 	TMap<FGuid, FSimpleQuestObjectiveSaveState> ObjectiveStates;
+
+	/**
+	 * Outcomes that were already decided for quests that couldn't complete yet, by quest tag. Either Resolve Quest was called before anything
+	 * activated the quest, or the quest's prerequisites were unmet. Empty in a save made before this field existed.
+	 */
+	UPROPERTY(SaveGame)
+	TMap<FGameplayTag, FQuestDeferredCompletion> StoredOutcomes;
+
+	/**
+	 * Quests and questlines that had started and not finished. The Live fact can't say: it is only there while a Step inside is active.
+	 * Without this, a Quest whose content was still waiting on a prerequisite would load as one that isn't running. Empty in a save made
+	 * before this field existed.
+	 */
+	UPROPERTY(SaveGame)
+	TSet<FGameplayTag> UnfinishedRuns;
 };
+

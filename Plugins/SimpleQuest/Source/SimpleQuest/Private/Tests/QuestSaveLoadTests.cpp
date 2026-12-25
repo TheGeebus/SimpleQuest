@@ -57,6 +57,13 @@ namespace
 		ObjectiveState.MaxElements     = 7;
 		Snapshot.ObjectiveStates.Add(TestStepGuid, ObjectiveState);
 
+		FQuestDeferredCompletion Stored;
+		Stored.OutcomeTag             = OutcomeTag;
+		Stored.Source                 = EQuestResolutionSource::External;   // non-default, as above
+		Stored.CallerParams.CustomTag = OutcomeTag;
+		Snapshot.StoredOutcomes.Add(QuestTag, Stored);
+		Snapshot.UnfinishedRuns.Add(QuestTag);
+
 		return Snapshot;
 	}
 }
@@ -129,6 +136,12 @@ bool FSimpleQuestSaveLoad_SnapshotRoundTrip::RunTest(const FString& Parameters)
 	const FSimpleQuestObjectiveSaveState State = Out.ObjectiveStates.FindRef(TestStepGuid);
 	TestEqual(TEXT("objective progress survived under its GUID key"), State.CurrentElements, 3);
 	TestEqual(TEXT("objective max survived"), State.MaxElements, 7);
+
+	const FQuestDeferredCompletion Stored = Out.StoredOutcomes.FindRef(QuestTag);
+	TestTrue (TEXT("stored outcome survived"), Stored.OutcomeTag == OutcomeTag);
+	TestTrue (TEXT("stored outcome's source survived"), Stored.Source == EQuestResolutionSource::External);
+	TestTrue (TEXT("stored outcome's custom tag survived"), Stored.CallerParams.CustomTag == OutcomeTag);
+	TestTrue (TEXT("the running quest survived"), Out.UnfinishedRuns.Contains(QuestTag));
 	return true;
 }
 

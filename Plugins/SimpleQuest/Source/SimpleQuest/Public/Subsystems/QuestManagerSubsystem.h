@@ -39,6 +39,7 @@ struct FQuestGivenEvent;
 struct FQuestlineStartRequestEvent;
 struct FQuestResolutionRecordedEvent;
 struct FQuestResolveRequestEvent;
+struct FSimpleQuestSaveSnapshot;
 struct FWorldStateFactAddedEvent;
 struct FWorldStateFactRemovedEvent;
 
@@ -358,6 +359,12 @@ protected:
 
 	/** Per-instance objective progress on live objectives, keyed by owning-Step QuestContentGuid. Read by snapshot capture. */
 	virtual TMap<FGuid, FSimpleQuestObjectiveSaveState> CaptureObjectiveStates() const;
+
+	/** Adds what no fact records to a save: which quests are running, and the outcomes decided for quests that can't complete yet. */
+	virtual void CaptureRunState(FSimpleQuestSaveSnapshot& Snapshot) const;
+
+	/** Takes both back from a save, once its facts are in place. */
+	virtual void RestoreRunState(const FSimpleQuestSaveSnapshot& Snapshot);
 
 	/**
 	 * The live node instance registered under Tag, or null when nothing is registered for it. Accepts any perspective the
@@ -1074,6 +1081,13 @@ private:
 	// Subscription handles for deferred completion prerequisite monitoring
 	TMap<FGameplayTag, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> DeferredCompletionPrereqHandles;
 
+	/**
+	 * Outcomes from Resolve Quest for quests that nothing has activated yet, by quest tag. The next activation that gets through to the
+	 * quest uses it up. An active quest's outcome is never here: it has completed, or it waits in DeferredCompletions.
+	 */
+	UPROPERTY(Transient)
+	TMap<FGameplayTag, FQuestDeferredCompletion> StoredOutcomes;
+
 	void DeferChainToNextNodes(UQuestNodeBase* Node, const FQuestDeferredCompletion& Completion);
 
 	/** Forgets a held completion and stops listening for its prerequisites. Does nothing when the quest holds none. */
@@ -1095,18 +1109,33 @@ private:
 	 */
 	const TCHAR* GetCompletionHoldReason(const UQuestNodeBase* Node) const;
 
+	/** The part of GetCompletionHoldReason that is about prerequisites, whether or not they matter to the quest right now. */
+	const TCHAR* GetPrerequisiteHoldReason(const UQuestNodeBase& Node) const;
+
 	/** Whether a quest is active: offered or started, and not finished since. A Quest counts even while nothing inside it is running. */
 	bool HasUnfinishedRun(FGameplayTag QuestTag) const;
 
-	/**
-	 * Resolve Quest on a Step, a Quest, or a questline that is active. Block refuses it. Unmet prerequisites hold the completion
-	 * until they're met, unless the request forces it through.
-	 */
-	void ResolveActiveQuest(FGameplayTag QuestTag, const FQuestResolveRequestEvent& Event);
+	/** Whether a quest that isn't active has finished. With Resettable Replay on, one that was reset by what it is in hasn't. */
+	bool HasFinished(FGameplayTag QuestTag) const;
 
 	/**
-	 * Completes an active quest on behalf of a caller outside the graph, then runs what the outcome is wired to. A Step's objective
-	 * is interrupted first. Everything inside a Quest or a questline is ended first. If forced, what comes next goes through a hold.
+	 * Resolve Quest on a Step, a Quest, or a questline that is active. Unmet prerequisites hold the completion until they're met, unless
+	 * it is forced through. HandleResolveRequest has already refused it for a Blocked quest.
+	 */
+	void ResolveActiveQuest(FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion);
+
+	/** Force Forward Activation on a quest that nothing has activated: activates it now, and it completes without starting. */
+	void ActivateAndComplete(FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion);
+
+	/** Completes a quest that just became active with the outcome stored for it, now or once nothing holds that back. */
+	void UseStoredOutcome(UQuestNodeBase* Node);
+
+	/** Puts one activation of a quest in its history. ENTRY RECORDED is the caller's to publish. */
+	void RecordArrival(const UQuestNodeBase& Node, const FQuestObjectiveRuntimeContext& Arrival, double EntryTime);
+
+	/**
+	 * Completes a quest on behalf of a caller outside the graph, then runs what the outcome is wired to. A Step's objective is
+	 * interrupted first. Everything inside a Quest or a questline is ended first. If forced, what comes next goes through a hold.
 	 */
 	void CompleteFromOutside(FGameplayTag QuestTag, FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& CallerParams, bool bForced);
 

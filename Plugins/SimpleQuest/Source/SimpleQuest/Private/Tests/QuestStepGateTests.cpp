@@ -10,6 +10,7 @@
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "SimpleQuestLog.h"
+#include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "Components/QuestTriggerComponent.h"
 #include "Events/QuestActivationRequestEvent.h"
 #include "Events/QuestBlockRequestEvent.h"
@@ -179,6 +180,10 @@ public:
 
 	static void SetObjectiveClass(UQuestStep* Step, UClass* Class)              { Step->QuestObjective = TSoftClassPtr<UQuestObjective>(Class); }
 	static void SetNumberOfElements(UQuestStep* Step, const int32 Count)        { Step->NumberOfElements = Count; }
+
+	/** What Resettable Replay compiles to on a Quest or a Step. */
+	template <typename TNode>
+	static void SetResettable(TNode* Node, const bool bResettable)              { Node->bResettableReplay = bResettable; }
 	static void SetGateMode(UQuestStep* Step, const EPrerequisiteGateMode Mode) { Step->PrerequisiteGateMode = Mode; }
 	template <typename TNode>
 	static FPrerequisiteExpression& Prerequisites(TNode* Node)                  { return Node->PrerequisiteExpression; }
@@ -3795,6 +3800,644 @@ bool FQuestStepGate_ForceGoesThroughAHold::RunTest(const FString& Parameters)
 		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Other, true);
 		FQuestStepGateTestAccess::Release(F.Manager, Hold);
 		TestEqual(TEXT("held inside: times the reward was granted once it was released"), Reward->TimesActivated, 0);
+	}
+	return true;
+}
+
+/**
+ * Resolve Quest on a Step that nothing has activated yet keeps the outcome. Whatever activates the Step later completes it with that
+ * outcome at once: ACTIVATED, then COMPLETED, and what the outcome is wired to starts. The Step never starts, and gets no objective. The
+ * outcome is used once.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StoredOutcomeCompletesAStep,
+	"SimpleQuest.StepGate.ResolveQuestKeepsAnOutcomeUntilAStepIsActivated", QuestStepGateTest::Flags)
+bool FQuestStepGate_StoredOutcomeCompletesAStep::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+	F.Register();
+	F.ListenToTheOffer();
+
+	FQuestEventPayload Details;
+	Details.CustomTag = TAG_StepGate_Other;
+	F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Other);
+	F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, false, Details);   // takes the place of the one before it
+	TestEqual(TEXT("events Gated's subscribers heard before anything activated it"), F.Listener->Sequence.Num(), 0);
+	TestFalse(TEXT("Gated completed before anything activated it"), F.IsCompleted(TAG_StepGate_Gated));
+	TestFalse(TEXT("Source went Live before anything activated Gated"), F.IsLive(TAG_StepGate_Source));
+
+	F.RequestActivation(TAG_StepGate_Gated);
+	TestEqual(TEXT("the events Gated's subscribers heard once it was activated, in order"), F.Listener->SequenceText(),
+		FString(TEXT("Activated, Ended")));
+	TestTrue(TEXT("Gated completed with the outcome of the later call"), F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
+	TestFalse(TEXT("Gated completed with the outcome of the earlier call"), F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Other));
+	TestFalse(TEXT("Gated is Live after it completed"), F.IsLive(TAG_StepGate_Gated));
+	TestNull(TEXT("an objective for Gated, which never started"), F.Gated->GetLiveObjective());
+	TestEqual(TEXT("activations in Gated's history"), F.StartsOf(TAG_StepGate_Gated), 1);
+	TestTrue(TEXT("Source, which the outcome is wired to, went Live"), F.IsLive(TAG_StepGate_Source));
+	TestTrue(TEXT("Source was started with the custom tag that Resolve Quest passed"),
+		F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+
+	if (!F.StartLive(*this, F.Gated)) return false;
+	TestEqual(TEXT("COMPLETED events for Gated after it was activated a second time"), F.Listener->Completions.Num(), 1);
+	TestNotNull(TEXT("an objective for Gated the second time"), F.Gated->GetLiveObjective());
+	return true;
+}
+
+/**
+ * Prerequisites, a Block, and a hold each keep a stored outcome waiting, as they do any other completion. A Giver doesn't: with an outcome
+ * already decided there is nothing to offer.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StoredOutcomeWaits,
+	"SimpleQuest.StepGate.AStoredOutcomeWaitsForWhateverHoldsTheQuest", QuestStepGateTest::Flags)
+bool FQuestStepGate_StoredOutcomeWaits::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bHasGiver : { false, true })
+	{
+		const FString Who = bHasGiver ? TEXT("with a Giver, ") : TEXT("no Giver, ");
+		{
+			FFixture F;
+			if (!F.Build(*this)) return false;
+			FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+			F.Register();
+			F.ListenToTheOffer();
+			F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+			if (bHasGiver) { F.Offer(TAG_StepGate_Gated); } else { F.RequestActivation(TAG_StepGate_Gated); }
+			TestEqual(*(Who + TEXT("nothing in the way: the events Gated's subscribers heard, in order")), F.Listener->SequenceText(),
+				FString(TEXT("Activated, Ended")));
+			TestTrue(*(Who + TEXT("nothing in the way: Source went Live")), F.IsLive(TAG_StepGate_Source));
+		}
+		{
+			FFixture F;
+			if (!F.Build(*this)) return false;
+			FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+			F.Register();
+			F.ListenToTheOffer();
+			F.Signals->SubscribeMessage<FQuestEntryRecordedEvent>(TAG_StepGate_Gated, F.Listener.Get(), &UQuestStepGateTestListener::OnEntryRecorded);
+			F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+			if (bHasGiver) { F.Offer(TAG_StepGate_Gated); } else { F.RequestActivation(TAG_StepGate_Gated); }
+			const FString Case = Who + TEXT("prerequisite unmet: ");
+			TestFalse(*(Case + TEXT("Gated completed before the door was open")), F.IsCompleted(TAG_StepGate_Gated));
+			TestTrue(*(Case + TEXT("Gated's completion waits")), F.IsHolding(TAG_StepGate_Gated));
+			TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.Gated->GetLiveObjective());
+
+			F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+			TestTrue(*(Case + TEXT("Gated completed once the door was open")), F.IsCompleted(TAG_StepGate_Gated));
+			TestEqual(*(Case + TEXT("the events Gated's subscribers heard, in order")), F.Listener->SequenceText(),
+				FString(bHasGiver ? TEXT("Activated, Enabled, Ended") : TEXT("Activated, Started, Ended")));
+			TestEqual(*(Case + TEXT("activations in Gated's history")), F.StartsOf(TAG_StepGate_Gated), 1);
+			TestEqual(*(Case + TEXT("ENTRY RECORDED events for Gated")), F.AnnouncedStartsOf(TAG_StepGate_Gated), 1);
+		}
+		{
+			// Without a Giver the Block turns the activation away. With one it turns away the give, so Gated is offered, and completes when
+			// the Block is cleared.
+			FFixture F;
+			if (!F.Build(*this)) return false;
+			F.Register();
+			F.ListenToTheOffer();
+			F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+			F.Block(TAG_StepGate_Gated);
+			if (bHasGiver) { F.Offer(TAG_StepGate_Gated); } else { F.RequestActivation(TAG_StepGate_Gated); }
+			const FString Case = Who + TEXT("Blocked: ");
+			TestFalse(*(Case + TEXT("Gated completed while it was Blocked")), F.IsCompleted(TAG_StepGate_Gated));
+
+			F.ClearBlock(TAG_StepGate_Gated);
+			TestEqual(*(Case + TEXT("Gated completed when the Block was cleared, if it was offered")), F.IsCompleted(TAG_StepGate_Gated), bHasGiver);
+			if (!bHasGiver) { F.RequestActivation(TAG_StepGate_Gated); }
+			TestEqual(*(Case + TEXT("the events Gated's subscribers heard, in order")), F.Listener->SequenceText(), FString(bHasGiver
+				? TEXT("Blocked, Activated, Unblocked, Enabled, Ended") : TEXT("Blocked, ActivationFailed, Unblocked, Activated, Ended")));
+		}
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Gated);
+		F.Register();
+		F.ListenToTheOffer();
+		if (!F.StartLive(*this, F.Source)) return false;
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		const FQuestAdvancementHold Hold = FQuestStepGateTestAccess::Hold(F.Manager, TAG_StepGate_Source);
+		if (!F.CompleteObjective(*this, F.Source)) return false;
+		TestEqual(TEXT("held: events Gated's subscribers heard before the release"), F.Listener->Sequence.Num(), 0);
+
+		FQuestStepGateTestAccess::Release(F.Manager, Hold);
+		TestEqual(TEXT("held: the events Gated's subscribers heard once it was released, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Activated, Ended")));
+	}
+	{
+		// A Quest with a prerequisite isn't activated until it is met.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+		F.RequestActivation(TAG_StepGate_Chapter);
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
+		TestEqual(TEXT("a Quest whose prerequisite is unmet: events heard before it was met"), F.Listener->Sequence.Num(), 0);
+
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestEqual(TEXT("a Quest whose prerequisite is unmet: the events heard once it was met, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Ended")));
+	}
+	return true;
+}
+
+/**
+ * With Force Forward Activation, Resolve Quest activates a Step that nothing has activated yet, completes it, and starts what the outcome
+ * is wired to, all before the call returns. A Giver and prerequisites are both skipped. Only a Block still refuses, whether or not the call
+ * is forced, and a refused call leaves nothing behind.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ForceCompletesAnUntouchedStep,
+	"SimpleQuest.StepGate.ForceForwardActivationCompletesAStepNothingActivated", QuestStepGateTest::Flags)
+bool FQuestStepGate_ForceCompletesAnUntouchedStep::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	AddExpectedMessagePlain(TEXT("it is Blocked"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+
+	for (const bool bBehindEverything : { false, true })
+	{
+		const FString Case = bBehindEverything ? TEXT("with a Giver and an unmet prerequisite: ") : TEXT("nothing in the way: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		if (bBehindEverything) { FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen); }
+		FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+		F.Register();
+		F.ListenToTheOffer();
+		if (bBehindEverything) { F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated)); }
+
+		FQuestEventPayload Details;
+		Details.CustomTag = TAG_StepGate_Other;
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, true, Details);
+		TestEqual(*(Case + TEXT("the events Gated's subscribers heard, in order")), F.Listener->SequenceText(), FString(TEXT("Activated, Ended")));
+		TestTrue(*(Case + TEXT("Gated completed")), F.IsCompleted(TAG_StepGate_Gated));
+		TestFalse(*(Case + TEXT("Gated is Live after it completed")), F.IsLive(TAG_StepGate_Gated));
+		TestNull(*(Case + TEXT("an objective for Gated, which never started")), F.Gated->GetLiveObjective());
+		TestEqual(*(Case + TEXT("activations in Gated's history")), F.StartsOf(TAG_StepGate_Gated), 1);
+		TestTrue(*(Case + TEXT("Gated's history has the custom tag that Resolve Quest passed")),
+			F.QuestState->GetLatestEntry(TAG_StepGate_Gated).ActivationParamsSnapshot.CustomTag == TAG_StepGate_Other);
+		TestTrue(*(Case + TEXT("Source went Live")), F.IsLive(TAG_StepGate_Source));
+		TestTrue(*(Case + TEXT("Source was started with the custom tag that Resolve Quest passed")),
+			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.Block(TAG_StepGate_Gated);
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, true);
+		TestFalse(TEXT("Blocked: Gated completed"), F.IsCompleted(TAG_StepGate_Gated));
+
+		F.ClearBlock(TAG_StepGate_Gated);
+		F.StartLive(*this, F.Gated);
+		TestFalse(TEXT("Blocked: Gated completed once it was activated after all"), F.IsCompleted(TAG_StepGate_Gated));
+	}
+	{
+		// The activation that was waiting for the door is over, so opening the door starts nothing, not even while Chapter is being completed.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+		F.Listener->Answers.Add(TEXT("Chapter Activated"), [&F]() { F.WorldState->AddFact(TAG_StepGate_DoorOpen); });
+		F.RequestActivation(TAG_StepGate_Chapter);
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done, true);
+		TestEqual(TEXT("a Quest waiting for its prerequisite: the events heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Ended")));
+	}
+	return true;
+}
+
+/**
+ * The same for a Quest, a Linked Questline under either of its tags, and a questline: stored until something activates it, or forced
+ * through now. Nothing inside it starts, and what its outcome leads to happens.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ResolveQuestBeforeAQuestIsActive,
+	"SimpleQuest.StepGate.ResolveQuestBeforeAQuestOrAQuestlineIsActive", QuestStepGateTest::Flags)
+bool FQuestStepGate_ResolveQuestBeforeAQuestIsActive::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bForced : { false, true })
+	{
+		const FString How = bForced ? TEXT("forced, ") : TEXT("stored, ");
+		for (const TCHAR* Which : { TEXT("a Quest"), TEXT("a Linked Questline by its placement"), TEXT("a Linked Questline by its own tag") })
+		{
+			const FString Case = How + Which + TEXT(": ");
+			const bool bLinked = FCString::Strcmp(Which, TEXT("a Quest")) != 0;
+			const bool bByItsOwnTag = FCString::Strstr(Which, TEXT("own tag")) != nullptr;
+			FChapterFixture F;
+			if (!F.Build(*this)) return false;
+			if (bLinked) { FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked); }
+			FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+			FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, TAG_StepGate_Source);
+
+			// The stored one is given before anything is loaded, when nobody can tell yet what a linked questline's own tag stands for.
+			if (bForced) { F.Register(); }
+			F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+			FQuestEventPayload Details;
+			Details.CustomTag = TAG_StepGate_Other;
+			F.Resolve(bByItsOwnTag ? TAG_StepGate_Linked : TAG_StepGate_Chapter, TAG_StepGate_Done, bForced, Details);
+			if (!bForced)
+			{
+				TestEqual(*(Case + TEXT("events heard before anything activated Chapter")), F.Listener->Sequence.Num(), 0);
+				F.Register();
+				F.RequestActivation(TAG_StepGate_Chapter);
+			}
+			TestEqual(*(Case + TEXT("the events heard, in order")), F.Listener->SequenceText(), FString(TEXT("Chapter Activated, Chapter Ended")));
+			TestTrue(*(Case + TEXT("quest state has Chapter's outcome")), F.QuestState->HasResolvedWith(TAG_StepGate_Chapter, TAG_StepGate_Done));
+			TestFalse(*(Case + TEXT("Inner went Live")), F.IsLive(TAG_StepGate_Inner));
+			TestTrue(*(Case + TEXT("Source, which Chapter's outcome is wired to, went Live")), F.IsLive(TAG_StepGate_Source));
+			TestEqual(*(Case + TEXT("activations in Chapter's history")), F.StartsOf(TAG_StepGate_Chapter), 1);
+			TestEqual(*(Case + TEXT("ENTRY RECORDED events for Chapter")), F.AnnouncedStartsOf(TAG_StepGate_Chapter), 1);
+			if (bLinked) { TestTrue(*(Case + TEXT("the linked questline completed")), F.IsCompleted(TAG_StepGate_Linked)); }
+			if (bForced)
+			{
+				const FQuestEntryArrival Activation = F.QuestState->GetLatestEntry(TAG_StepGate_Chapter);
+				TestTrue(*(Case + TEXT("Chapter's history has the custom tag that Resolve Quest passed")),
+					Activation.ActivationParamsSnapshot.CustomTag == TAG_StepGate_Other);
+				TestTrue(*(Case + TEXT("Chapter's history says it was activated from outside the graph")),
+					Activation.Provenance == EQuestActivationProvenance::ExternalAPI);
+			}
+
+			F.RequestActivation(TAG_StepGate_Chapter);
+			TestTrue(*(Case + TEXT("Inner went Live when Chapter was activated a second time")), F.IsLive(TAG_StepGate_Inner));
+		}
+		{
+			const FString Case = How + TEXT("a questline: ");
+			FFixture F;
+			if (!F.Build(*this)) return false;
+			UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+			FQuestStepGateTestAccess::AddQuestlineReward(F.Graph.Get(), TAG_StepGate_Done, Reward);
+			FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+			if (bForced) { F.Register(); }
+			F.FollowByName({ TAG_StepGate_Questline });
+			F.Resolve(TAG_StepGate_Questline, TAG_StepGate_Done, bForced);
+			if (!bForced)
+			{
+				TestEqual(*(Case + TEXT("events heard before it was started")), F.Listener->Sequence.Num(), 0);
+				FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+			}
+			TestEqual(*(Case + TEXT("the events heard, in order")), F.Listener->SequenceText(),
+				FString(TEXT("StepGateFixture Activated, StepGateFixture Ended")));
+			TestTrue(*(Case + TEXT("it completed")), F.IsCompleted(TAG_StepGate_Questline));
+			TestFalse(*(Case + TEXT("Gated, which it starts with, went Live")), F.IsLive(TAG_StepGate_Gated));
+			TestEqual(*(Case + TEXT("times its reward for the outcome was granted")), Reward->TimesGranted, 1);
+			TestEqual(*(Case + TEXT("starts in its history")), F.StartsOf(TAG_StepGate_Questline), 1);
+		}
+	}
+	{
+		// Placed twice, the questline's own tag doesn't say which placement is meant, so the outcome goes to neither.
+		AddExpectedMessagePlain(TEXT("Use the tag of the placement"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Nested, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Resolve(TAG_StepGate_Linked, TAG_StepGate_Done);
+		F.Register();
+		F.StartLive(*this, F.Chapter);
+		TestFalse(TEXT("stored, a questline placed twice: Chapter completed"), F.IsCompleted(TAG_StepGate_Chapter));
+	}
+	{
+		// There is no graph to run, so all that can happen now is that the outcome is recorded and announced.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.FollowByName({ TAG_StepGate_Questline });
+		F.Resolve(TAG_StepGate_Questline, TAG_StepGate_Done, true);
+		TestEqual(TEXT("forced, a questline that isn't loaded: the events heard"), F.Listener->SequenceText(),
+			FString(TEXT("StepGateFixture Ended")));
+		TestTrue(TEXT("forced, a questline that isn't loaded: quest state has its outcome"),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Questline, TAG_StepGate_Done));
+	}
+	return true;
+}
+
+/**
+ * A quest that has finished, by completing or by being deactivated, ignores Resolve Quest unless it is forced. Forced, it completes again
+ * with everything the outcome leads to, and isn't activated a second time. With Resettable Replay on, a Step that was reset because the
+ * Quest it is in started over hasn't finished.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ResolveQuestOnAFinishedQuest,
+	"SimpleQuest.StepGate.ResolveQuestCompletesAFinishedQuestAgainOnlyIfForced", QuestStepGateTest::Flags)
+bool FQuestStepGate_ResolveQuestOnAFinishedQuest::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	AddExpectedMessagePlain(TEXT("it has already finished"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 6);
+
+	for (const bool bDeactivated : { false, true })
+	{
+		const FString Case = bDeactivated ? TEXT("deactivated: ") : TEXT("completed: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestUtility* Reward = nullptr;
+		FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, Reward));
+		F.Register();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		if (bDeactivated) { F.Deactivate(TAG_StepGate_Gated); } else if (!F.CompleteObjective(*this, F.Gated)) return false;
+		F.ListenToTheOffer();
+		F.Listener->Sequence.Reset();
+		const int32 GrantedBefore = Reward->TimesActivated;
+
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		TestEqual(*(Case + TEXT("events Gated's subscribers heard when the call wasn't forced")), F.Listener->Sequence.Num(), 0);
+
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, true);
+		TestEqual(*(Case + TEXT("the events Gated's subscribers heard when it was")), F.Listener->SequenceText(), FString(TEXT("Ended")));
+		TestEqual(*(Case + TEXT("times the reward was granted by the forced call")), Reward->TimesActivated - GrantedBefore, 1);
+		TestTrue(*(Case + TEXT("Gated is Completed")), F.IsCompleted(TAG_StepGate_Gated));
+		TestFalse(*(Case + TEXT("Gated is still Deactivated")), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Gated));
+		TestEqual(*(Case + TEXT("activations in Gated's history")), F.StartsOf(TAG_StepGate_Gated), 1);
+	}
+	{
+		// Resettable Replay goes by the fact a completion leaves for its path. Without an outcome there is none, and the Step has finished anyway.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::SetResettable(F.Gated, true);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		F.Resolve(TAG_StepGate_Gated, FGameplayTag());
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		F.RequestActivation(TAG_StepGate_Gated);
+		TestTrue(TEXT("completed without an outcome, Resettable Replay on: Gated went Live when it was activated again"),
+			F.IsLive(TAG_StepGate_Gated));
+	}
+	for (const bool bResettable : { false, true })
+	{
+		// With an outcome there is one, and FChapterFixture doesn't register those.
+		FGameplayTag PathFacts[2];
+		const FScopedFixtureGameplayTags PathTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+			{ PathFacts[0], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Path.StepGateFixture.Done") },
+			{ PathFacts[1], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Inner.Path.StepGateFixture.Done") } });
+
+		// Chapter starts Nested, and completes when Deep does. Inner is only ever activated from outside.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+		FQuestStepGateTestAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		FQuestStepGateTestAccess::WireExit(F.Deep, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FQuestStepGateTestAccess::SetResettable(F.Chapter, bResettable);
+		FQuestStepGateTestAccess::SetResettable(F.Inner, bResettable);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter) || !F.StartGiven(*this, F.Inner)) return false;
+		if (!F.CompleteObjective(*this, F.Inner) || !F.CompleteObjective(*this, F.Deep)) return false;
+		F.Resolve(TAG_StepGate_Inner, TAG_StepGate_Done);   // refused either way, because nothing has started over yet
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		F.Resolve(TAG_StepGate_Inner, TAG_StepGate_Done);
+		F.FollowByName({ TAG_StepGate_Inner });
+		F.RequestActivation(TAG_StepGate_Inner);
+		TestEqual(*FString::Printf(TEXT("Chapter started over, Resettable Replay %s: the events heard once Inner was activated, in order"),
+			bResettable ? TEXT("on") : TEXT("off")), F.Listener->SequenceText(),
+			FString(bResettable ? TEXT("Inner Activated, Inner Ended") : TEXT("Inner Activated")));
+	}
+	return true;
+}
+
+/**
+ * A stored outcome belongs to the run it was stored for. Ending the questline's run, a new game, and a load each drop it, and so does a
+ * subscriber to ACTIVATED that ends the quest just before it would be used. Resolving the quest from there replaces it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StoredOutcomeIsDropped,
+	"SimpleQuest.StepGate.AStoredOutcomeGoesWithTheRunItWasFor", QuestStepGateTest::Flags)
+bool FQuestStepGate_StoredOutcomeIsDropped::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const TCHAR* Ending : { TEXT("End Questline Run"), TEXT("a new game"), TEXT("a load") })
+	{
+		// A new game and a load drop it for a questline that isn't loaded yet, too. End Questline Run is for one that is.
+		const FString Case = FString(Ending) + TEXT(": ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		if (Case.StartsWith(TEXT("End"))) { F.Register(); }
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		F.Resolve(TAG_StepGate_Questline, TAG_StepGate_Done);
+		if (Case.StartsWith(TEXT("End")))             { FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get()); }
+		else if (Case.StartsWith(TEXT("a new game"))) { FQuestStepGateTestAccess::StartANewGame(F.Manager); }
+		else { USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), FSimpleQuestSaveSnapshot(), false); }
+
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		TestFalse(*(Case + TEXT("the questline completed with the outcome from before")), F.IsCompleted(TAG_StepGate_Questline));
+		TestFalse(*(Case + TEXT("Gated completed with the outcome from before")), F.IsCompleted(TAG_StepGate_Gated));
+		TestTrue(*(Case + TEXT("Gated, which the questline starts with, went Live")), F.IsLive(TAG_StepGate_Gated));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Gated });
+		F.Listener->Answers.Add(TEXT("Gated Activated"), [&F]() { F.Deactivate(TAG_StepGate_Gated); });
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		F.RequestActivation(TAG_StepGate_Gated);
+		TestEqual(TEXT("Deactivate Quest in ACTIVATED: the events Gated's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Gated Activated, Gated Deactivated")));
+		F.StartLive(*this, F.Gated);
+		TestFalse(TEXT("Deactivate Quest in ACTIVATED: Gated completed with the outcome from before"), F.IsCompleted(TAG_StepGate_Gated));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Gated });
+		F.Listener->Answers.Add(TEXT("Gated Activated"), [&F]() { F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Other); });
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		F.RequestActivation(TAG_StepGate_Gated);
+		TestTrue(TEXT("Resolve Quest in ACTIVATED: Gated completed with that outcome"),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Other));
+		F.StartLive(*this, F.Gated);
+		TestFalse(TEXT("Resolve Quest in ACTIVATED: Gated completed with the outcome from before too"),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
+	}
+	{
+		// What a save says is running is over in a new game, even if it was never loaded.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FSimpleQuestSaveSnapshot Save;
+		Save.UnfinishedRuns.Add(TAG_StepGate_Questline);
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		FQuestStepGateTestAccess::StartANewGame(F.Manager);
+		F.Register();
+		F.Resolve(TAG_StepGate_Questline, TAG_StepGate_Done);
+		TestFalse(TEXT("a new game after a load: the questline completed before it was started"), F.IsCompleted(TAG_StepGate_Questline));
+	}
+	return true;
+}
+
+/**
+ * A save keeps an outcome that is waiting: one that Resolve Quest stored for a Step nothing has activated, and one that waits with an active
+ * Step for its prerequisites, whether Resolve Quest or the Step's own objective decided it. It also keeps which Quests are running, so
+ * Resolve Quest completes one of those after a load too.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ResolveQuestAcrossASave,
+	"SimpleQuest.StepGate.ASaveKeepsWhatResolveQuestLeftWaiting", QuestStepGateTest::Flags)
+bool FQuestStepGate_ResolveQuestAcrossASave::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	// Saves in one game and loads in another, which is how a player comes back to it.
+	for (const TCHAR* When : { TEXT("not activated"), TEXT("offered"), TEXT("running"), TEXT("finished by its objective") })
+	{
+		const FString Case = FString(When) + TEXT(" when saved: ");
+		const bool bActivated = !Case.StartsWith(TEXT("not"));
+		const bool bByObjective = Case.StartsWith(TEXT("finished"));
+		FSimpleQuestSaveSnapshot Save;
+		const auto SetUp = [this](FFixture& F)
+		{
+			if (!F.Build(*this)) return false;
+			FQuestStepGateTestAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+			FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+			return true;
+		};
+		{
+			FFixture F;
+			if (!SetUp(F)) return false;
+			F.Register();
+			if (Case.StartsWith(TEXT("offered"))) { F.Offer(TAG_StepGate_Gated); }
+			else if (bActivated && !F.StartLive(*this, F.Gated)) return false;
+			FQuestEventPayload Details;
+			Details.CustomTag = TAG_StepGate_Other;
+			if (!bByObjective) { F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, false, Details); }
+			else if (!F.CompleteObjective(*this, F.Gated)) return false;
+			Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+		}
+
+		FFixture F;
+		if (!SetUp(F)) return false;
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		F.Restore();
+		if (!bActivated) { F.RequestActivation(TAG_StepGate_Gated); }
+		TestFalse(*(Case + TEXT("Gated completed before the door was open")), F.IsCompleted(TAG_StepGate_Gated));
+		TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.Gated->GetLiveObjective());
+
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestTrue(*(Case + TEXT("Gated completed with the outcome from the save once the door was open")),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
+		TestTrue(*(Case + TEXT("Source went Live")), F.IsLive(TAG_StepGate_Source));
+		TestEqual(*(Case + TEXT("Source was started with the custom tag that Resolve Quest passed before the save")),
+			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other, !bByObjective);
+	}
+	for (const bool bRestoredFirst : { true, false })
+	{
+		// Chapter runs, but nothing in it is active: Nested still waits for the door.
+		const FString Case = FString::Printf(TEXT("a Quest whose content waits, resolved %s it was restored: "),
+			bRestoredFirst ? TEXT("after") : TEXT("before"));
+		FSimpleQuestSaveSnapshot Save;
+		const auto SetUp = [this](FChapterFixture& F)
+		{
+			if (!F.Build(*this)) return false;
+			FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+			FQuestStepGateTestAccess::Prerequisites(F.Nested).AddFactLeaf(TAG_StepGate_DoorOpen);
+			return true;
+		};
+		{
+			FChapterFixture F;
+			if (!SetUp(F)) return false;
+			F.Register();
+			F.RequestActivation(TAG_StepGate_Chapter);
+			if (!TestTrue(*(Case + TEXT("Chapter had started when saved")), F.IsStarted(TAG_StepGate_Chapter))) return false;
+			Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+		}
+
+		FChapterFixture F;
+		if (!SetUp(F)) return false;
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		if (bRestoredFirst) { F.Restore(); }
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
+		if (!bRestoredFirst) { F.Restore(); }
+		TestTrue(*(Case + TEXT("Chapter completed")), F.IsCompleted(TAG_StepGate_Chapter));
+	}
+	for (const bool bStep : { true, false })
+	{
+		// Between a load and Restore Quest Graphs, a quest that was running is not there yet to complete.
+		const FString Case = bStep ? TEXT("a Step resolved right after the load: ") : TEXT("a questline resolved right after the load: ");
+		FSimpleQuestSaveSnapshot Save;
+		{
+			FFixture F;
+			if (!F.Build(*this)) return false;
+			FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+			FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+			if (!TestTrue(*(Case + TEXT("Gated was Live when saved")), F.IsLive(TAG_StepGate_Gated))) return false;
+			Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+		}
+
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		const FGameplayTag Resolved = bStep ? TAG_StepGate_Gated : TAG_StepGate_Questline;
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		F.Resolve(Resolved, TAG_StepGate_Done);
+		TestFalse(*(Case + TEXT("it completed before it was restored")), F.IsCompleted(Resolved));
+
+		F.Restore();
+		TestTrue(*(Case + TEXT("it completed once it was restored")), F.IsCompleted(Resolved));
+		TestFalse(*(Case + TEXT("Gated is Live after that")), F.IsLive(TAG_StepGate_Gated));
+	}
+	return true;
+}
+
+/** Three things Resolve Quest also has to get right: which run a questline's tag means, a gate that is still waiting, and no outcome. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ResolveQuestInLessCommonCases,
+	"SimpleQuest.StepGate.ResolveQuestInLessCommonCases", QuestStepGateTest::Flags)
+bool FQuestStepGate_ResolveQuestInLessCommonCases::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		// The questline that Chapter places is also running on its own, and its tag means that run.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		const TStrongObjectPtr<UQuestlineGraph> OnItsOwn(NewObject<UQuestlineGraph>(GetTransientPackage()));
+		FQuestStepGateTestAccess::SetIdentity(OnItsOwn.Get(), TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, OnItsOwn.Get());
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		F.Resolve(TAG_StepGate_Linked, TAG_StepGate_Done);
+		TestTrue(TEXT("placed and running on its own: the questline completed"), F.IsCompleted(TAG_StepGate_Linked));
+		TestFalse(TEXT("placed and running on its own: Chapter, its placement, completed"), F.IsCompleted(TAG_StepGate_Chapter));
+		TestTrue(TEXT("placed and running on its own: Inner, inside the placement, is still Live"), F.IsLive(TAG_StepGate_Inner));
+	}
+	{
+		// A gate inside Chapter stops waiting when Chapter is resolved, even though it leads out of Chapter.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestGate* Gate = nullptr;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, F.AddUtility(TAG_StepGate_Chapter, Gate));
+		FQuestStepGateTestAccess::Prerequisites(Gate).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FQuestStepGateTestAccess::WireForward(Gate, TAG_StepGate_Source);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+
+		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestFalse(TEXT("a waiting gate: Source, which it leads to, went Live after Chapter was resolved"), F.IsLive(TAG_StepGate_Source));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+		FQuestStepGateTestAccess::AddQuestlineReward(F.Graph.Get(), TAG_StepGate_Done, Reward);
+		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+
+		F.Resolve(TAG_StepGate_Questline, FGameplayTag());
+		TestTrue(TEXT("a questline resolved without an outcome: it completed"), F.IsCompleted(TAG_StepGate_Questline));
+		TestFalse(TEXT("a questline resolved without an outcome: Gated is still Live"), F.IsLive(TAG_StepGate_Gated));
+		TestEqual(TEXT("a questline resolved without an outcome: times its reward for Done was granted"), Reward->TimesGranted, 0);
 	}
 	return true;
 }

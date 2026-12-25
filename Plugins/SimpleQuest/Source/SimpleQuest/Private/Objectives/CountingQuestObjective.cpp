@@ -3,7 +3,9 @@
 
 #include "Objectives/CountingQuestObjective.h"
 #include "SimpleQuestLog.h"
+#include "Quests/QuestStep.h"
 #include "Quests/Types/QuestObjectiveActivationParams.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 
 
 void UCountingQuestObjective::OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime)
@@ -24,16 +26,29 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 	FQuestObjectiveTriggerContext OutContext = InContext;
 	OutContext.CurrentCount = CurrentElements;
 	OutContext.RequiredCount = MaxElements;
-	ReportProgress(OutContext);
 
-	if (CurrentElements >= MaxElements)
+	const bool bReachedCount = CurrentElements >= MaxElements;
 	{
-		CompleteObjectiveWithOutcome(OutcomeTag, NAME_None, OutContext);
-		// Not always true: a subscriber to the PROGRESS above can block the Step, which refuses the completion. The count stays
-		// at the threshold, so the next unit tries again.
-		return HasCompleted();
+		// Loading a save made from inside PROGRESS completes the objective from there, if this was the last unit.
+		UQuestStep* Step = Cast<UQuestStep>(GetOuter());
+		const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+		UQuestManagerSubsystem* Manager = Step && bReachedCount && GameInstance ? GameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+		FQuestToDo Rest(EQuestToDoKind::FinishCount, Step, Manager ? Manager->EndingsSoFar : 0);
+		Rest.Completion.OutcomeTag = OutcomeTag;
+		Rest.Payload.CompletionTrigger = OutContext;
+		const FScopedQuestToDo Remember(Manager, Rest);
+		ReportProgress(OutContext);
 	}
-	return false;
+
+	// Not always completed after this, even at the threshold: a subscriber to the PROGRESS above can block the Step, which refuses the
+	// completion. The count stays where it is, so the next unit tries again.
+	FinishCount(OutcomeTag, OutContext);
+	return HasCompleted();
+}
+
+void UCountingQuestObjective::FinishCount(const FGameplayTag OutcomeTag, const FQuestObjectiveTriggerContext& Context)
+{
+	if (CurrentElements >= MaxElements) CompleteObjectiveWithOutcome(OutcomeTag, NAME_None, Context);
 }
 
 void UCountingQuestObjective::SetCurrentElements(const int32 NewAmount)

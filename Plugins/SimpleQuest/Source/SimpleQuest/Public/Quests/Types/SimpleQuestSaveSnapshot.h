@@ -9,6 +9,7 @@
 #include "Quests/Types/QuestResolutionRecord.h"
 #include "Quests/Types/QuestEntryRecord.h"
 #include "Quests/Types/QuestObjectiveRuntimeContext.h"
+#include "Quests/Types/QuestToDo.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
 #include "SimpleQuestSaveSnapshot.generated.h"
 
@@ -82,8 +83,8 @@ struct SIMPLEQUEST_API FSimpleQuestSaveSnapshot
 	 * per-placement save key - see its contract on UQuestNodeBase; resolved to nodes via the compiled graph, not by
 	 * inverting the GUID), valid for content nodes AND tag-less utility nodes alike, mapping to the runtime context to
 	 * activate with. This "waiting" state is transient runtime state, not a fact, so without it a deferred node never
-	 * wakes on restore even when its prereq later satisfies. RestoreQuestlineGraph replays Activate for each entry,
-	 * which re-defers (or fires if the prereq is already met).
+	 * wakes on restore even when its prereq later satisfies. RestoreQuestlineGraph arms each
+	 * of them again, and starts any whose prerequisites are met by now.
 	 */
 	UPROPERTY(SaveGame)
 	TMap<FGuid, FQuestObjectiveRuntimeContext> DeferredActivations;
@@ -111,5 +112,13 @@ struct SIMPLEQUEST_API FSimpleQuestSaveSnapshot
 	 */
 	UPROPERTY(SaveGame)
 	TSet<FGameplayTag> UnfinishedRuns;
+
+	/**
+	 * What was still to come if the game was saved while a quest event was being published, such as the rest of the events of a completion,
+	 * and the quests it leads to. Once the questlines are restored, they carry on from there. Empty in a save made before this field
+	 * existed.
+	 */
+	UPROPERTY(SaveGame)
+	FQuestToDoList ToDo;
 };
 

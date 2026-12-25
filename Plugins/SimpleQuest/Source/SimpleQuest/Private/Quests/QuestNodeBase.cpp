@@ -55,8 +55,9 @@ void UQuestNodeBase::Activate(FGameplayTag InContextualTag)
         *InContextualTag.ToString(),
         bSatisfied ? TEXT("it is Blocked") : TEXT("prerequisite unsatisfied (bBypassPrerequisites would force it Live)"));
     
-    if (!bSatisfied) OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
+    // Waiting comes first, so a subscriber that meets the prerequisite on the spot is heard.
     DeferActivation(InContextualTag);
+    if (!bSatisfied) OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
 }
 
 void UQuestNodeBase::ActivateInternal(FGameplayTag InContextualTag)
@@ -73,6 +74,22 @@ void UQuestNodeBase::DeactivateInternal(FGameplayTag InContextualTag)
 void UQuestNodeBase::ForwardActivation()
 {
     OnNodeForwardActivated.ExecuteIfBound(this);
+}
+
+void UQuestNodeBase::WorkThenForward(const int32 Pieces)
+{
+    UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+    if (!Manager)
+    {
+        for (int32 Index = 0; Index < Pieces; ++Index) DoWork(Index);
+        ForwardActivation();
+        return;
+    }
+
+    FQuestToDo Item(EQuestToDoKind::UtilityWork, this, ActingSince != INDEX_NONE ? ActingSince : Manager->EndingsSoFar);
+    Item.Count = Pieces;
+    Item.Context = PendingActivationContext;
+    Manager->WorkThrough({ Item });
 }
 
 void UQuestNodeBase::ResetTransientState()

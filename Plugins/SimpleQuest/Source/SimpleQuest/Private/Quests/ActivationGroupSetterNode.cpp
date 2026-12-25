@@ -11,12 +11,13 @@ void UActivationGroupSetterNode::ActivateInternal(FGameplayTag InContextualTag)
 {
     // Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent.
 
+    WorkThenForward(GroupTag.IsValid() ? 1 : 0);
+}
+
+void UActivationGroupSetterNode::DoWork(const int32 Index)
+{
     UGameInstance* GI = CachedGameInstance.Get();
-    if (!GI || !GroupTag.IsValid())
-    {
-        ForwardActivation();
-        return;
-    }
+    if (!GI) return;
 
     // Transient signal: payload threads PendingActivationContext + OriginChain + OriginatingEventID reaching this
     // Setter so Listener-side stamping can mirror ChainToNextNodes::StampAndActivate. SourceTag is signal
@@ -43,6 +44,4 @@ void UActivationGroupSetterNode::ActivateInternal(FGameplayTag InContextualTag)
             PendingActivationContext.IncomingParams.OriginChain.Num(),
             *PendingActivationContext.IncomingParams.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short));
     }
-
-    ForwardActivation();
 }

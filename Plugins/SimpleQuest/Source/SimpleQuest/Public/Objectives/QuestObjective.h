@@ -462,7 +462,9 @@ public:
 	FORCEINLINE const TSet<TSoftObjectPtr<AActor>>& GetTargetActors() const { return TargetActors; }
 	FORCEINLINE const TSet<TSoftClassPtr<AActor>>& GetTargetClasses() const { return TargetClasses; }
 	FQuestObjectiveTriggerContext TakeCompletionContext() { return MoveTemp(CompletionContext); }
+	const FQuestObjectiveTriggerContext& GetCompletionContext() const { return CompletionContext; }
 	FQuestObjectiveActivationParams TakeForwardActivationParams() { return MoveTemp(ForwardActivationParams); }
+	const FQuestObjectiveActivationParams& GetForwardActivationParams() const { return ForwardActivationParams; }
 	
 	/**
 	 * True once this objective has resolved. The Step reads it to avoid re-firing deactivation hooks, and the

@@ -9,10 +9,15 @@
 
 void UStartQuestlineNode::ActivateInternal(FGameplayTag InContextualTag)
 {
-	// Intentionally skips Super — utility nodes do not write Active or publish FQuestStartedEvent. The
+	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. The
 	// questline-start request routes through the manager's HandleQuestlineStartRequest, which async-loads the
 	// graph and applies Params to the entry Step's PendingActivationContext. Single mechanism shared with
 	// USimpleQuestBlueprintLibrary::StartQuestline so graph-native and BP-callable paths converge.
+	WorkThenForward(1);
+}
+
+void UStartQuestlineNode::DoWork(const int32 Index)
+{
 	if (!Graph.IsNull())
 	{
 		if (UGameInstance* GI = CachedGameInstance.Get())
@@ -31,6 +36,4 @@ void UStartQuestlineNode::ActivateInternal(FGameplayTag InContextualTag)
 	{
 		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("UStartQuestlineNode: null Graph reference, skipping publish"));
 	}
-
-	ForwardActivation();
 }

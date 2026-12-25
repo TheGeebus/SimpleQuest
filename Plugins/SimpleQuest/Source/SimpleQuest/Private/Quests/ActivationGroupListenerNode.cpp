@@ -5,6 +5,7 @@
 
 #include "SimpleQuestLog.h"
 #include "Events/QuestActivationGroupTriggeredEvent.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 
 
@@ -43,18 +44,16 @@ void UActivationGroupListenerNode::OnRegisteredWithManager()
 
 void UActivationGroupListenerNode::OnGroupSignalReceived(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event)
 {
-	// Stamp the signal payload onto own PendingActivationContext. The manager's HandleOnNodeForwardActivated
-	// threads this onto each NextNodesOnForward destination, mirroring ChainToNextNodes::StampAndActivate.
-	// OriginChain is preserved verbatim - group is transparent to chain bookkeeping, so the Listener does NOT
-	// append its own tag. OriginatingEventID is similarly transparent: the cascade event ID identifies the
-	// gameplay event that originated the cascade reaching the Setter, and the Listener forwards that identity
-	// unchanged so the wrapper-completion gate downstream sees the same event we received. The wholesale
-	// ForwardParams assignment already carries both fields; the explicit re-stamps mirror the documented
-	// ForwardParams-vs-event-field duplication pattern (event field takes precedence). SourceTag from the
-	// event is informational only.
-	PendingActivationContext.IncomingParams = Event.ForwardParams;
-	PendingActivationContext.IncomingParams.OriginChain = Event.OriginChain;
-	PendingActivationContext.IncomingParams.OriginatingEventID = Event.OriginatingEventID;
+	UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+	if (!Manager) return;
+
+	// What the Listener leads to belongs to whatever activated the Setter, and goes by the moment that began. It gets what the Setter was
+	// activated with: a group adds nothing to the chain, and passes the OriginatingEventID on, so a Quest that completes further down
+	// recognizes the same gameplay event. SourceTag is only for information.
+	FQuestToDo Item(EQuestToDoKind::UtilityWork, this, Event.Since != INDEX_NONE ? Event.Since : Manager->EndingsSoFar);
+	Item.Context.IncomingParams = Event.ForwardParams;
+	Item.Context.IncomingParams.OriginChain = Event.OriginChain;
+	Item.Context.IncomingParams.OriginatingEventID = Event.OriginatingEventID;
 
 	UE_LOG(LogSimpleQuestActivation, Verbose,
 		TEXT("ActivationGroupListener '%s' received signal - source='%s' chain-depth=%d eventGuid=%s"),
@@ -63,9 +62,7 @@ void UActivationGroupListenerNode::OnGroupSignalReceived(FGameplayTag Channel, c
 		Event.OriginChain.Num(),
 		*Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short));
 
-	// What the Listener leads to belongs to whatever activated the Setter, and goes by the moment that began.
-	const TGuardValue<int32> ActingGuard(ActingSince, Event.Since);
-	ForwardActivation();
+	Manager->ForwardFromGroup(Item);
 }
 
 void UActivationGroupListenerNode::ResetTransientState()

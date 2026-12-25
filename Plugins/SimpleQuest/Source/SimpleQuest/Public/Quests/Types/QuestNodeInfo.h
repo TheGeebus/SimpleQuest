@@ -17,14 +17,14 @@ struct SIMPLEQUEST_API FQuestNodeInfo
 	GENERATED_BODY()
 
 	/** The node's routing/identity tag. Resolved at runtime from the compiler-assigned FName. */
-	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly, SaveGame)
 	FGameplayTag QuestTag;
 
 	/**
 	 * Unsanitized display name from the editor node label. Safe for direct UI display. Preserves spaces, punctuation, and
 	 * casing that the sanitized tag segment strips.
 	 */
-	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly, SaveGame)
 	FText DisplayName;
 
 	/**
@@ -32,7 +32,7 @@ struct SIMPLEQUEST_API FQuestNodeInfo
 	 * event payload for free - a display that wants to sort rows it has already received never has to look anything
 	 * up. Higher sorts earlier, 0 means "no opinion, use natural order", and only siblings ever compare.
 	 */
-	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly, SaveGame)
 	int32 OrderBias = 0;
 
 	/**
@@ -46,7 +46,7 @@ struct SIMPLEQUEST_API FQuestNodeInfo
 	 * Only comparable between nodes from the same compile. Two roots that know nothing about each other have no
 	 * shared position space, which is what Order Bias and natural order settle.
 	 */
-	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly, SaveGame)
 	int32 AuthoredPosition = INDEX_NONE;
 
 	/**
@@ -59,6 +59,6 @@ struct SIMPLEQUEST_API FQuestNodeInfo
 	 * on Third lift it above the step that starts it. *** A node's cause always precedes it, and no authoring
 	 * overrides that.
 	 */
-	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly, SaveGame)
 	int32 AuthoredSubtreeEnd = INDEX_NONE;
 };

@@ -60,7 +60,7 @@ struct SIMPLEQUEST_API FQuestResolutionEntry
  * history" with a chronologically ordered FQuestResolutionEntry per call to RecordResolution.
  *
  * Owned by UQuestStateSubsystem as a TMap<FGameplayTag, FQuestResolutionRecord> keyed by quest tag. Written
- * atomically alongside the WorldState facts in UQuestManagerSubsystem::SetQuestResolved, we should never touch one
+ * right after the WorldState facts by UQuestManagerSubsystem::DoComplete; we should never touch one
  * layer without the other. Append-only: every resolution adds an entry; no mutation, no overwrite.
  */
 USTRUCT(BlueprintType)

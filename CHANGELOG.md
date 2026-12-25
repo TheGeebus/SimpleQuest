@@ -54,6 +54,13 @@ Blocking a Quest now blocks everything inside it, and unblocking it clears
 everything inside. A Blocked Quest doesn't complete until the block is
 cleared.
 
+You can now save from inside any quest event. Before, a save made on COMPLETED,
+the natural place for an autosave, loaded with the Step finished and nothing
+after it started.
+
+The Observe Quest Lifecycle Blueprint node hears events again. None of its
+event pins had fired since 0.8.1.
+
 ### Added
 
 - **The questline editor has the Blueprint editor's node layout commands.**
@@ -146,6 +153,32 @@ cleared.
   objective that keeps its own count can ask with `PassesProgressGate`.
 
 ### Changed
+
+- **Saving no longer releases holds.** *Capture Quest State* used to release
+  every hold first, so an autosave during a cutscene let the next quest start.
+  The game you are playing now keeps its holds. They still aren't saved: in the
+  game you load, whatever they delayed goes ahead.
+
+- **All the facts of one quest change are written before anything hears about
+  any of them.** A handler on a quest's Completed fact no longer finds its Live
+  fact still there. If you use *On Any Fact Changed*, it fires once for the
+  whole change.
+
+- **DEACTIVATED reaches every listener before anything it leads to starts.**
+  Quests wired to a Deactivated output used to start while some listeners had
+  yet to hear it.
+
+- **A refused activation is in the quest's history before ACTIVATION FAILED
+  goes out.** A handler that read the history used to find the refusal missing.
+
+- **C++ utility nodes can have their work saved too.** A node that overrides
+  `ActivateInternal` works as before. One that calls `WorkThenForward` instead
+  carries on after a load if the game was saved partway through its work.
+
+- **`UQuestRewardNode::GrantRewardSet` is gone.** The quest manager grants
+  rewards now, so that a save can fall between two of them. **This is a
+  breaking change if your C++ calls it:** `TakeGrants` returns what one reward
+  grants, with its modifiers applied, and leaves publishing to you.
 
 - **Add Comment wraps the selected nodes.** Add Comment on the graph's
   right-click menu now puts the comment around the selected nodes, as the C
@@ -318,6 +351,32 @@ cleared.
   Opening one more brings the first panel forward.
 
 ### Fixes
+
+- **Observe Quest Lifecycle hears events again.** Since 0.8.1, the Blueprint
+  node never told the game which of its events were ticked, so none of its
+  event pins fired. The only signs were a warning in the log when the Blueprint
+  compiled, and another in play saying the quest "has no exposed events". Nodes
+  you've already placed work again without being replaced. The components that
+  listen for quest events weren't affected.
+
+- **A game saved from inside a quest event carries on where it was.** Events go
+  out while a quest is still completing or starting, and a save made in that
+  moment lost the rest: the next quests, rewards still to be granted, and facts
+  still to be added. A save on the last PROGRESS loaded with a full count and a
+  Step that never completed. A save on ACTIVATED or STARTED loaded an Objective
+  that was told it had been restored, when it had never been set up. All of it
+  now carries on after the load. Saves you already have still load.
+
+- **A Quest waiting on prerequisites remembers every way it was reached.** Two
+  quests could lead to different parts of a waiting Quest, and after a load
+  neither part started.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #52](https://github.com/TheGeebus/SimpleQuest/issues/52).
+
+- **Saving before a load has finished no longer loses progress.** What the load
+  still had to restore now goes into the new save.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #53](https://github.com/TheGeebus/SimpleQuest/issues/53).
 
 - **Questline rewards that hold only Reward Sets are now checked when the
   questline compiles.** Questline-level rewards keyed on an outcome that none
@@ -493,6 +552,21 @@ cleared.
   call to your function counts. An event two matching subscriptions both hear
   still arrives once.
 
+- **A function subscribed twice to the same tag is called once per event.** It
+  was called twice when the event went out on a single tag.
+
+- **Catching up on facts tells each handler about a fact once.** A Simple Core
+  Observer watching both `Power` and `Power.On` was told twice that `Power.On`
+  was already true, and so was an event bound to both with Subscribe To Fact
+  Added. Subscribing again after unsubscribing still tells it afresh.
+
+- **A handler that changes facts while catching up hears about it.** A fact it
+  added under the tag it was subscribing to never reached it, and a fact it
+  removed could still be reported as true.
+
+- **SimpleCore can be packaged on its own.** Unreal's plugin packaging stopped
+  on properties without a category and on two missing includes.
+
 - **ACTIVATED no longer says a Step's prerequisites are met when they
   aren't.** A Step with no Giver starts whatever its prerequisites say, and
   they gate its progress or completion while it runs. But its ACTIVATED always
@@ -549,6 +623,14 @@ cleared.
   plugin is now covered if it saves its settings under the panel's key.
 
 ### Documentation
+
+- **Saving and loading has a section of its own.** It's in Building your first
+  progression, and says which nodes to use, when you can save, and what a save
+  leaves out.
+
+- **SimpleCore has its own README and docs.** They're in the SimpleCore plugin
+  folder, and cover signals, world state, and the editor tools for projects
+  that use SimpleCore with or without SimpleQuest.
 
 - **The README is now a short introduction, and the reference moved to
   `Docs/`.** The README had grown to cover everything from installation to CI

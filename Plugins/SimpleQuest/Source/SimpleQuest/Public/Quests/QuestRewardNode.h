@@ -59,20 +59,16 @@ public:
 		FGameplayTag ResolvingQuestTag);
 
 	/**
-	 * Grant a reward set - shared core of node grants (ActivateInternal) and questline-level grants (at resolution).
-	 * Dispatches each reward's TryGrantReward against Incoming, finalizes every queued grant with the completion lineage
-	 * (Instigator / Origin*, recipient defaulting to the Instigator), publishes each on its RewardType channel. Signals
-	 * passed explicitly so a non-node caller (the manager) grants without a node's CachedGameInstance.
+	 * What one reward grants: asks it, applies its modifiers, and stamps where each grant came from (Instigator / Origin*, with the
+	 * recipient defaulting to the Instigator). Publishes nothing. The quest manager does that, for a reward node and a questline alike.
 	 */
-	static void GrantRewardSet(
-		const TArray<TObjectPtr<UQuestRewardBase>>& Rewards,
-		const FQuestRewardActivationContext& Incoming,
-		USignalSubsystem* Signals);
-	
+	static TArray<FQuestRewardContext> TakeGrants(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming);
+
 protected:
 	/** The rewards granted when this node activates, in order. Each computes + delivers independently. */
 	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UQuestRewardBase>> Rewards;
 
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void DoWork(int32 Index) override;
 };

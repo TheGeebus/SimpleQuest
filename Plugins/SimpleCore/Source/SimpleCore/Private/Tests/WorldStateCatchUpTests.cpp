@@ -3,10 +3,17 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "BlueprintFunctionLibs/SimpleCoreBlueprintLibrary.h"
+#include "Components/SimpleCoreObserverComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
 #include "Subsystems/WorldStateSubsystem.h"
+#include "Tests/SignalDedupeTestListener.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
 
 /**
@@ -43,8 +50,8 @@ namespace
 	 * A WorldState with no subsystem collection behind it, matching the fixture style of the other SimpleCore tests.
 	 * The signal subsystem is therefore unreachable, so AddFact records the fact and silently skips its publish - which
 	 * is exactly what these tests want, and is stated here so a later reader does not mistake them for coverage of the
-	 * DELIVERY half. GetFactsMatching reads nothing but the fact map, so it is fully exercised; SubscribeToFactAdded's
-	 * replay-then-wire behavior needs a real collection and is checked in PIE instead.
+	 * DELIVERY half. GetFactsMatching reads nothing but the fact map, so it is fully exercised. The
+	 * tests of delivery use FLiveCatchUpFixture, further down.
 	 *
 	 * The game instance must be the subsystem's outer: AddFact reaches the bus through GetGameInstance(), and a
 	 * different outer would make that null.
@@ -262,6 +269,202 @@ bool FWorldStateCatchUp_EmptyCasesReturnNothing::RunTest(const FString& Paramete
 	return true;
 }
 
+
+// -------------------------------------------------------------------------------------------------
+// Delivery. One handler is told once about each fact that is already true, however many of its
+// subscriptions match, which is the rule the bus keeps for live events. Skipping a fact is only right when
+// the handler really has been told, so most of these check the cases where it has not.
+// -------------------------------------------------------------------------------------------------
+namespace
+{
+	/** A game instance that is really initialized, because delivery needs the store and the bus to find each other. */
+	struct FLiveCatchUpFixture
+	{
+		FCatchUpFixtureTags Tags;   // first, so the tags exist before anything else in the fixture is built
+		TStrongObjectPtr<UGameInstance> GameInstance;
+		TStrongObjectPtr<UFactCatchUpTestListener> Listener;
+		UWorldStateSubsystem* WorldState = nullptr;
+		USignalSubsystem* Signals = nullptr;
+
+		FLiveCatchUpFixture()
+			: GameInstance(NewObject<UGameInstance>(GEngine, UGameInstance::StaticClass()))
+			, Listener(NewObject<UFactCatchUpTestListener>())
+		{
+			GameInstance->InitializeStandalone();
+			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			Signals = GameInstance->GetSubsystem<USignalSubsystem>();
+		}
+
+		~FLiveCatchUpFixture()
+		{
+			UWorld* World = GameInstance->GetWorld();
+			GameInstance->Shutdown();
+			if (World)
+			{
+				GEngine->DestroyWorldContext(World);
+				World->DestroyWorld(false);
+			}
+		}
+
+		bool IsValid() const { return WorldState && Signals; }
+
+		FDelegateHandle Watch(const FGameplayTag Tag, UFactCatchUpTestListener* Who = nullptr) const
+		{
+			return WorldState->SubscribeToFactAdded(Tag, Who ? Who : Listener.Get(), &UFactCatchUpTestListener::HandleFact);
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_OverlappingSubscriptionsCatchUpOnce,
+	"SimpleCore.WorldState.CatchUp.OverlappingSubscriptionsCatchUpOnce", CatchUpTestFlags)
+bool FWorldStateCatchUp_OverlappingSubscriptionsCatchUpOnce::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+
+	// Wide first, then narrow: the second subscription has nothing new to say.
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	Fixture.Watch(TAG_CatchUpFixture_Bravo);
+	TestEqual(TEXT("wide then narrow: times told about the fact both match"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("wide then narrow: times told about the fact one matches"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+
+	// Narrow first, then wide: the second still has to bring the facts the first couldn't match.
+	TStrongObjectPtr<UFactCatchUpTestListener> Reverse(NewObject<UFactCatchUpTestListener>());
+	Fixture.Watch(TAG_CatchUpFixture_Bravo, Reverse.Get());
+	Fixture.Watch(TAG_CatchUpFixture_Root, Reverse.Get());
+	TestEqual(TEXT("narrow then wide: times told about the fact both match"), Reverse->TimesTold(TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("narrow then wide: times told about the fact one matches"), Reverse->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+
+	// The Blueprint node, which binds by name and so identifies its handler a different way.
+	TStrongObjectPtr<UFactCatchUpTestListener> Dynamic(NewObject<UFactCatchUpTestListener>(Fixture.GameInstance.Get()));
+	FOnSignalReceived Delegate;
+	Delegate.BindUFunction(Dynamic.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleFactDynamic));
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Dynamic.Get(), TAG_CatchUpFixture_Root, Delegate);
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Dynamic.Get(), TAG_CatchUpFixture_Bravo, Delegate);
+	TestEqual(TEXT("Blueprint node: times told about the fact both match"), Dynamic->TimesTold(TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("Blueprint node: times told about the fact one matches"), Dynamic->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_SeparateHandlersEachCatchUp,
+	"SimpleCore.WorldState.CatchUp.SeparateHandlersEachCatchUp", CatchUpTestFlags)
+bool FWorldStateCatchUp_SeparateHandlersEachCatchUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+
+	TStrongObjectPtr<UFactCatchUpTestListener> Other(NewObject<UFactCatchUpTestListener>());
+	Fixture.Watch(TAG_CatchUpFixture_Root, Other.Get());
+	TestEqual(TEXT("times a second object was told, through the same function"), Other->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+
+	Fixture.WorldState->SubscribeToFactAdded(TAG_CatchUpFixture_Root, Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleFactToo);
+	TestEqual(TEXT("times a second function on the first object was told"), Fixture.Listener->CallsToo, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The subscriptions that don't prove a handler was told: one that ended, one that never caught up, and one
+// that was in place when the fact became true without being published.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_UntoldFactsStillCatchUp,
+	"SimpleCore.WorldState.CatchUp.UntoldFactsStillCatchUp", CatchUpTestFlags)
+bool FWorldStateCatchUp_UntoldFactsStillCatchUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	const FDelegateHandle First = Fixture.Watch(TAG_CatchUpFixture_Root);
+	Fixture.Signals->UnsubscribeMessage(TAG_CatchUpFixture_Root, First);
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	TestEqual(TEXT("times told after unsubscribing and subscribing again"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 2);
+
+	TStrongObjectPtr<UFactCatchUpTestListener> Plain(NewObject<UFactCatchUpTestListener>());
+	Fixture.Signals->SubscribeMessage<FWorldStateFactAddedEvent>(TAG_CatchUpFixture_Root, Plain.Get(), &UFactCatchUpTestListener::HandleFact);
+	Fixture.Watch(TAG_CatchUpFixture_Root, Plain.Get());
+	TestEqual(TEXT("times told when the earlier subscription was a plain one"), Plain->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep, EFactBroadcastMode::Suppress);
+	Fixture.Watch(TAG_CatchUpFixture_Bravo);
+	TestEqual(TEXT("times told about a fact added with Suppress"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 1);
+
+	TMap<FGameplayTag, int32> Saved = Fixture.WorldState->GetAllFacts();
+	Saved.Add(TAG_CatchUpFixture_Unrelated, 1);
+	TStrongObjectPtr<UFactCatchUpTestListener> Loaded(NewObject<UFactCatchUpTestListener>());
+	Fixture.Watch(TAG_CatchUpFixture_Unrelated, Loaded.Get());
+	Fixture.WorldState->RestoreFacts(Saved);
+	Fixture.Watch(TAG_CatchUpFixture_Unrelated, Loaded.Get());
+	TestEqual(TEXT("times told about a fact that came from a save"), Loaded->TimesTold(TAG_CatchUpFixture_Unrelated), 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A handler may change the store while it is being caught up. A fact it adds under the tag it is
+// subscribing to must reach it, and a fact it removes must not be reported as true afterward.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_ChangesDuringCatchUpAreHeard,
+	"SimpleCore.WorldState.CatchUp.ChangesDuringCatchUpAreHeard", CatchUpTestFlags)
+bool FWorldStateCatchUp_ChangesDuringCatchUpAreHeard::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	Fixture.Listener->OnTold = [&Fixture](const FGameplayTag FactTag)
+	{
+		if (FactTag != TAG_CatchUpFixture_Alpha) return;   // told first: facts are replayed in name order
+		Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Bravo);
+		Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	};
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+
+	TestEqual(TEXT("times told about the fact that was there throughout"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("times told about the fact added meanwhile"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("times told about the fact removed meanwhile"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Bravo), 0);
+	TestEqual(TEXT("deliveries marked as catch-up"), Fixture.Listener->CatchUps, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The Observer component, whose entries all share one handler. Registering again is how an owner asks to be
+// told afresh, so its own earlier subscriptions must not count against it.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateCatchUp_ObserverEntriesCatchUpOnce,
+	"SimpleCore.WorldState.CatchUp.ObserverEntriesCatchUpOnce", CatchUpTestFlags)
+bool FWorldStateCatchUp_ObserverEntriesCatchUpOnce::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+
+	AActor* Owner = Fixture.GameInstance->GetWorld()->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("the owning actor"), Owner)) return false;
+	USimpleCoreObserverComponent* Observer = NewObject<USimpleCoreObserverComponent>(Owner);
+	Observer->RegisterComponent();
+	Observer->OnFactAdded.AddDynamic(Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleObservedFact);
+	Observer->AddObservedFact(TAG_CatchUpFixture_Root, FObservedFactSettings());
+	Observer->AddObservedFact(TAG_CatchUpFixture_Bravo, FObservedFactSettings());
+	Owner->DispatchBeginPlay();   // finds the bus; registration itself waits a tick that never comes here
+	TestEqual(TEXT("times told before registering"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 0);
+
+	Observer->RegisterFactObserver();
+	TestEqual(TEXT("times told after registering"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 1);
+
+	Observer->RegisterFactObserver();
+	TestEqual(TEXT("times told after registering again"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Deep), 2);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("times told about a fact added live"), Fixture.Listener->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
 
 // -------------------------------------------------------------------------------------------------
 // Readiness holds. A store filled from elsewhere after BeginPlay (a network client's facts, an async

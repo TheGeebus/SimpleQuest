@@ -151,6 +151,39 @@ bool FSignalDedupe_OverlappingSubscriptionsDeliverOnce::RunTest(const FString& P
 }
 
 // -------------------------------------------------------------------------------------------------
+// The same rule with no hierarchy involved: one function subscribed twice to one tag is matched twice at a
+// single level of the walk. Easy to reach from a Blueprint that runs its Subscribe node a second time.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_SameTagTwiceDeliversOnce,
+	"SimpleCore.Signal.Dedupe.SameTagTwiceDeliversOnce", DedupeTestFlags)
+bool FSignalDedupe_SameTagTwiceDeliversOnce::RunTest(const FString& Parameters)
+{
+	FDedupeFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
+
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		Fixture.Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, Fixture.Listener, &USignalDedupeTestListener::HandlerA);
+	}
+
+	Fixture.Signals->PublishMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, FSignalDedupeTestEvent());
+	TestEqual(TEXT("calls from a publish on the tag itself"), Fixture.Listener->CallsA, 1);
+
+	// Heard from the parent tag, the two subscriptions still sit side by side on one level.
+	USignalDedupeTestListener* ParentListener = NewObject<USignalDedupeTestListener>(Fixture.GameInstance);
+	FGCObjectScopeGuard ParentListenerGuard(ParentListener);
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		Fixture.Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Root, ParentListener, &USignalDedupeTestListener::HandlerA);
+	}
+	Fixture.Signals->PublishMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Other, FSignalDedupeTestEvent());
+	TestEqual(TEXT("calls from a publish on a tag below"), ParentListener->CallsA, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
 // *** THE SABOTAGE CHECK. *** Collapsing the key to the listener alone would make the test above pass
 // and this one fail. It is not hypothetical: a component that inherits an observer's subscriptions can
 // bind handlers of its own on the same tags, and both are meant to fire.

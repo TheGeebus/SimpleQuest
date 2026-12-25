@@ -710,7 +710,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	// around LinkedQuestline recursion (below) so inner asset Exits attribute to the linked asset instead.
 	// Add to AllCompiledQuestTags so RegisterCompiledQuestTags expands the asset-identity state-leaf facts
 	// (SimpleQuest.State.<AssetSegment>.{Live, Completed, ...}) at module init - required for the runtime
-	// PublishGraphResolutions WSV write to land at a registered fact tag rather than no-op on an unregistered
+	// Completed fact that DoCompleteQuestline writes to land at a registered fact tag rather than no-op on an unregistered
 	// one. The per-outcome path facts need the same treatment and cannot be expanded from the identity alone,
 	// because which outcomes exist is a property of this graph's Exits.
 	const FName RootAssetIdentityName = FQuestTagComposer::MakeIdentityTag(TagPrefix, {});
@@ -947,7 +947,7 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 		{
 			// Utility forward output may cross one or more wrapper Exits: capture both the next-tag list AND the
 			// boundary-completion records the walk accumulates so HandleOnNodeForwardActivated can fire wrapper
-			// completion (SetQuestResolved + FQuestEndedEvent) before the chain fans out. Without this, a utility
+			// completion (its facts + FQuestEndedEvent) before the chain fans out. Without this, a utility
 			// node placed before a wrapper Exit silently drops the wrapper's completion: host stays Live forever,
 			// Path facts never emit, downstream Path-prereqs never satisfy.
 			//
@@ -1363,6 +1363,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
 	    UQuestPrereqRuleNode* Monitor = NewObject<UQuestPrereqRuleNode>(RootGraph);
 	    Monitor->GroupTag = RuleTag;
 		Monitor->AuthoredNodeGuid = Entries[0]->QuestGuid;
+		Monitor->QuestContentGuid = CombineGuids(CurrentOuterGuidChain, Monitor->AuthoredNodeGuid);
 
 	    UQuestlineNode_PrerequisiteRuleEntry* PrimaryEntry = Entries[0];
 	    if (Entries.Num() > 1)
@@ -1409,6 +1410,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
     	UActivationGroupSetterNode* Inst = NewObject<UActivationGroupSetterNode>(RootGraph);
     	Inst->GroupTag = Setter->GroupTag;
     	Inst->AuthoredNodeGuid = Setter->QuestGuid;
+    	Inst->QuestContentGuid = CombineGuids(CurrentOuterGuidChain, Inst->AuthoredNodeGuid);
 
         const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
         UtilityNodeKeyMap.Add(Node, UtilKey);
@@ -1438,6 +1440,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
     	UActivationGroupListenerNode* Inst = NewObject<UActivationGroupListenerNode>(RootGraph);
     	Inst->GroupTag = Getter->GroupTag;
     	Inst->AuthoredNodeGuid = Getter->QuestGuid;
+    	Inst->QuestContentGuid = CombineGuids(CurrentOuterGuidChain, Inst->AuthoredNodeGuid);
 
     	const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
     	UtilityNodeKeyMap.Add(Node, UtilKey);
@@ -2623,7 +2626,7 @@ void FQuestlineGraphCompiler::ComputeInnerBoundaryMaps(
 				OutBoundaryCompletionsByPath.FindOrAdd(Key).AddUnique(BC);
 			}
 
-    		// Register the wrapper's Path fact tag so SetQuestResolved at runtime can resolve and write it.
+    		// Register the wrapper's Path fact tag so WriteCompleted at runtime can resolve and write it.
     		// Without this, RequestGameplayTag returns invalid for the path fact and AddFact is a silent
     		// no-op - Completed appears (its tag is auto-registered by the state-fact infrastructure) but
     		// Path.<Outcome> stays missing. Mirrors the Step branch's path-fact registration in

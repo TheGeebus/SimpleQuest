@@ -41,6 +41,13 @@ struct FSignalSubscriberRecord
      * tag beneath it.
      */
     ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
+
+    /**
+     * True while the handler has been told about every true fact this subscription matches: the ones already true when it
+     * subscribed, and each one published since. The world state sets it, and reads it so that a handler's next overlapping
+     * subscription doesn't tell it the same facts again. An ordinary subscription never has it.
+     */
+    bool bCaughtUp = false;
 };
 
 /**
@@ -234,6 +241,19 @@ private:
      * PublishMessageOnChannelsRaw enforces. Implements the deduplication-on / sibling-publish split based on bAllChannels.
      */
     void DispatchOnChannels(const TArray<FGameplayTag>& Channels, const FInstancedStruct& Payload, bool bAllChannels);
+
+    // The three below are the world state's bookkeeping for FSignalSubscriberRecord::bCaughtUp. It lives here because it has
+    // to end when the subscription does.
+    friend class UWorldStateSubsystem;
+
+    /** Marks one subscription as caught up. */
+    void MarkCaughtUp(FGameplayTag Channel, FDelegateHandle Handle);
+
+    /** True when this handler has a caught-up subscription that a publish on Tag would reach. */
+    bool IsCaughtUpOn(const UObject* Listener, uint64 HandlerKey, FGameplayTag Tag) const;
+
+    /** Unmarks every subscription a publish on Tag would reach. For a fact that became true without being published. */
+    void ClearCaughtUpOn(FGameplayTag Tag);
 
     TMap<FGameplayTag, TArray<FSignalSubscriberRecord>> ChannelSubscribers;
     bool bIsShuttingDown = false;

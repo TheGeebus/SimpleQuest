@@ -12,7 +12,7 @@
 
 /**
  * Outbound payload that rides on quest event publishes. System-prepared package for external consumption by
- * BP delegates, K2 nodes, and subscription APIs. NOT used for inbound information feeding into the system —
+ * BP delegates, K2 nodes, and subscription APIs. NOT used for inbound information feeding into the system -
  * that's FQuestObjectiveTriggerContext's role.
  * 
  * Inherits Instigator, CustomData, lineage (OriginTag, OriginChain, OriginatingEventID) from FQuestContextBase.
@@ -23,7 +23,7 @@ struct SIMPLEQUEST_API FQuestEventPayload : public FQuestContextBase
 	GENERATED_BODY()
 
 	/** Compile-time display metadata for the originating node. Always populated from the node instance. */
-	UPROPERTY(BlueprintReadOnly)
+	UPROPERTY(BlueprintReadOnly, SaveGame)
 	FQuestNodeInfo NodeInfo;
 
 	/**
@@ -31,7 +31,7 @@ struct SIMPLEQUEST_API FQuestEventPayload : public FQuestContextBase
 	 * context that resolved the objective. For events with no triggering action (top-level entries, lifecycle
 	 * transitions driven by graph cascades), default-constructed.
 	 */
-	UPROPERTY(BlueprintReadOnly)
+	UPROPERTY(BlueprintReadOnly, SaveGame)
 	FQuestObjectiveTriggerContext CompletionTrigger;
 	
 	/**

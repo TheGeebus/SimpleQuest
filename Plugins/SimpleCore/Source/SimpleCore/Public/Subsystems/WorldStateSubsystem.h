@@ -33,7 +33,7 @@ struct SIMPLECORE_API FWorldStateFactAddedEvent : public FSignalEventBase
         , bCatchUp(bInCatchUp)
     {}
 
-    UPROPERTY(BlueprintReadWrite)
+    UPROPERTY(BlueprintReadWrite, Category="Facts")
     FGameplayTag StateTag;
 
     /**
@@ -44,7 +44,7 @@ struct SIMPLECORE_API FWorldStateFactAddedEvent : public FSignalEventBase
      * Read it as "this is already true", not "this just happened". A handler that plays a one-shot - a sound, a
      * flourish, a popup - should skip a catch-up delivery; a handler that sets state should run either way.
      */
-    UPROPERTY(BlueprintReadOnly)
+    UPROPERTY(BlueprintReadOnly, Category="Facts")
     bool bCatchUp = false;
 };
 
@@ -59,12 +59,30 @@ struct SIMPLECORE_API FWorldStateFactRemovedEvent : public FSignalEventBase
         : StateTag(InStateTag)
     {}
 
-    UPROPERTY(BlueprintReadWrite)
+    UPROPERTY(BlueprintReadWrite, Category="Facts")
     FGameplayTag StateTag;
 };
 
 /** Multicast fired after any mutation to WorldFacts. See UWorldStateSubsystem::OnAnyFactChanged for semantics. */
 DECLARE_MULTICAST_DELEGATE(FOnAnyFactChanged);
+
+/**
+ * Makes several fact changes as one. While one of these is in scope, AddFact, RemoveFact, and ClearFact change the facts right away and
+ * publish nothing. When the outermost one goes out of scope, every event that is due is published, in the order the changes were made.
+ * So nobody hears about the first change before the last one has been made.
+ *
+ * Give it no more than the changes that belong together. Code inside the scope can read the new facts, but no subscriber has heard of
+ * them yet.
+ */
+struct SIMPLECORE_API FScopedFactChanges
+{
+    explicit FScopedFactChanges(class UWorldStateSubsystem* InWorldState);
+    ~FScopedFactChanges();
+    UE_NONCOPYABLE(FScopedFactChanges);
+
+private:
+    class UWorldStateSubsystem* WorldState;
+};
 
 UCLASS()
 class SIMPLECORE_API UWorldStateSubsystem : public UGameInstanceSubsystem
@@ -120,8 +138,7 @@ public:
 
     /**
      * Every fact currently true at or under Channel, honoring the same routing rule the bus uses on delivery, sorted
-     * so the order is stable from run to run. This is the enumeration behind SubscribeToFactAdded's catch-up; it is
-     * public because the Blueprint path needs the identical list and must not re-derive it.
+     * so the order is stable from run to run. This is the enumeration behind SubscribeToFactAdded's catch-up.
      *
      * Returns a snapshot by value on purpose - a handler is free to add or remove facts while consuming it, and
      * iterating WorldFacts directly across that would be undefined.
@@ -132,9 +149,11 @@ public:
      * Subscribe to a fact becoming true - and be told immediately about the facts that are true already.
      *
      * The ordinary bus subscription only ever hears what happens next, so a component that spawns into a world where
-     * the power is already on hears nothing and has to go and ask. This asks on its behalf: every matching fact that
-     * is already true is delivered first, flagged bCatchUp, then the live subscription is wired. Both happen inside
-     * this call, so no publish can land between them and be seen twice.
+     * the power is already on hears nothing and has to go and ask. This asks on its behalf: it subscribes, and
+     * delivers every matching fact that is already true, flagged bCatchUp, before the call returns.
+     *
+     * A handler is told once about each fact, as it is for live events. If the same function on the same object already
+     * watches Power, subscribing it to Power.On as well doesn't tell it again that Power.On is true.
      *
      * A catch-up delivery goes only to the arriving subscriber - nothing is published and no other subscriber on the
      * channel sees anything. The callback's channel argument is the specific fact's tag, exactly as it would be on a
@@ -151,6 +170,15 @@ public:
         void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&), 
         ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
     
+    /**
+     * SubscribeToFactAdded for a Blueprint event, with the same catch-up. Blueprint reaches this via
+     * USimpleCoreBlueprintLibrary::SubscribeToFactAdded. Prefer the templated form in C++.
+     */
+    FDelegateHandle SubscribeToFactAddedDynamic(
+        FGameplayTag Channel,
+        const FOnSignalReceived& Delegate,
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+
     /**
      * Subscribe to a fact becoming false. The counterpart to SubscribeToFactAdded, and deliberately the simpler of
      * the pair: there is no catch-up, because there is nothing coherent to replay.
@@ -187,7 +215,7 @@ public:
      * per-call broadcast mode. Distinct from the per-tag FWorldStateFactAdded/RemovedEvent publishes - this
      * is a "registry mutated, refresh if you care about the whole map" signal for inspection surfaces (Facts
      * panel, future telemetry tools). Fires synchronously inside the mutation method, after the per-tag
-     * publish (if any). FSimpleMulticastDelegate semantics - bind via AddRaw, unbind via Remove. 
+     * publish (if any), and once for all the changes in an FScopedFactChanges. FSimpleMulticastDelegate semantics - bind via AddRaw, unbind via Remove. 
      */
     FOnAnyFactChanged OnAnyFactChanged;
 
@@ -233,6 +261,27 @@ private:
     UPROPERTY()
     TMap<FGameplayTag, int32> WorldFacts;
 
+    friend struct FScopedFactChanges;
+
+    struct FUnpublishedChange
+    {
+        FGameplayTag Tag;
+        bool bAdded = false;
+    };
+
+    /** Changes that have been made and not published yet, oldest first. */
+    TArray<FUnpublishedChange> UnpublishedChanges;
+
+    /** How many FScopedFactChanges are in scope. Nothing is published until it is back to zero. */
+    int32 OpenChangeScopes = 0;
+
+    /** Set by any change, published or not, until OnAnyFactChanged has fired for it. */
+    bool bAnyFactChanged = false;
+
+    /** Every change to a fact ends here, once it has been made. Publishes it now, or leaves that to the scope it was made in. */
+    void NoteChange(FGameplayTag Tag, bool bAdded, bool bPublish);
+    void PublishChanges();
+
     /** Who is still filling the store - see AddReadinessHold. Empty means ready. */
     TSet<FName> ReadinessHolds;
 
@@ -252,6 +301,13 @@ private:
      * so this header, which every fact subscriber includes, can leave UGameInstance forward-declared.
      */
     USignalSubsystem* GetSignalSubsystem() const;
+
+    /**
+     * The catch-up itself, shared by both forms of SubscribeToFactAdded. Subscribe makes the live subscription, and Tell
+     * delivers one already-true fact to the handler.
+     */
+    FDelegateHandle SubscribeWithCatchUp(FGameplayTag Channel, ESignalRoutingMode Routing, const UObject* Listener, uint64 HandlerKey,
+        TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, TFunctionRef<void(FGameplayTag)> Tell);
 };
 
 
@@ -262,24 +318,17 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
     void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&), 
     const ESignalRoutingMode Routing)
 {
-    USignalSubsystem* Signals = GetSignalSubsystem();
-    if (!Signals || !Listener || !Channel.IsValid() || !Function) return FDelegateHandle();
+    if (!Listener || !Function) return FDelegateHandle();
 
-    TArray<FGameplayTag> AlreadyTrue;
-    GetFactsMatching(Channel, Routing, AlreadyTrue);
-
-    // Catch-up runs BEFORE the subscription is wired. Wire-first would let a publish landing between the two steps
-    // reach the listener twice - once live, once in the replay. Nothing can interleave here: one synchronous call,
-    // no tick boundary. A handler is still free to re-enter, which is why the list above is a snapshot and why the
-    // listener is re-checked each time round.
-    TWeakObjectPtr<ListenerType> WeakListener(Listener);
-    for (const FGameplayTag& FactTag : AlreadyTrue)
-    {
-        if (!WeakListener.IsValid()) break;
-        (WeakListener.Get()->*Function)(FactTag, FWorldStateFactAddedEvent(FactTag, true));
-    }
-
-    return Signals->SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, Routing);
+    return SubscribeWithCatchUp(Channel, Routing, Listener, USignalSubsystem::MakeHandlerKey(Listener, Function),
+        [&](USignalSubsystem& Signals)
+        {
+            return Signals.SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, Routing);
+        },
+        [&](const FGameplayTag FactTag)
+        {
+            (Listener->*Function)(FactTag, FWorldStateFactAddedEvent(FactTag, true));
+        });
 }
 
 template<typename ListenerType>

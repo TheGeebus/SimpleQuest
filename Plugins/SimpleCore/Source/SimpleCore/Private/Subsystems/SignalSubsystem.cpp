@@ -24,13 +24,12 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
     int32 LevelsFired = 0;
 
     // (listener, handler) keys already delivered on this publish. VisitedTags stops us revisiting a TAG; this stops us
-    // calling one SUBSCRIBER twice, which is a different thing: a component watching Weather with Descendants and also
-    // Weather.Storm is matched at two levels of this one walk.
+    // calling one HANDLER twice, which is a different thing: a component watching Weather with Descendants and also
+    // Weather.Storm is matched at two levels of this one walk, and a function subscribed twice to one tag is matched
+    // twice at the same level.
     //
-    // Recorded at every level, but only checked above the first: a duplicate needs a handler matched at two different
-    // levels. Inline storage and a linear scan, which beats a TSet's hashing at these counts.
+    // Inline storage and a linear scan, which beats a TSet's hashing at these counts.
     TArray<uint64, TInlineAllocator<8>> DeliveredKeys;
-    bool bAboveExactChannel = false;
 
     while (CurrentTag.IsValid())
     {
@@ -51,7 +50,7 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
                 if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
 
                 const uint64 Key = Record.HandlerKey;
-                if (Key != 0 && bAboveExactChannel && DeliveredKeys.Contains(Key)) continue;
+                if (Key != 0 && DeliveredKeys.Contains(Key)) continue;
 
                 // Recorded only when the handler was called. A subscription whose type filter turned the event away must
                 // not stop the same handler from hearing it through another subscription further up.
@@ -59,7 +58,6 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
             }
             ++LevelsFired;
         }
-        bAboveExactChannel = true;
         CurrentTag = CurrentTag.RequestDirectParent();
     }
 
@@ -217,6 +215,47 @@ int32 USignalSubsystem::UnsubscribeFromChannel(const FGameplayTag Channel, UObje
             RemovedCount);
     }
     return RemovedCount;
+}
+
+void USignalSubsystem::MarkCaughtUp(const FGameplayTag Channel, const FDelegateHandle Handle)
+{
+    TArray<FSignalSubscriberRecord>* Records = ChannelSubscribers.Find(Channel);
+    if (!Records) return;
+    if (FSignalSubscriberRecord* Record = Records->FindByPredicate([Handle](const FSignalSubscriberRecord& R) { return R.Handle == Handle; }))
+    {
+        Record->bCaughtUp = true;
+    }
+}
+
+bool USignalSubsystem::IsCaughtUpOn(const UObject* Listener, const uint64 HandlerKey, const FGameplayTag Tag) const
+{
+    // The same walk a publish on Tag takes, asking the same routing question at each level.
+    for (FGameplayTag Current = Tag; Current.IsValid(); Current = Current.RequestDirectParent())
+    {
+        const TArray<FSignalSubscriberRecord>* Records = ChannelSubscribers.Find(Current);
+        if (!Records) continue;
+        for (const FSignalSubscriberRecord& Record : *Records)
+        {
+            if (!Record.bCaughtUp || Record.HandlerKey != HandlerKey) continue;
+            // The key is built from an address, and a new object can be given a dead one's. The weak pointer tells them apart.
+            if (Record.Listener.Get() != Listener) continue;
+            if (Current == Tag || FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) return true;
+        }
+    }
+    return false;
+}
+
+void USignalSubsystem::ClearCaughtUpOn(const FGameplayTag Tag)
+{
+    for (FGameplayTag Current = Tag; Current.IsValid(); Current = Current.RequestDirectParent())
+    {
+        TArray<FSignalSubscriberRecord>* Records = ChannelSubscribers.Find(Current);
+        if (!Records) continue;
+        for (FSignalSubscriberRecord& Record : *Records)
+        {
+            if (Current == Tag || FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) { Record.bCaughtUp = false; }
+        }
+    }
 }
 
 void USignalSubsystem::PublishMessageOnChannelsRaw(TArray<FGameplayTag> Channels, const FInstancedStruct& Payload, bool bAllChannels)

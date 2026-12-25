@@ -32,7 +32,7 @@ struct FObservedFactSettings
 	 * registers, flagged as a catch-up delivery, so an actor spawning into a world where the power is already on hears
 	 * about it rather than having to go and ask.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Facts")
 	bool bObserveAdded = true;
 
 	/**
@@ -40,7 +40,7 @@ struct FObservedFactSettings
 	 * missing: a fact store says what is true NOW, absence is the default condition of nearly every tag that could
 	 * exist, and a removal that already happened is a moment that has passed.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Facts")
 	bool bObserveRemoved = true;
 
 	/**
@@ -48,7 +48,7 @@ struct FObservedFactSettings
 	 * everything under MyGame.Weather" a single entry. Set it to Exact Match when a parent tag is the only thing you
 	 * mean and descendants would be noise.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Facts")
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
 };
 

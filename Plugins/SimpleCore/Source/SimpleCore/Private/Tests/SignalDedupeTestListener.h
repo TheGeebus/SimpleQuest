@@ -7,15 +7,16 @@
 #include "GameplayTagContainer.h"
 #include "Events/SignalEventBase.h"
 #include "StructUtils/InstancedStruct.h"
+#include "Subsystems/WorldStateSubsystem.h"
 #include "SignalDedupeTestListener.generated.h"
 
 /**
- * Fixture types for SignalDedupeTests. They live in a header rather than beside the tests because a bus subscriber must
+ * Fixture types for SignalDedupeTests and WorldStateCatchUpTests. They live in a header rather than beside the tests because a bus subscriber must
  * be a UObject with real member functions - the dispatcher stores a weak pointer and calls through a pointer-to-member -
  * and UnrealHeaderTool only generates reflection for types it finds in headers.
  *
  * NOT wrapped in WITH_DEV_AUTOMATION_TESTS: UHT does not evaluate that symbol, so guarding the UCLASS would leave the
- * generated code referencing a type the compiler had removed. The cost is two empty objects in the shipped module.
+ * generated code referencing a type the compiler had removed. The cost is a few small unused types in the shipped module.
  */
 USTRUCT()
 struct FSignalDedupeTestEvent : public FSignalEventBase
@@ -56,5 +57,49 @@ public:
 	int32 CallsRaw = 0;
 	int32 CallsDynamic = 0;
 	FGameplayTag LastChannelA;
+};
+
+/** Writes down every fact it is told about, through each of the three ways a fact handler can be bound. */
+UCLASS()
+class UFactCatchUpTestListener : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	void HandleFact(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event) { Record(Event.StateTag, Event.bCatchUp); }
+
+	/** A second function, so one object can hold two handlers. */
+	void HandleFactToo(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event) { ++CallsToo; }
+
+	/** For Blueprint's Subscribe To Fact Added, which binds by name. */
+	UFUNCTION()
+	void HandleFactDynamic(FGameplayTag MatchedChannel, FInstancedStruct Payload)
+	{
+		if (const FWorldStateFactAddedEvent* Event = Payload.GetPtr<FWorldStateFactAddedEvent>()) { Record(Event->StateTag, Event->bCatchUp); }
+	}
+
+	/** For the Observer component's On Fact Added. */
+	UFUNCTION()
+	void HandleObservedFact(FGameplayTag FactTag, bool bCatchUp) { Record(FactTag, bCatchUp); }
+
+	int32 TimesTold(const FGameplayTag& FactTag) const
+	{
+		return Told.FilterByPredicate([&FactTag](const FGameplayTag& Tag) { return Tag == FactTag; }).Num();
+	}
+
+	TArray<FGameplayTag> Told;
+	int32 CatchUps = 0;
+	int32 CallsToo = 0;
+
+	/** Runs inside each delivery, for a handler that changes something while it is being caught up. */
+	TFunction<void(FGameplayTag)> OnTold;
+
+private:
+	void Record(const FGameplayTag& FactTag, const bool bCatchUp)
+	{
+		Told.Add(FactTag);
+		if (bCatchUp) { ++CatchUps; }
+		if (OnTold) { OnTold(FactTag); }
+	}
 };
 

@@ -45,7 +45,7 @@ Editor-side compilation translates authored graphs into runtime node instances a
 
 ## Two-Plugin Architecture
 
-SimpleQuest is built on SimpleCore. SimpleCore has zero knowledge of quests - it's a standalone coordination layer that any plugin or project system can use.
+SimpleQuest is built on SimpleCore. SimpleCore has zero knowledge of quests - it's a standalone coordination layer that any plugin or project system can use. It has [its own documentation](../Plugins/SimpleCore/README.md).
 
 ### SimpleCore
 

@@ -56,7 +56,7 @@ struct FQuestEntryRouteList
 /**
  * One boundary crossing fired during ChainToNextNodes. When an inner-graph outcome routes through a
  * LinkedQuestline placement's Exit, the wrapper itself is treated as resolving with the matching outcome.
- * SetQuestResolved fires on WrapperTag (writes Completed and Path facts, records resolution history) and
+ * That completes WrapperTag like any other quest (Completed and Path facts, resolution history), and
  * FQuestEndedEvent publishes on the wrapper's tag. Compile-time populated by the LinkedQuestline branch and
  * accumulated by ResolvePinToTags as the walk crosses Exits; runtime consumed by ChainToNextNodes before
  * activating destination nodes (boundary facts must exist before downstream prereq evaluation).
@@ -92,8 +92,8 @@ struct FQuestPathNodeList
     TArray<FName> NodeTags;
 
     /**
-     * Boundary completions to fire when chaining through this path. Each entry triggers SetQuestResolved on
-     * the wrapper tag, publishing Path facts, Completed fact, and FQuestEndedEvent. Order is innermost-first
+     * Boundary completions to fire when chaining through this path. Each entry completes the
+     * quest with the wrapper tag: Path facts, Completed fact, and FQuestEndedEvent. Order is innermost-first
      * (deepest LinkedQuestline crosses first, outer levels follow) so ChainToNextNodes fires nested
      * boundaries in the right semantic order. Empty for paths that don't cross any LinkedQuestline boundary.
      */
@@ -103,7 +103,7 @@ struct FQuestPathNodeList
     /**
      * Per-Exit attribution of questline-asset resolutions reached via this path. Populated by the compiler
      * when a pin-walk visits an Exit at an asset's root scope; each entry pairs the asset identity with the
-     * Exit's authored OutcomeTag. Read by ChainToNextNodes to drive PublishGraphResolutions's per-entry
+     * Exit's authored OutcomeTag. Read by ChainToNextNodes to give CompleteQuestline its per-entry
      * outcome value - the questline resolves with the Exit's OutcomeTag, not the cascading path's outcome.
      */
     UPROPERTY(VisibleDefaultsOnly)
@@ -266,6 +266,16 @@ protected:
      * so the manager can chain NextNodesOnForward. Utility nodes call this after completing their utility action.
      */
     virtual void ForwardActivation();
+
+    /**
+     * For a utility node: does its work, then activates its Forward output. Work that runs game code more than once, such as granting
+     * several rewards, comes in that many pieces, and DoWork is called for each. A game that is saved during one of them carries on with
+     * the next piece when it is loaded. Call this from ActivateInternal instead of doing the work there.
+     */
+    void WorkThenForward(int32 Pieces);
+
+    /** One piece of a utility node's work. See WorkThenForward. */
+    virtual void DoWork(int32 Index) {}
 
     /**
      * Clears every member set during an earlier Activate / Deactivate cycle. Called by
@@ -461,7 +471,7 @@ protected:
     
     /**
      * Boundary completions to fire when this utility node's forward output crosses one or more wrapper Exits.
-     * Each entry triggers SetQuestResolved on the wrapper tag (Completed + Path facts + resolution record) and
+     * Each entry completes the quest with the wrapper tag (Completed + Path facts + resolution record) and
      * publishes FQuestEndedEvent. Order is innermost-first - the compiler's ResolvePinToTags walk accumulates
      * deepest crosses first as it traverses outward. Empty for utility nodes whose forward output doesn't
      * cross a wrapper boundary.
@@ -472,7 +482,7 @@ protected:
     /**
      * Per-Exit attribution of questline-asset resolutions reached when this utility node's Forward output
      * cascade terminates at an Exit/Outcome at an asset's root scope. Sibling to BoundaryCompletionsOnForward.
-     * Read by HandleOnNodeForwardActivated to drive PublishGraphResolutions when the utility's Forward
+     * Read by HandleOnNodeForwardActivated to drive CompleteQuestline when the utility's Forward
      * resolves the enclosing questline (typical case: a Prereq Gate whose Forward wires to an Outcome
      * terminal). Empty for utility nodes whose forward output doesn't reach an asset-root Exit.
      */

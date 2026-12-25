@@ -6,6 +6,9 @@
 #include "EdGraph/EdGraph.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Misc/AutomationTest.h"
+#include "Nodes/Groups/QuestlineNode_ActivationGroupEntry.h"
+#include "Nodes/Groups/QuestlineNode_ActivationGroupExit.h"
+#include "Nodes/Groups/QuestlineNode_PrerequisiteRuleEntry.h"
 #include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
 #include "Nodes/Utility/QuestlineNode_SetBlocked.h"
 #include "Quests/ClearBlockedNode.h"
@@ -17,6 +20,7 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Utilities/ScopedFixtureGameplayTags.h"
 
 namespace QuestCompileChurn_Internal
 {
@@ -207,6 +211,50 @@ bool FQuestCompile_BlockNodesKeepInnerGraphs::RunTest(const FString& Parameters)
 		TestTrue(*FString::Printf(TEXT("Unblock Inner Graphs, %s, is the same on the compiled node"), Which),
 			Compiled(UClearBlockedNode::StaticClass(), TEXT("bUnblockInnerGraphs")) == bInnerGraphs);
 	}
+	return true;
+}
+
+/** Every node that runs has an ID of its own, which is what a save finds it by. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_EveryNodeHasASaveId, "SimpleQuest.Compile.EveryNodeHasASaveId", QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_EveryNodeHasASaveId::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+
+	FGameplayTag Group, Rule;
+	const FScopedFixtureGameplayTags FixtureTags(TEXT("SimpleQuest"), TEXT("SimpleQuest"), {
+		{ Group, TEXT("SimpleQuest.ActivationGroup.CompileFixture") },
+		{ Rule,  TEXT("SimpleQuest.PrereqRule.CompileFixture") },
+	});
+	FCompileFixture Fixture(TEXT("/Temp/QuestCompileSaveIds"));
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	UEdGraph* EdGraph = Fixture.Graph->QuestlineEdGraph;
+	const auto Add = [EdGraph](auto* Node)
+	{
+		Node->CreateNewGuid();
+		Node->AllocateDefaultPins();
+		EdGraph->AddNode(Node, false, false);
+		return Node;
+	};
+	Add(NewObject<UQuestlineNode_SetBlocked>(EdGraph, NAME_None, RF_Transactional));
+	Add(NewObject<UQuestlineNode_ActivationGroupEntry>(EdGraph, NAME_None, RF_Transactional))->GroupTag = Group;
+	Add(NewObject<UQuestlineNode_ActivationGroupExit>(EdGraph, NAME_None, RF_Transactional))->GroupTag = Group;
+	Add(NewObject<UQuestlineNode_PrerequisiteRuleEntry>(EdGraph, NAME_None, RF_Transactional))->GroupTag = Rule;
+	for (UEdGraphNode* Node : EdGraph->Nodes)   // placing a node in the editor does this
+	{
+		if (UQuestlineNodeBase* Placed = Cast<UQuestlineNodeBase>(Node)) { Placed->QuestGuid = FGuid::NewGuid(); }
+	}
+	if (!TestTrue(TEXT("Compile succeeds"), Compile(Fixture.Graph))) return false;
+
+	TSet<FGuid> Ids;
+	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Fixture.Graph->GetCompiledNodes())
+	{
+		if (!TestNotNull(*Pair.Key.ToString(), Pair.Value.Get())) continue;
+		bool bTaken = false;
+		Ids.Add(Pair.Value->GetQuestGuid(), &bTaken);
+		TestTrue(*FString::Printf(TEXT("%s has an ID of its own"), *Pair.Value->GetClass()->GetName()), Pair.Value->GetQuestGuid().IsValid() && !bTaken);
+	}
+	TestEqual(TEXT("Compiled nodes: two Steps, Set Blocked, both halves of the group, and the rule"), Fixture.Graph->GetCompiledNodes().Num(), 6);
 	return true;
 }
 

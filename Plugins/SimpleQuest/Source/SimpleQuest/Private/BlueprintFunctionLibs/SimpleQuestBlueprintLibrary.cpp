@@ -341,29 +341,13 @@ FSimpleQuestSaveSnapshot USimpleQuestBlueprintLibrary::CaptureQuestState(const U
         return Snapshot;
     }
 
-    // Drain advancement holds BEFORE the snapshot is taken. Releasing replays every parked activation, so the save
-    // records the successor as Live - an ordinary supported state - instead of a pause that would need its own schema.
-    // It is also what keeps Held facts out of saves: by the time CaptureSnapshot gathers facts they are already gone,
-    // so no transient-fact mechanism is needed anywhere.
-    // THE ORDER IS LOAD-BEARING. Draining after the snapshot would let the released activations change the world after
-    // the picture was taken, and they would be lost.
-    if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
-    {
-        const int32 Drained = Manager->ReleaseAllQuestAdvancementHolds();
-        if (Drained > 0)
-        {
-            UE_LOG(LogSimpleQuest, Log,
-                TEXT("CaptureQuestState: released %d advancement hold(s) before capture - pacing does not survive a save."), Drained);
-        }
-    }
-
     Snapshot = QSS->CaptureSnapshot();
 
     // Record which graphs are in play + which nodes are armed-and-waiting on a prereq, so restore is fully self-driving:
     // the save carries both "which graphs to rebuild" and "which deferred activations to re-arm."
     if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
     {
-        Snapshot.ActiveGraphs = Manager->GetKnownLoadedGraphPaths().Array();
+        Snapshot.ActiveGraphs = Manager->GetGraphsToSave();
         Snapshot.DeferredActivations = Manager->CaptureDeferredActivations();
         Snapshot.ObjectiveStates = Manager->CaptureObjectiveStates();
         Manager->CaptureRunState(Snapshot);

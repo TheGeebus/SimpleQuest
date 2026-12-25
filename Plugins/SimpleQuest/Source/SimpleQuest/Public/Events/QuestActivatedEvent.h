@@ -9,7 +9,7 @@
 #include "QuestActivatedEvent.generated.h"
 
 /**
- * Published the moment a quest enters scope — the universal "first notice" entry-point signal, intended as the
+ * Published the moment a quest enters scope - the universal "first notice" entry-point signal, intended as the
  * natural UI binding point for any handler that wants to react when a quest becomes observable. Always fires on
  * first activation-wire arrival, regardless of prereq state.
  *
@@ -20,7 +20,7 @@
  *     call). Prerequisites aren't always met here: a Step with no giver starts whatever they say, and lets them
  *     gate its progress or completion instead.
  *   - Asset-level activation publishes it on the questline's own tag channel at ActivateQuestlineGraph time,
- *     alongside FQuestStartedEvent. Symmetric with PublishGraphResolutions's close-out publish (§4.36).
+ *     alongside FQuestStartedEvent. CompleteQuestline publishes its COMPLETED the same way.
  *     PrereqStatus carries the default; assets don't have a prereq concept (gating lives on individual content
  *     nodes inside the graph).
  *
@@ -31,7 +31,7 @@
  * Late-subscriber catch-up: UQuestLifecycleObserver::RunCatchUp reconstructs this event for subscribers that
  * bind after the live publish fired. Reconstructs from EITHER the PendingGiver fact (giver-gated path entered
  * PendingGiver scope and is still there) OR the Live fact (non-gated path or asset-level activation, where being
- * Live implies having transitioned through Activated). Catch-up runs on next tick via FTimerManager — adopters
+ * Live implies having transitioned through Activated). Catch-up runs on next tick via FTimerManager - adopters
  * binding mid-mission reliably see the Activated signal even if their subscription completes after the questline
  * already started.
  *

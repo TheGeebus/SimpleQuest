@@ -15,22 +15,16 @@ void UClearBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
 	// node-driven clears and BP-callable clears on a single mechanism - the manager handles both identically,
 	// including multi-publish across asset-scoped alias tags for cross-asset subscribers. Deactivated is
 	// intentionally not cleared here either; the target node's re-entry via its Activate input clears it.
-	if (!TargetQuestTags.IsEmpty())
-	{
-		if (UGameInstance* GI = CachedGameInstance.Get())
-		{
-			if (USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>())
-			{
-				for (const FGameplayTag& Tag : TargetQuestTags)
-				{
-					Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest, FQuestClearBlockRequestEvent(Tag, EDeactivationSource::Internal, FQuestEventPayload(), bUnblockInnerGraphs));
+	WorkThenForward(TargetQuestTags.Num());
+}
 
-					UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UClearBlockedNode: '%s' - published ClearBlockRequest (source=Internal)"),
-						*Tag.ToString());
-				}
-			}
-		}
-	}
-	ForwardActivation();
+void UClearBlockedNode::DoWork(const int32 Index)
+{
+	USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+	if (!Signals) return;
+
+	const FGameplayTag Tag = TargetQuestTags.GetByIndex(Index);
+	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UClearBlockedNode: '%s' - publishing ClearBlockRequest (source=Internal)"), *Tag.ToString());
+	Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest, FQuestClearBlockRequestEvent(Tag, EDeactivationSource::Internal, FQuestEventPayload(), bUnblockInnerGraphs));
 }
 

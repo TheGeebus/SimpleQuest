@@ -17,17 +17,21 @@
 #include "Events/QuestProgressEvent.h"
 #include "Events/QuestProgressRefusedEvent.h"
 #include "Events/QuestResolutionRecordedEvent.h"
+#include "Events/QuestRewardGrantedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
 #include "Objectives/CountingQuestObjective.h"
 #include "Objectives/QuestObjective.h"
 #include "Quests/ActivationGroupListenerNode.h"
 #include "Quests/ActivationGroupSetterNode.h"
+#include "Quests/AddFactNode.h"
 #include "Quests/ClearBlockedNode.h"
 #include "Quests/PrereqGateNode.h"
 #include "Quests/QuestNodeBase.h"
+#include "Quests/QuestRewardNode.h"
 #include "Quests/SetBlockedNode.h"
 #include "Rewards/QuestRewardBase.h"
+#include "Subsystems/WorldStateSubsystem.h"
 #include "QuestStepGateTestTypes.generated.h"
 
 /**
@@ -63,7 +67,19 @@ public:
 	/** The same, for the cleanup it does once it has finished. */
 	TFunction<void()> WhenCompleted;
 
+	/** How it was started: Restored if a save brought it back. Unknown until it has been told anything. */
+	EQuestActivationProvenance StartedAs = EQuestActivationProvenance::Unknown;
+
+	/** Runs whenever a load brings an objective back, inside its On Objective Activated. For the counter below as well. */
+	inline static TFunction<void()> WhenRestored;
+
 protected:
+	virtual void OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime) override
+	{
+		StartedAs = Runtime.Provenance;
+		Super::OnObjectiveActivated_Implementation(Authored, Runtime);
+		if (StartedAs == EQuestActivationProvenance::Restored && WhenRestored) { WhenRestored(); }
+	}
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { ++FiresReceived; }
 	virtual void OnObjectiveDeactivated_Implementation() override
 	{
@@ -92,7 +108,16 @@ public:
 
 	FGameplayTag DoneTag;
 
+	/** How it was started: Restored if a save brought it back. */
+	EQuestActivationProvenance StartedAs = EQuestActivationProvenance::Unknown;
+
 protected:
+	virtual void OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime) override
+	{
+		StartedAs = Runtime.Provenance;
+		Super::OnObjectiveActivated_Implementation(Authored, Runtime);
+		if (StartedAs == EQuestActivationProvenance::Restored && UQuestStepGateTestObjective::WhenRestored) { UQuestStepGateTestObjective::WhenRestored(); }
+	}
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { AddProgress(InContext, DoneTag); }
 };
 
@@ -174,7 +199,24 @@ class UQuestStepGateTestClearBlocked : public UClearBlockedNode
 	friend class FQuestStepGateTestAccess;
 };
 
-/** A reward that only counts how often it is granted. */
+/** The shipped Add Fact and Grant Rewards nodes, likewise. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestAddFact : public UAddFactNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestRewardNode : public UQuestRewardNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+/** A reward that counts how often it is granted, and hands out whatever the test lists. */
 UCLASS(HideDropdown, NotBlueprintable)
 class UQuestStepGateTestReward : public UQuestRewardBase
 {
@@ -183,8 +225,15 @@ class UQuestStepGateTestReward : public UQuestRewardBase
 public:
 	int32 TimesGranted = 0;
 
+	/** Each one is a REWARD GRANTED on that tag, every time this is granted. */
+	TArray<FGameplayTag> HandsOut;
+
 protected:
-	virtual void TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming) override { ++TimesGranted; }
+	virtual void TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming) override
+	{
+		++TimesGranted;
+		for (const FGameplayTag& Kind : HandsOut) { DeliverReward(Kind, FInstancedStruct()); }
+	}
 };
 
 /**
@@ -258,6 +307,20 @@ public:
 	void OnEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event) { ++EntriesRecorded.FindOrAdd(Event.GetQuestTag()); }
 
 	void OnNamedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Recorded")); }
+	void OnNamedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Entered")); }
+	void OnNamedProgress(FGameplayTag Channel, const FQuestProgressEvent& Event)           { Hear(NameOf(Channel) + TEXT(" Progress")); }
+	void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
+	void OnNamedPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
+	{
+		Hear(NameOf(Channel) + (Event.PrereqStatus.bSatisfied ? TEXT(" PrereqsMet") : TEXT(" PrereqsUnmet")));
+	}
+
+	/** Facts aren't put in Sequence. They only run WhateverHappens, for a test that has to act at every one of them. */
+	void OnFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)     { if (WhateverHappens) { WhateverHappens(NameOf(Event.StateTag) + TEXT(" added")); } }
+	void OnFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event) { if (WhateverHappens) { WhateverHappens(NameOf(Event.StateTag) + TEXT(" removed")); } }
+
+	/** Runs inside the callback of every named event and every fact, with what happened. */
+	TFunction<void(const FString&)> WhateverHappens;
 
 	int32 RefusalsFor(const EQuestActivationBlocker Reason) const           { return CountOf(RefusalReasons, Reason); }
 	int32 GiveRefusalsFor(const EQuestActivationBlocker Reason) const       { return CountOf(GiveRefusalReasons, Reason); }
@@ -301,14 +364,6 @@ public:
 	 */
 	TMap<FString, TFunction<void()>> Answers;
 
-private:
-	void Hear(const FString& Entry)
-	{
-		Sequence.Add(Entry);
-		TFunction<void()> Answer;
-		if (Answers.RemoveAndCopyValue(Entry, Answer)) { Answer(); }
-	}
-
 	/** What the tests call a quest: the last part of its tag. */
 	static FString NameOf(const FGameplayTag& QuestTag)
 	{
@@ -316,6 +371,16 @@ private:
 		FString Path, Name;
 		return FullName.Split(TEXT("."), &Path, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd) ? Name : FullName;
 	}
+
+private:
+	void Hear(const FString& Entry)
+	{
+		Sequence.Add(Entry);
+		if (WhateverHappens) { WhateverHappens(Entry); }
+		TFunction<void()> Answer;
+		if (Answers.RemoveAndCopyValue(Entry, Answer)) { Answer(); }
+	}
+
 
 	static int32 CountOf(const TArray<EQuestActivationBlocker>& Reasons, const EQuestActivationBlocker Reason)
 	{

@@ -4,9 +4,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-#include "Tests/AutomationCommon.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Engine/WorldInitializationValues.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "SimpleQuestLog.h"
@@ -110,6 +114,44 @@ public:
 		Exit.OutcomeTag = Outcome;
 	}
 
+	/** The same two for a Quest, whose outcome can reach the exit of the Quest it is in. */
+	static void WireExit(UQuest* From, const FGameplayTag Outcome, const FGameplayTag QuestTag)
+	{
+		FQuestBoundaryCompletion& Exit = From->NextNodesByPath.FindOrAdd(Outcome.GetTagName()).BoundaryCompletions.AddDefaulted_GetRef();
+		Exit.WrapperTagName = QuestTag.GetTagName();
+		Exit.OutcomeTag     = Outcome;
+	}
+	static void WireQuestlineExit(UQuest* From, const FGameplayTag Outcome, const FGameplayTag Identity)
+	{
+		FQuestGraphResolution& Exit = From->NextNodesByPath.FindOrAdd(Outcome.GetTagName()).ResolvedGraphs.AddDefaulted_GetRef();
+		Exit.GraphTag   = Identity;
+		Exit.OutcomeTag = Outcome;
+	}
+	static void WireDeactivated(UQuest* From, const FName UtilityKey) { From->NextNodesOnDeactivation.Add(UtilityKey); }
+
+	/** What an Add Fact node adds, and what a Grant Rewards node grants. */
+	static void AddFact(UQuestStepGateTestAddFact* Node, const FGameplayTag Fact)              { Node->Facts.AddTag(Fact); }
+	static void AddReward(UQuestStepGateTestRewardNode* Node, UQuestRewardBase* Reward)        { Node->Rewards.Add(Reward); }
+
+	/** Everything the manager keeps outside world state and quest history, one line each, for a test that compares two games. */
+	static TArray<FString> DescribeManager(const UQuestManagerSubsystem* M)
+	{
+		TArray<FString> Lines;
+		for (const FGameplayTag& Tag : M->UnfinishedRuns) { Lines.Add(TEXT("unfinished ") + Tag.ToString()); }
+		for (const auto& Each : M->DeferredCompletions) { Lines.Add(TEXT("completion waiting ") + Each.Key.ToString() + TEXT(" ") + Each.Value.OutcomeTag.ToString()); }
+		for (const auto& Each : M->StoredOutcomes) { Lines.Add(TEXT("outcome stored ") + Each.Key.ToString() + TEXT(" ") + Each.Value.OutcomeTag.ToString()); }
+		for (const auto& Each : M->EnablementWatches)
+		{
+			Lines.Add(FString::Printf(TEXT("watching %s met=%d enabled=%d"), *Each.Key.ToString(), Each.Value.bLastKnownSatisfied, Each.Value.bLastKnownEnabled));
+		}
+		for (const auto& Each : M->LoadedNodeInstances)
+		{
+			if (Each.Value->IsAwaitingPrerequisite()) { Lines.Add(TEXT("armed ") + Each.Key.ToString()); }
+		}
+		Lines.Add(FString::Printf(TEXT("%d parked, %d holds"), M->ParkedActivations.Num(), M->ActiveHolds.Num()));
+		return Lines;
+	}
+
 	/** Wires a Step's Any Outcome output to an exit of the questline, so the questline completes with this outcome whatever the Step's was. */
 	static void WireAnyOutcomeToQuestlineExit(UQuestStep* From, const FGameplayTag Outcome, const FGameplayTag Identity)
 	{
@@ -172,6 +214,14 @@ public:
 	static void AddEntry(UQuest* Quest, const FName UtilityKey)              { Quest->EntryStepTags.Add(UtilityKey); }
 	static void AddEntry(UQuestlineGraph* Graph, const FName UtilityKey)     { Graph->EntryNodeTags.Add(UtilityKey); }
 
+	/** Has a Quest start this node when one outcome of one quest leads to it, as a wire from its Entry node's output for that does. */
+	static void AddEntryFrom(UQuest* Quest, const FGameplayTag Source, const FGameplayTag Outcome, const FGameplayTag NodeTag)
+	{
+		FQuestEntryDestination& Entry = Quest->EntryStepTagsByPath.FindOrAdd(Outcome.GetTagName()).Destinations.AddDefaulted_GetRef();
+		Entry.DestTag = NodeTag.GetTagName();
+		Entry.SourceFilter = Source.GetTagName();
+	}
+
 	/** Makes a Quest a Linked Questline that places the questline with this identity. */
 	static void MakeLinkedQuestline(UQuest* Quest, const FGameplayTag Identity)
 	{
@@ -203,6 +253,7 @@ public:
 	static FQuestAdvancementHold Hold(UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->HoldQuestAdvancement(Tag, TEXT("StepGateTest")); }
 	static void Release(UQuestManagerSubsystem* M, const FQuestAdvancementHold& Hold)    { M->ReleaseQuestAdvancement(Hold); }
 	static bool IsHeld(const UQuestManagerSubsystem* M, const FGameplayTag Tag)          { return M->IsQuestAdvancementHeld(Tag); }
+	static int32 QuestlinesToRestore(const UQuestManagerSubsystem* M)                    { return M->PendingRestoreGraphs.Num(); }
 	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
 	static bool IsWatchingPrerequisites(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->EnablementWatches.Contains(Tag); }
 
@@ -329,8 +380,48 @@ namespace QuestStepGateTest
 	};
 
 	/**
-	 * A real game instance from the engine's own test world, so every subsystem lookup - the bus, world state, quest state -
-	 * resolves the way it does in a game, and a fact or a request published here reaches the manager the way it would there.
+	 * A game instance and its world, with nothing in the world to draw, simulate, or play. The engine's own FTestWorldWrapper makes a full
+	 * one, which takes graphics memory in an editor that has a window. That is only freed between frames, and a test runs inside one frame,
+	 * so a test that makes hundreds of worlds would run out.
+	 */
+	class FBareTestWorld
+	{
+	public:
+		FBareTestWorld() = default;
+		UE_NONCOPYABLE(FBareTestWorld);
+		~FBareTestWorld()
+		{
+			if (!World || !UObjectInitialized() || IsEngineExitRequested()) return;
+			World->RemoveFromRoot();
+			World->GetGameInstance()->Shutdown();
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		}
+
+		void Create()
+		{
+			UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+			const UWorld::InitializationValues Bare = UWorld::InitializationValues().InitializeScenes(false).CreatePhysicsScene(false).CreateFXSystem(false)
+				.AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false).RequiresHitProxies(false);
+			World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Bare);
+			World->SetShouldTick(false);
+
+			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+			Context.OwningGameInstance = GameInstance;
+			World->SetGameInstance(GameInstance);
+			Context.SetCurrentWorld(World);
+			GameInstance->Init();
+		}
+
+		UWorld* GetTestWorld() const { return World; }
+
+	private:
+		UWorld* World = nullptr;   // in the root set until the destructor
+	};
+
+	/**
+	 * A real game instance and world, so every subsystem lookup - the bus, world state, quest state - resolves the way it
+	 * does in a game, and a fact or a request published here reaches the manager the way it would there.
 	 * The questline holds two Steps built in code: Gated, whose prerequisites and gate setting each test sets, and Source,
 	 * which Gated can depend on. Both run UQuestStepGateTestObjective.
 	 *
@@ -343,7 +434,7 @@ namespace QuestStepGateTest
 		FStepGateTags Tags;
 		TStrongObjectPtr<UQuestlineGraph> Graph;
 		TStrongObjectPtr<UQuestStepGateTestListener> Listener;
-		FTestWorldWrapper World;
+		FBareTestWorld World;
 
 		UQuestManagerSubsystem* Manager = nullptr;
 		UWorldStateSubsystem* WorldState = nullptr;
@@ -355,11 +446,7 @@ namespace QuestStepGateTest
 		/** Brings up the game instance, checks the fixture tags resolve, and builds the two Steps. Register() comes later. */
 		bool Build(FAutomationTestBase& Test)
 		{
-			if (!World.CreateTestWorld(EWorldType::Game))
-			{
-				World.ForwardErrorMessages(&Test);
-				return false;
-			}
+			World.Create();
 			UGameInstance* GameInstance = World.GetTestWorld()->GetGameInstance();
 			if (!Test.TestNotNull(TEXT("the test world's game instance"), GameInstance)) return false;
 			Manager    = GameInstance->GetSubsystem<UQuestManagerSubsystem>();
@@ -4978,6 +5065,842 @@ bool FQuestStepGate_AWaitingQuestWaitsOutTheBlock::RunTest(const FString& Parame
 	TestTrue(TEXT("across a save: Deep, inside Nested, went Live once the block was cleared"), F.IsLive(TAG_StepGate_Deep));
 	return true;
 }
+
+/*----------------------------------------------------------------------------------------------------------------------
+ * Saving anywhere
+ *--------------------------------------------------------------------------------------------------------------------*/
+
+namespace QuestStepGateTest
+{
+	/** Path facts for everything FChapterFixture has, three facts of the game's own, and two kinds of reward. */
+	FGameplayTag TAG_StepGate_SavePaths[6];
+	FGameplayTag TAG_StepGate_FactA;
+	FGameplayTag TAG_StepGate_FactB;
+	FGameplayTag TAG_StepGate_FactC;
+	FGameplayTag TAG_StepGate_Key;
+	FGameplayTag TAG_StepGate_Group;
+	FGameplayTag TAG_StepGate_Coin;
+	FGameplayTag TAG_StepGate_Gem;
+
+	struct FSaveTags : FScopedFixtureGameplayTags
+	{
+		FSaveTags() : FScopedFixtureGameplayTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+			{ TAG_StepGate_SavePaths[0], TEXT("SimpleQuest.State.StepGateFixture.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SavePaths[1], TEXT("SimpleQuest.State.StepGateLinked.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SavePaths[2], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SavePaths[3], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Inner.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SavePaths[4], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Nested.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_SavePaths[5], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Nested.Deep.Path.StepGateFixture.Done") },
+			{ TAG_StepGate_FactA, TEXT("StepGateFixture.FactA") },
+			{ TAG_StepGate_FactB, TEXT("StepGateFixture.FactB") },
+			{ TAG_StepGate_FactC, TEXT("StepGateFixture.FactC") },
+			{ TAG_StepGate_Key,   TEXT("StepGateFixture.Key") },
+			{ TAG_StepGate_Group, TEXT("StepGateFixture.Group") },
+			{ TAG_StepGate_Coin,  TEXT("SimpleQuest.Reward.StepGateFixture.Coin") },
+			{ TAG_StepGate_Gem,   TEXT("SimpleQuest.Reward.StepGateFixture.Gem") } })
+		{
+		}
+	};
+
+	/**
+	 * FChapterFixture with something wired to everything a completion can lead to. Gated's completion deactivates Source, adds facts, grants
+	 * rewards, opens an Activation Group, blocks and unblocks two quests, and starts Chapter, a Linked Questline. Inside it, a counter of two
+	 * (Inner) leads to a Quest (Nested) whose one Step (Deep) finishes the Quest, Chapter, and the questline, which grants rewards too.
+	 */
+	struct FSaveFixture : FSaveTags, FChapterFixture
+	{
+		TArray<UQuestStepGateTestReward*> Rewards;
+		FQuestAdvancementHold Hold;
+		uint32 NextSaveId = 1;
+
+		/** FChapterFixture with nothing wired, but with everything a save finds it by. */
+		bool BuildUnwired(FAutomationTestBase& Test)
+		{
+			if (!FChapterFixture::Build(Test)) return false;
+			for (UQuestStep* Step : { Gated, Source, Inner, Deep }) { FQuestStepGateTestAccess::SetSaveId(Step, FGuid(0, 0, 0, NextSaveId++)); }
+			for (UQuest* Quest : { Chapter, Nested }) { FQuestStepGateTestAccess::SetSaveId(Quest, FGuid(0, 0, 0, NextSaveId++)); }
+			return true;
+		}
+
+		/** An Add Fact node in the questline, and the key that wires to it need. */
+		FName PlaceFact(const FGameplayTag Fact)
+		{
+			UQuestStepGateTestAddFact* Node;
+			const FName Key = Place(TAG_StepGate_Questline, Node);
+			FQuestStepGateTestAccess::AddFact(Node, Fact);
+			return Key;
+		}
+
+		bool Build(FAutomationTestBase& Test)
+		{
+			using FAccess = FQuestStepGateTestAccess;
+			if (!BuildUnwired(Test)) return false;
+
+			UQuestStepGateTestAddFact *Facts, *OnDeactivated, *FromGroup;
+			UQuestStepGateTestRewardNode* RewardNode;
+			UQuestStepGateTestGroupSetter* Setter;
+			UQuestStepGateTestGroupListener* Opened;
+			UQuestStepGateTestSetBlocked* Block;
+			UQuestStepGateTestClearBlocked* Unblock;
+			const FName FactsKey         = Place(TAG_StepGate_Questline, Facts);
+			const FName OnDeactivatedKey = Place(TAG_StepGate_Questline, OnDeactivated);
+			const FName FromGroupKey     = Place(TAG_StepGate_Questline, FromGroup);
+			const FName RewardKey        = Place(TAG_StepGate_Questline, RewardNode);
+			const FName SetterKey        = Place(TAG_StepGate_Questline, Setter);
+			const FName BlockKey         = Place(TAG_StepGate_Questline, Block);
+			const FName UnblockKey       = Place(TAG_StepGate_Questline, Unblock);
+			Place(TAG_StepGate_Questline, Opened);
+
+			// Questlines that were compiled by an older version have no IDs on these two.
+			FAccess::SetSaveId(Setter, FGuid());
+			FAccess::SetSaveId(Opened, FGuid());
+
+			FAccess::AddEntry(Graph.Get(), TAG_StepGate_Gated);
+			FAccess::AddEntry(Graph.Get(), TAG_StepGate_Source);
+			FAccess::WireOutcomeToDeactivate(Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+			FAccess::WireDeactivated(Source, OnDeactivatedKey);
+			FAccess::AddFact(OnDeactivated, TAG_StepGate_FactC);
+
+			FAccess::WireOutcome(Gated, TAG_StepGate_Done, FactsKey);
+			FAccess::AddFact(Facts, TAG_StepGate_FactA);
+			FAccess::AddFact(Facts, TAG_StepGate_DoorOpen);
+			FAccess::WireForward(Facts, RewardKey);
+			FAccess::AddReward(RewardNode, AddReward({ TAG_StepGate_Coin, TAG_StepGate_Coin }));
+			FAccess::AddReward(RewardNode, AddReward({ TAG_StepGate_Gem }));
+			FAccess::WireForward(RewardNode, SetterKey);
+			FAccess::SetGroup(Setter, TAG_StepGate_Group);
+			FAccess::SetGroup(Opened, TAG_StepGate_Group);
+			FAccess::WireForward(Opened, FromGroupKey);
+			FAccess::AddFact(FromGroup, TAG_StepGate_FactB);
+
+			FAccess::WireOutcome(Gated, TAG_StepGate_Done, BlockKey);
+			for (const FGameplayTag Tag : { TAG_StepGate_Source, TAG_StepGate_Chapter })
+			{
+				FAccess::AddTarget(Block, Tag);
+				FAccess::AddTarget(Unblock, Tag);
+			}
+			FAccess::WireForward(Block, UnblockKey);
+			FAccess::WireForward(Unblock, TAG_StepGate_Chapter);
+
+			FAccess::MakeLinkedQuestline(Chapter, TAG_StepGate_Linked);
+			FAccess::AddEntry(Chapter, TAG_StepGate_Inner);
+			FAccess::SetObjectiveClass(Inner, UQuestStepGateTestCounter::StaticClass());
+			FAccess::SetNumberOfElements(Inner, 2);
+			FAccess::WireOutcome(Inner, TAG_StepGate_Done, TAG_StepGate_Nested);
+			FAccess::AddEntry(Nested, TAG_StepGate_Deep);
+			FAccess::WireExit(Deep, TAG_StepGate_Done, TAG_StepGate_Nested);
+			FAccess::WireQuestlineExit(Nested, TAG_StepGate_Done, TAG_StepGate_Linked);
+			FAccess::WireExit(Nested, TAG_StepGate_Done, TAG_StepGate_Chapter);
+			FAccess::WireQuestlineExit(Chapter, TAG_StepGate_Done, TAG_StepGate_Questline);
+			FAccess::AddQuestlineReward(Graph.Get(), TAG_StepGate_Done, AddReward({ TAG_StepGate_Gem }));
+			FAccess::AddQuestlineReward(Graph.Get(), TAG_StepGate_Done, AddReward({ TAG_StepGate_Coin, TAG_StepGate_Gem }));
+			return true;
+		}
+
+		template <typename TNode>
+		FName Place(const FGameplayTag QuestTag, TNode*& OutNode)
+		{
+			OutNode = NewObject<TNode>(Graph.Get(), *FString::Printf(TEXT("SaveNode%u"), NextSaveId));
+			FQuestStepGateTestAccess::SetSaveId(OutNode, FGuid(0, 0, 0, NextSaveId++));
+			return FQuestStepGateTestAccess::AddUtility(Graph.Get(), QuestTag, OutNode);
+		}
+		UQuestStepGateTestReward* AddReward(const TArray<FGameplayTag>& HandsOut)
+		{
+			UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(Graph.Get());
+			Reward->RewardGuid = FGuid(0, 0, 1, Rewards.Num());
+			Reward->HandsOut = HandsOut;
+			Rewards.Add(Reward);
+			return Reward;
+		}
+
+		/** A questline asset has the same path in every game. This one is made anew for each, so the save has to be told where it is now. */
+		void NameItsQuestline(FSimpleQuestSaveSnapshot& Save) const
+		{
+			const FSoftObjectPath Path(Graph.Get());
+			for (TArray<FSoftObjectPath>* Paths : { &Save.ActiveGraphs, &Save.ToDo.Graphs }) { if (!Paths->IsEmpty()) { *Paths = { Path }; } }
+			for (FQuestToDo& Item : Save.ToDo.Items) { if (!Item.Graph.IsNull()) { Item.Graph = Graph.Get(); } }
+		}
+
+		/** What a component that registers now is told has happened already, in ListenToEverything's words. */
+		TArray<FString> CaughtUp() const
+		{
+			TArray<FString> Told;
+			for (const FGameplayTag& Tag : { TAG_StepGate_Questline, TAG_StepGate_Gated, TAG_StepGate_Source, TAG_StepGate_Chapter, TAG_StepGate_Inner,
+				TAG_StepGate_Nested, TAG_StepGate_Deep })
+			{
+				for (const FQuestCatchUpFanout::FReconstructedEvent& Event : FQuestCatchUpFanout::ReconstructTag(Tag, Tag, WorldState, QuestState).Events)
+				{
+					const FString Name = StaticEnum<EQuestLifecycleEventType>()->GetNameStringByValue(static_cast<int64>(Event.EventType));
+					Told.Add(UQuestStepGateTestListener::NameOf(Tag) + TEXT(" ") + (Name == TEXT("Completed") ? TEXT("Ended") : *Name));
+				}
+			}
+			return Told;
+		}
+
+		/** Hears every quest event there is about anything here, and every fact. Subscribe before the questline starts or a save is loaded. */
+		void ListenToEverything()
+		{
+			UQuestStepGateTestListener* Hears = Listener.Get();
+			const TArray<FGameplayTag> Everything = { TAG_StepGate_Questline, TAG_StepGate_Gated, TAG_StepGate_Source, TAG_StepGate_Chapter,
+				TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep, TAG_StepGate_Linked };
+			FollowByName(Everything);
+			ListenToBlocks(Everything);
+			for (const FGameplayTag& Tag : Everything)
+			{
+				Signals->SubscribeMessage<FQuestEntryRecordedEvent>(Tag, Hears, &UQuestStepGateTestListener::OnNamedEntryRecorded, FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestResolutionRecordedEvent>(Tag, Hears, &UQuestStepGateTestListener::OnNamedResolutionRecorded, FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestProgressEvent>(Tag, Hears, &UQuestStepGateTestListener::OnNamedProgress, FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestPrereqStatusFlippedEvent>(Tag, Hears, &UQuestStepGateTestListener::OnNamedPrereqStatusFlipped, FSignalRoutingDefaults::ExactOnly);
+			}
+			for (const FGameplayTag Kind : { TAG_StepGate_Coin, TAG_StepGate_Gem })
+			{
+				Signals->SubscribeMessage<FQuestRewardGrantedEvent>(Kind, Hears, &UQuestStepGateTestListener::OnNamedRewardGranted);
+			}
+			TArray<FGameplayTag> Facts = { TAG_StepGate_DoorOpen, TAG_StepGate_FactA, TAG_StepGate_FactB, TAG_StepGate_FactC };
+			Facts.Append(TAG_StepGate_SavePaths, UE_ARRAY_COUNT(TAG_StepGate_SavePaths));
+			for (const FGameplayTag& Tag : Everything)
+			{
+				for (const EQuestStateLeaf Leaf : StepGateStateLeaves) { Facts.Add(FQuestTagComposer::ResolveStateFactTag(Tag, Leaf)); }
+			}
+			for (const FGameplayTag& Fact : Facts)
+			{
+				Signals->SubscribeMessage<FWorldStateFactAddedEvent>(Fact, Hears, &UQuestStepGateTestListener::OnFactAdded, FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FWorldStateFactRemovedEvent>(Fact, Hears, &UQuestStepGateTestListener::OnFactRemoved, FSignalRoutingDefaults::ExactOnly);
+			}
+		}
+
+		/** How a Step's running objective was started, or nothing when it has none. One that has finished doesn't count. */
+		TOptional<EQuestActivationProvenance> RunningSince(const UQuestStep* Step) const
+		{
+			const UQuestObjective* Objective = Step->GetLiveObjective();
+			if (!Objective || Objective->HasCompleted()) return {};
+			if (const UQuestStepGateTestCounter* Counter = Cast<UQuestStepGateTestCounter>(Objective)) return Counter->StartedAs;
+			return CastChecked<UQuestStepGateTestObjective>(Objective)->StartedAs;
+		}
+
+		/** Everything about this game that a player or a designer could tell apart from another, one line each. */
+		TArray<FString> Describe() const
+		{
+			TArray<FString> Lines = FQuestStepGateTestAccess::DescribeManager(Manager);
+			for (const TPair<FGameplayTag, int32>& Fact : WorldState->GetAllFacts())
+			{
+				Lines.Add(FString::Printf(TEXT("fact %s = %d"), *Fact.Key.ToString(), Fact.Value));
+			}
+			for (const TPair<FGameplayTag, FQuestResolutionRecord>& Record : QuestState->GetAllResolutions())
+			{
+				for (int32 i = 0; i < Record.Value.History.Num(); ++i)
+				{
+					const FQuestResolutionEntry& Entry = Record.Value.History[i];
+					Lines.Add(FString::Printf(TEXT("completed %s #%d: %s by %s, from %d"), *Record.Key.ToString(), i, *Entry.OutcomeTag.ToString(),
+						*Entry.PathIdentity.ToString(), static_cast<int32>(Entry.Source)));
+				}
+			}
+			for (const TPair<FGameplayTag, FQuestEntryRecord>& Record : QuestState->GetAllEntries())
+			{
+				for (int32 i = 0; i < Record.Value.History.Num(); ++i)
+				{
+					const FQuestEntryArrival& Entry = Record.Value.History[i];
+					TArray<FString> Chain;
+					for (const FGameplayTag& Origin : Entry.ActivationParamsSnapshot.OriginChain) { Chain.Add(Origin.ToString()); }
+					Lines.Add(FString::Printf(TEXT("started %s #%d: arrival %d from %s with %s, how %d, through %s"), *Record.Key.ToString(), i, Entry.EntrySequence,
+						*Entry.SourceQuestTag.ToString(), *Entry.IncomingOutcomeTag.ToString(), static_cast<int32>(Entry.Provenance), *FString::Join(Chain, TEXT(">"))));
+				}
+			}
+			for (const UQuestStep* Step : { Gated, Source, Inner, Deep })
+			{
+				if (!RunningSince(Step).IsSet()) continue;
+				const UQuestStepGateTestCounter* Counter = CounterOf(Step);
+				Lines.Add(FString::Printf(TEXT("running %s, count %d"), *Step->GetContextualTag().ToString(), Counter ? Counter->GetCurrentElements() : 0));
+			}
+			Lines.Sort();
+			return Lines;
+		}
+	};
+
+	/** One thing a player or the game does. bHoldsAfter: something is held once it's done, and a load lets that go. */
+	struct FPlayStep
+	{
+		const TCHAR* Name;
+		TFunction<void(FSaveFixture&)> Do;
+		bool bHoldsAfter = false;
+	};
+
+	const FPlayStep StartIt        = { TEXT("start the questline"), [](FSaveFixture& F) { FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get()); } };
+	const FPlayStep FinishGated    = { TEXT("finish Gated"),        [](FSaveFixture& F) { if (auto* O = F.ObjectiveOf(F.Gated)) { O->CompleteNow(TAG_StepGate_Done); } } };
+	const FPlayStep FinishDeep     = { TEXT("finish Deep"),         [](FSaveFixture& F) { if (auto* O = F.ObjectiveOf(F.Deep)) { O->CompleteNow(TAG_StepGate_Done); } } };
+	const FPlayStep CountInInner   = { TEXT("count in Inner"),      [](FSaveFixture& F)
+	{
+		if (UQuestStepGateTestCounter* Counter = F.CounterOf(F.Inner)) { Counter->DoneTag = TAG_StepGate_Done; Counter->CountNow(); }
+	} };
+
+	const FPlayStep GiveGated      = { TEXT("give Gated"),          [](FSaveFixture& F) { F.Give(TAG_StepGate_Gated); } };
+	const FPlayStep GiveDeep       = { TEXT("give Deep"),           [](FSaveFixture& F) { F.Give(TAG_StepGate_Deep); } };
+	const FPlayStep OpenDoor       = { TEXT("open the door"),       [](FSaveFixture& F) { F.WorldState->AddFact(TAG_StepGate_DoorOpen); } };
+	const FPlayStep CloseDoor      = { TEXT("close the door"),      [](FSaveFixture& F) { F.WorldState->RemoveFact(TAG_StepGate_DoorOpen); } };
+	const FPlayStep FindKey        = { TEXT("find the key"),        [](FSaveFixture& F) { F.WorldState->AddFact(TAG_StepGate_Key); } };
+
+	/** What a call to one of the framework's functions does. */
+	FPlayStep BlockIt(const TCHAR* Name, const FGameplayTag& Tag, const bool bAlsoDeactivate = false)
+	{
+		return { Name, [&Tag, bAlsoDeactivate](FSaveFixture& F) { F.Block(Tag, true, bAlsoDeactivate); } };
+	}
+	FPlayStep UnblockIt(const TCHAR* Name, const FGameplayTag& Tag)    { return { Name, [&Tag](FSaveFixture& F) { F.ClearBlock(Tag); } }; }
+	FPlayStep DeactivateIt(const TCHAR* Name, const FGameplayTag& Tag) { return { Name, [&Tag](FSaveFixture& F) { F.Deactivate(Tag); } }; }
+	FPlayStep ActivateIt(const TCHAR* Name, const FGameplayTag& Tag)   { return { Name, [&Tag](FSaveFixture& F) { F.RequestActivation(Tag); } }; }
+	FPlayStep ResolveIt(const TCHAR* Name, const FGameplayTag& Tag, const bool bForce = false)
+	{
+		return { Name, [&Tag, bForce](FSaveFixture& F) { F.Resolve(Tag, TAG_StepGate_Done, bForce); } };
+	}
+
+	/** Any difference between two lists of lines, shortest first, as one line of text. Empty when there is none. */
+	FString DifferenceBetween(const TArray<FString>& Got, const TArray<FString>& Wanted)
+	{
+		TArray<FString> Differences;
+		for (const FString& Line : Wanted) { if (!Got.Contains(Line)) { Differences.Add(TEXT("missing [") + Line + TEXT("]")); } }
+		for (const FString& Line : Got) { if (!Wanted.Contains(Line)) { Differences.Add(TEXT("extra [") + Line + TEXT("]")); } }
+		if (Differences.Num() > 4) { Differences.SetNum(4); Differences.Add(TEXT("...")); }
+		return FString::Join(Differences, TEXT("; "));
+	}
+
+	/**
+	 * Plays Steps three ways. Once without saving, to learn what should happen. Once saving inside every event and at every change to a fact,
+	 * which has to change nothing. Then it loads each of those saves in a new game, plays on from there, and checks that the player can't
+	 * tell: everything ends up the same, every event is heard exactly once between the two games, no reward is granted twice or lost, and
+	 * an objective is told it was Restored only if it had been running. Each save goes through the same bytes a save file would.
+	 *
+	 * Each game that is loaded saves again, once while the first objective is brought back and once inside the first thing that happens after
+	 * that. Those saves have to pass the same checks. They are loaded in two goes: a third save is made after one is applied and before its
+	 * questline is restored, and that is the one it plays from. They only have the properties marked SaveGame, because some games save that way.
+	 *
+	 * With bCheckpoints it also goes back to each place from a save it kept in memory, in the same game, and saves before that is restored.
+	 */
+	void SaveEverywhere(FAutomationTestBase& Test, const FString& Case, TFunctionRef<bool(FSaveFixture&)> Prepare, const TArray<FPlayStep>& Steps,
+		const bool bCheckpoints = false)
+	{
+		struct FSavePoint
+		{
+			FString Where;
+			bool bSavedAfterLoading = false;   // and with only what is marked SaveGame
+			int32 Step = 0;
+			TArray<uint8> Bytes;
+			TArray<int32> Granted;
+			TArray<bool> bRunning;
+			int32 HeardBefore = 0;
+		};
+		const auto Granted = [](const FSaveFixture& F)
+		{
+			TArray<int32> Times;
+			for (const UQuestStepGateTestReward* Reward : F.Rewards) { Times.Add(Reward->TimesGranted); }
+			return Times;
+		};
+
+		// What a listener catches up on is asked for before the questline is registered, so there are no display names yet.
+		Test.AddExpectedMessagePlain(TEXT("is not a known quest tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+
+#if WITH_EDITOR
+		// Every game below registers the fixture's tags and takes them away again, and each time the editor rebuilds its whole tag tree. Once,
+		// at the end, is enough.
+		const FGuid SuspendToken = FGuid::NewGuid();
+		UGameplayTagsManager::Get().SuspendEditorRefreshGameplayTagTree(SuspendToken);
+		ON_SCOPE_EXIT { UGameplayTagsManager::Get().ResumeEditorRefreshGameplayTagTree(SuspendToken); };
+#endif
+
+		TArray<TArray<FString>> StateAfter;
+		TArray<FString> Heard;
+		TArray<int32> GrantedInAll;
+		{
+			FSaveFixture F;
+			if (!Prepare(F)) return;
+			F.ListenToEverything();
+			for (const FPlayStep& Step : Steps) { Step.Do(F); StateAfter.Add(F.Describe()); }
+			Heard = F.Listener->Sequence;
+			GrantedInAll = Granted(F);
+		}
+
+		const auto Write = [](FSimpleQuestSaveSnapshot Save, const bool bOnlySaveGame)
+		{
+			TArray<uint8> Bytes;
+			FMemoryWriter Writer(Bytes, true);
+			FObjectAndNameAsStringProxyArchive Archive(Writer, false);
+			Archive.ArIsSaveGame = bOnlySaveGame;
+			FSimpleQuestSaveSnapshot::StaticStruct()->SerializeItem(Archive, &Save, nullptr);
+			return Bytes;
+		};
+		const auto Load = [](const FSaveFixture& F, const TArray<uint8>& Bytes, const bool bOnlySaveGame)
+		{
+			FSimpleQuestSaveSnapshot Save;
+			FMemoryReader Reader(Bytes, true);
+			FObjectAndNameAsStringProxyArchive Archive(Reader, true);
+			Archive.ArIsSaveGame = bOnlySaveGame;
+			FSimpleQuestSaveSnapshot::StaticStruct()->SerializeItem(Archive, &Save, nullptr);
+			F.NameItsQuestline(Save);
+			USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		};
+		const auto SaveHere = [&](const FSaveFixture& F, const int32 Step, const FString& What, const bool bOnlySaveGame = false)
+		{
+			FSavePoint Point;
+			Point.bSavedAfterLoading = bOnlySaveGame;
+			Point.Bytes = Write(USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()), bOnlySaveGame);
+			Point.Where = FString::Printf(TEXT("%s, %s"), Steps[Step].Name, *What);
+			Point.Step = Step;
+			Point.HeardBefore = F.Listener->Sequence.Num();
+			Point.Granted = Granted(F);
+			for (const UQuestStep* Each : { F.Gated, F.Source, F.Inner, F.Deep }) { Point.bRunning.Add(F.RunningSince(Each).IsSet()); }
+			return Point;
+		};
+
+		TArray<FSavePoint> Points;
+		int32 TimesHappened = 0;
+		{
+			FSaveFixture F;
+			if (!Prepare(F)) return;
+			F.ListenToEverything();
+			int32 StepNow = 0;
+			F.Listener->WhateverHappens = [&](const FString& What)
+			{
+				++TimesHappened;
+				FSavePoint Point = SaveHere(F, StepNow, What);
+				if (Points.IsEmpty() || Points.Last().Bytes != Point.Bytes || Points.Last().HeardBefore != Point.HeardBefore) { Points.Add(MoveTemp(Point)); }
+			};
+			for (StepNow = 0; StepNow < Steps.Num(); ++StepNow)
+			{
+				Steps[StepNow].Do(F);
+				const FString Difference = DifferenceBetween(F.Describe(), StateAfter[StepNow]);
+				Test.TestEqual(*FString::Printf(TEXT("%s: what saving changed by the end of '%s'"), *Case, Steps[StepNow].Name), Difference, FString());
+
+				// An ordinary save, with nothing under way. Twice, so it is restored in both of the ways there are.
+				for (int32 i = 0; i < 2; ++i) { Points.Add(SaveHere(F, StepNow, TEXT("done"))); }
+			}
+			F.Listener->WhateverHappens = nullptr;
+			Test.TestEqual(*(Case + TEXT(": what was heard while saving")), F.Listener->SequenceText(), FString::Join(Heard, TEXT(", ")));
+		}
+		Test.TestTrue(*FString::Printf(TEXT("%s: saved at enough places to mean something (%d)"), *Case, Points.Num()), Points.Num() >= Steps.Num());
+
+		for (int32 GoBackTo = 0; bCheckpoints && GoBackTo < TimesHappened; ++GoBackTo)
+		{
+			FSaveFixture F;
+			if (!Prepare(F)) return;
+			F.ListenToEverything();
+			FSavePoint Point;
+			FSimpleQuestSaveSnapshot Kept;
+			int32 Happened = 0;
+			int32 StepNow = 0;
+			F.Listener->WhateverHappens = [&](const FString& What)
+			{
+				if (Happened++ != GoBackTo) return;
+				Point = SaveHere(F, StepNow, What + TEXT(", kept in memory, and gone back to"));
+				Kept = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+			};
+			for (; StepNow < Steps.Num() && Happened <= GoBackTo; ++StepNow) { Steps[StepNow].Do(F); }
+			F.Listener->WhateverHappens = nullptr;
+			USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Kept, false);
+			Point.Bytes = Write(USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()), false);
+			Points.Add(MoveTemp(Point));
+		}
+
+		TArray<FString> Failures;
+		int32 PointsFailed = 0;
+		for (int32 PointIndex = 0; PointIndex < Points.Num(); ++PointIndex)
+		{
+			const FSavePoint Point = Points[PointIndex];   // a copy, because more are added below
+			FSaveFixture F;
+			if (!Prepare(F)) return;
+			F.ListenToEverything();
+			int32 StepNow = Point.Step;
+			const auto SaveAgain = [&](const FString& What) -> FSavePoint&
+			{
+				FSavePoint Again = SaveHere(F, StepNow, FString::Printf(TEXT("%s, loaded, and saved %s"), *Point.Where, *What), true);
+				Again.HeardBefore += Point.HeardBefore;
+				for (int32 i = 0; i < Again.Granted.Num(); ++i) { Again.Granted[i] += Point.Granted[i]; }
+				return Points.Add_GetRef(MoveTemp(Again));
+			};
+			bool bSaved = Point.bSavedAfterLoading;
+			F.Listener->WhateverHappens = [&](const FString& What)
+			{
+				if (bSaved) return;
+				bSaved = true;
+				SaveAgain(TEXT("at ") + What);
+			};
+			bool bSavedWhileRestoring = Point.bSavedAfterLoading;
+			UQuestStepGateTestObjective::WhenRestored = [&]()
+			{
+				if (bSavedWhileRestoring) return;
+				bSavedWhileRestoring = true;
+				SaveAgain(TEXT("while it was being restored")).bRunning = Point.bRunning;   // the others are still to be brought back
+			};
+			ON_SCOPE_EXIT { UQuestStepGateTestObjective::WhenRestored = nullptr; };
+
+			Load(F, Point.Bytes, Point.bSavedAfterLoading);
+			if (Point.bSavedAfterLoading) { Load(F, Write(USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()), true), true); }
+
+			// A component can register before its questline is restored. What it catches up on and what it then hears must not overlap, and
+			// between them they have to be everything it would catch up on afterward.
+			TArray<FString> Wrong;
+			const TArray<FString> CaughtUp = F.CaughtUp();
+			if (PointIndex % 2 == 0) { F.Restore(); }   // the two ways a game can do it
+			else { USimpleQuestBlueprintLibrary::RestoreQuestGraphs(F.World.GetTestWorld()); }
+			TArray<FString> HeardBefore(Heard.GetData(), FMath::Min(Point.HeardBefore, Heard.Num()));
+			for (const FString& Told : CaughtUp)
+			{
+				// A quest that Resolve Quest completed as it was activated never published STARTED, but catch-up says it did. That is about its
+				// last run, so it isn't the STARTED that is still to come.
+				FString Quest;
+				if (Told.Split(TEXT(" Started"), &Quest, nullptr) && HeardBefore.Contains(Quest + TEXT(" Ended"))) continue;
+				if (F.Listener->Sequence.Contains(Told) && !HeardBefore.Contains(Told)) { Wrong.Add(TEXT("a late listener hears this twice: ") + Told); }
+			}
+			for (const FString& Told : F.CaughtUp())
+			{
+				// Not ACTIVATED, which goes out before there is any fact to catch up on. Nor STARTED, which a quest that is resolved as it is
+				// activated never publishes.
+				if (Told.EndsWith(TEXT("Activated")) || Told.EndsWith(TEXT("Started"))) continue;
+				if (!CaughtUp.Contains(Told) && !F.Listener->Sequence.Contains(Told)) { Wrong.Add(TEXT("a late listener never hears this: ") + Told); }
+			}
+
+			const UQuestStep* const EveryStep[] = { F.Gated, F.Source, F.Inner, F.Deep };
+			for (int32 i = 0; i < UE_ARRAY_COUNT(EveryStep); ++i)
+			{
+				const TOptional<EQuestActivationProvenance> StartedAs = F.RunningSince(EveryStep[i]);
+				if (StartedAs.IsSet() && (StartedAs.GetValue() == EQuestActivationProvenance::Restored) != Point.bRunning[i])
+				{
+					Wrong.Add(FString::Printf(TEXT("%s's objective was%s running, and is told otherwise"), *EveryStep[i]->GetContextualTag().ToString(), Point.bRunning[i] ? TEXT("") : TEXT("n't")));
+				}
+			}
+			if (!Steps[Point.Step].bHoldsAfter)
+			{
+				const FString Difference = DifferenceBetween(F.Describe(), StateAfter[Point.Step]);
+				if (!Difference.IsEmpty()) { Wrong.Add(TEXT("once loaded: ") + Difference); }
+			}
+			for (StepNow = Point.Step + 1; StepNow < Steps.Num(); ++StepNow) { Steps[StepNow].Do(F); }
+			const FString Difference = DifferenceBetween(F.Describe(), StateAfter.Last());
+			if (!Difference.IsEmpty()) { Wrong.Add(TEXT("in the end: ") + Difference); }
+
+			TArray<FString> HeardInBoth(Heard.GetData(), FMath::Min(Point.HeardBefore, Heard.Num()));
+			HeardInBoth.Append(F.Listener->Sequence);
+			if (HeardInBoth != Heard)
+			{
+				int32 At = 0;
+				while (At < HeardInBoth.Num() && At < Heard.Num() && HeardInBoth[At] == Heard[At]) { ++At; }
+				Wrong.Add(FString::Printf(TEXT("heard %d events instead of %d, and #%d is '%s' instead of '%s'"), HeardInBoth.Num(), Heard.Num(), At,
+					HeardInBoth.IsValidIndex(At) ? *HeardInBoth[At] : TEXT("nothing"), Heard.IsValidIndex(At) ? *Heard[At] : TEXT("nothing")));
+			}
+			const TArray<int32> GrantedAfter = Granted(F);
+			for (int32 i = 0; i < GrantedAfter.Num(); ++i)
+			{
+				const int32 InBoth = Point.Granted[i] + GrantedAfter[i];
+				if (InBoth != GrantedInAll[i]) { Wrong.Add(FString::Printf(TEXT("reward %d was granted %d times instead of %d"), i, InBoth, GrantedInAll[i])); }
+			}
+			if (Wrong.IsEmpty()) continue;
+			++PointsFailed;
+			if (Failures.Num() < 40) { Failures.Add(FString::Printf(TEXT("%s: saved at %s: %s"), *Case, *Point.Where, *FString::Join(Wrong, TEXT(" | ")))); }
+		}
+		for (const FString& Failure : Failures) { Test.AddError(Failure); }
+		if (PointsFailed > 0) { Test.AddError(FString::Printf(TEXT("%s: %d of %d saves didn't carry on as if nothing had happened"), *Case, PointsFailed, Points.Num())); }
+		else { Test.AddInfo(FString::Printf(TEXT("%s: %d saves, all carried on as if nothing had happened"), *Case, Points.Num())); }
+	}
+}
+
+/** A game saved anywhere carries on exactly where it was, even from the middle of everything a completion leads to. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhere, "SimpleQuest.SaveAnywhere.PlayedThrough", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhere::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	SaveEverywhere(*this, TEXT("played through"), [this](FSaveFixture& F) { return F.Build(*this); },
+		{ StartIt, FinishGated, CountInInner, CountInInner, FinishDeep }, true);
+	return true;
+}
+
+/** A PROGRESS that reached the count finishes the objective after a load only if it would have without one. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereCountChanged, "SimpleQuest.SaveAnywhere.CountThatChanged", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereCountChanged::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	// The objective that was running when the Step was started again still tries to finish.
+	AddExpectedMessagePlain(TEXT("was released by its owning Step"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	const auto Check = [this](const TCHAR* What, TFunctionRef<void(FSaveFixture&)> Change)
+	{
+		FSimpleQuestSaveSnapshot Save;
+		TArray<FString> WithoutLoading;
+		{
+			FSaveFixture F;
+			if (!F.Build(*this)) return;
+			F.ListenToEverything();
+			for (const FPlayStep& Step : { StartIt, FinishGated, CountInInner }) { Step.Do(F); }
+			F.Listener->Answers.Add(TEXT("Inner Progress"), [&]()
+			{
+				Change(F);
+				Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+			});
+			CountInInner.Do(F);
+			TestTrue(*FString::Printf(TEXT("%s: Inner is still running"), What), F.RunningSince(F.Inner).IsSet());
+			WithoutLoading = F.Describe();
+		}
+		FSaveFixture F;
+		if (!F.Build(*this)) return;
+		F.NameItsQuestline(Save);
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		F.Restore();
+		TestEqual(*FString::Printf(TEXT("%s: what differs once loaded"), What), DifferenceBetween(F.Describe(), WithoutLoading), FString());
+	};
+	Check(TEXT("a handler lowers the count"), [](FSaveFixture& F) { F.CounterOf(F.Inner)->SetCurrentElements(1); });
+	Check(TEXT("a handler starts the Step again"), [](FSaveFixture& F) { F.Deactivate(TAG_StepGate_Inner); F.RequestActivation(TAG_StepGate_Inner); });
+	return true;
+}
+
+/** What is left to do can reach another questline, through an Activation Group for one, so a load carries on once they are all back. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereOtherQuestline, "SimpleQuest.SaveAnywhere.ReachesAnotherQuestline", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereOtherQuestline::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+	AddExpectedMessagePlain(TEXT("no compiled identity tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);   // the other one has no tag
+
+	// Another questline, where the group that opens once Gated is done adds the Key fact.
+	const auto BuildAnother = []()
+	{
+		TStrongObjectPtr<UQuestlineGraph> Another(NewObject<UQuestlineGraph>());
+		UQuestStepGateTestGroupListener* Opened = NewObject<UQuestStepGateTestGroupListener>(Another.Get(), TEXT("Opened"));
+		UQuestStepGateTestAddFact* Key = NewObject<UQuestStepGateTestAddFact>(Another.Get(), TEXT("Key"));
+		FAccess::AddUtility(Another.Get(), TAG_StepGate_Questline, Opened);
+		FAccess::SetGroup(Opened, TAG_StepGate_Group);
+		FAccess::WireForward(Opened, FAccess::AddUtility(Another.Get(), TAG_StepGate_Questline, Key));
+		FAccess::AddFact(Key, TAG_StepGate_Key);
+		return Another;
+	};
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FSaveFixture F;
+		if (!F.Build(*this)) return false;
+		const TStrongObjectPtr<UQuestlineGraph> Another = BuildAnother();
+		FAccess::Register(F.Manager, Another.Get());
+		F.ListenToEverything();
+		F.Listener->Answers.Add(TEXT("Gated Ended"), [&]() { Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()); });
+		StartIt.Do(F);
+		FinishGated.Do(F);
+		TestTrue(TEXT("the other questline adds its fact in play"), F.WorldState->HasFact(TAG_StepGate_Key));
+	}
+	FSaveFixture F;
+	if (!F.Build(*this)) return false;
+	const TStrongObjectPtr<UQuestlineGraph> Another = BuildAnother();
+	F.NameItsQuestline(Save);
+	Save.ActiveGraphs.Add(FSoftObjectPath(Another.Get()));
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	TestFalse(TEXT("the fact was there already when the game was saved"), F.WorldState->HasFact(TAG_StepGate_Key));
+	USimpleQuestBlueprintLibrary::RestoreQuestGraphs(F.World.GetTestWorld());
+	TestTrue(TEXT("the other questline adds its fact after a load"), F.WorldState->HasFact(TAG_StepGate_Key));
+	return true;
+}
+
+/** Another load in the middle of a load, or in the middle of an event, leaves nothing of what it replaced. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereLoadInLoad, "SimpleQuest.SaveAnywhere.LoadDuringALoad", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereLoadInLoad::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FSaveFixture F;
+		if (!F.Build(*this)) return false;
+		StartIt.Do(F);
+		Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+	}
+	{
+		FSaveFixture F;
+		if (!F.Build(*this)) return false;
+		const TStrongObjectPtr<UQuestlineGraph> Another(NewObject<UQuestlineGraph>());
+		AddExpectedMessagePlain(TEXT("no compiled identity tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);   // it is empty
+		F.NameItsQuestline(Save);
+		Save.ActiveGraphs.Add(FSoftObjectPath(Another.Get()));
+		const auto Load = [&]() { USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false); };
+		int32 Restored = 0;
+		UQuestStepGateTestObjective::WhenRestored = [&]() { if (++Restored == 1) { Load(); } };
+		ON_SCOPE_EXIT { UQuestStepGateTestObjective::WhenRestored = nullptr; };
+
+		Load();
+		USimpleQuestBlueprintLibrary::RestoreQuestGraphs(F.World.GetTestWorld());
+		TestEqual(TEXT("objectives brought back before the second load took over"), Restored, 1);
+		TestFalse(TEXT("Gated runs before the second load is restored"), F.RunningSince(F.Gated).IsSet());
+		TestFalse(TEXT("Source runs before the second load is restored"), F.RunningSince(F.Source).IsSet());
+		TestEqual(TEXT("questlines the second load still has to restore"), FQuestStepGateTestAccess::QuestlinesToRestore(F.Manager), 2);
+
+		USimpleQuestBlueprintLibrary::RestoreQuestGraphs(F.World.GetTestWorld());
+		TestTrue(TEXT("Gated runs once it is"), F.RunningSince(F.Gated).IsSet());
+		TestTrue(TEXT("Source runs once it is"), F.RunningSince(F.Source).IsSet());
+	}
+	{
+		FSaveFixture F;
+		if (!F.Build(*this)) return false;
+		F.ListenToEverything();
+		F.NameItsQuestline(Save);
+		TArray<FString> CaughtUp;
+		AddExpectedMessagePlain(TEXT("is not a known quest tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+		F.Listener->Answers.Add(TEXT("Gated Activated"), [&]()
+		{
+			USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+			CaughtUp = F.CaughtUp();
+		});
+		StartIt.Do(F);
+		TestTrue(TEXT("a listener that registers after a load inside ACTIVATED is told that Gated has started"), CaughtUp.Contains(TEXT("Gated Started")));
+	}
+	return true;
+}
+
+/** A save from before saves had a to-do list loads as it always did, and the game can be finished from there. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereOldSaves, "SimpleQuest.SaveAnywhere.OldSavesStillLoad", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereOldSaves::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	const TArray<FPlayStep> Steps = { StartIt, FinishGated, CountInInner, CountInInner, FinishDeep };
+	for (int32 SaveAfter = 0; SaveAfter < Steps.Num(); ++SaveAfter)
+	{
+		FSimpleQuestSaveSnapshot Save;
+		TArray<FString> InTheEnd;
+		{
+			FSaveFixture F;
+			if (!F.Build(*this)) return false;
+			for (int32 i = 0; i < Steps.Num(); ++i)
+			{
+				Steps[i].Do(F);
+				if (i == SaveAfter) { Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()); }
+			}
+			InTheEnd = F.Describe();
+		}
+		Save.ToDo = FQuestToDoList();   // what a save that doesn't have the field loads as
+
+		FSaveFixture F;
+		if (!F.Build(*this)) return false;
+		F.NameItsQuestline(Save);
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		F.Restore();
+		for (int32 i = SaveAfter + 1; i < Steps.Num(); ++i) { Steps[i].Do(F); }
+		TestEqual(*FString::Printf(TEXT("what differs in the end, saved after '%s' (%d)"), Steps[SaveAfter].Name, SaveAfter), DifferenceBetween(F.Describe(), InTheEnd), FString());
+	}
+	return true;
+}
+
+/** The same with a hold on what Gated leads to, which a load lets go of, and with quests that wait for a Giver. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereHeld, "SimpleQuest.SaveAnywhere.HeldAndOffered", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereHeld::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	const FPlayStep HoldGated   = { TEXT("hold Gated"),   [](FSaveFixture& F) { F.Hold = FAccess::Hold(F.Manager, TAG_StepGate_Gated); }, true };
+	const FPlayStep FinishHeld  = { TEXT("finish Gated"), FinishGated.Do, true };
+	const FPlayStep ReleaseGated = { TEXT("release Gated"), [](FSaveFixture& F) { FAccess::Release(F.Manager, F.Hold); } };
+	SaveEverywhere(*this, TEXT("held"), [this](FSaveFixture& F) { return F.Build(*this); },
+		{ StartIt, HoldGated, FinishHeld, ReleaseGated, CountInInner, CountInInner, FinishDeep });
+
+	SaveEverywhere(*this, TEXT("offered"), [this](FSaveFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		for (const FGameplayTag& Tag : { TAG_StepGate_Gated, TAG_StepGate_Deep })
+		{
+			F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(Tag));
+		}
+		return true;
+	},
+		{ StartIt, OpenDoor, CloseDoor, OpenDoor, BlockIt(TEXT("block Gated"), TAG_StepGate_Gated), UnblockIt(TEXT("unblock Gated"), TAG_StepGate_Gated),
+			GiveGated, FinishGated, CountInInner, CountInInner, GiveDeep, FinishDeep });
+	return true;
+}
+
+/** The same when something ends a quest from outside: Resolve Quest, Deactivate Quest, Set Blocked, and End Questline Run. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereEnded, "SimpleQuest.SaveAnywhere.EndedFromOutside", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereEnded::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// Every way a quest here can be deactivated leads somewhere.
+	const auto BuildWired = [this](FSaveFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FAccess::WireDeactivated(F.Chapter, F.PlaceFact(TAG_StepGate_Key));
+		FAccess::WireDeactivated(F.Inner, F.PlaceFact(TAG_StepGate_FactB));
+		FAccess::WireDeactivated(F.Deep, F.PlaceFact(TAG_StepGate_FactC));
+		FAccess::WireDeactivatedToDeactivate(F.Deep, TAG_StepGate_Nested);
+		FAccess::WireEntryDeactivated(F.Graph.Get(), F.PlaceFact(TAG_StepGate_FactA));
+		FAccess::WireEntryDeactivatedToDeactivate(F.Graph.Get(), TAG_StepGate_Chapter);
+		return true;
+	};
+	const FPlayStep EndRun = { TEXT("end the run"), [](FSaveFixture& F) { FAccess::EndQuestlineRun(F.Manager, F.Graph.Get()); } };
+
+	SaveEverywhere(*this, TEXT("Chapter resolved"), BuildWired,
+		{ StartIt, FinishGated, CountInInner, ResolveIt(TEXT("resolve Chapter"), TAG_StepGate_Chapter) });
+	SaveEverywhere(*this, TEXT("resolved before it was active"), BuildWired,
+		{ ResolveIt(TEXT("resolve Nested"), TAG_StepGate_Nested), StartIt, FinishGated, CountInInner, CountInInner });
+	SaveEverywhere(*this, TEXT("forced"), BuildWired, { StartIt, ResolveIt(TEXT("force Chapter"), TAG_StepGate_Chapter, true), FinishGated });
+	SaveEverywhere(*this, TEXT("deactivated"), BuildWired,
+		{ StartIt, FinishGated, CountInInner, CountInInner, DeactivateIt(TEXT("deactivate Deep"), TAG_StepGate_Deep),
+			ActivateIt(TEXT("activate Inner"), TAG_StepGate_Inner), DeactivateIt(TEXT("deactivate the questline"), TAG_StepGate_Questline) });
+	SaveEverywhere(*this, TEXT("blocked and deactivated"), BuildWired,
+		{ StartIt, FinishGated, BlockIt(TEXT("block Chapter"), TAG_StepGate_Chapter, true), UnblockIt(TEXT("unblock Chapter"), TAG_StepGate_Chapter),
+			ActivateIt(TEXT("activate Chapter"), TAG_StepGate_Chapter) });
+	SaveEverywhere(*this, TEXT("run ended"), BuildWired, { StartIt, FinishGated, CountInInner, CountInInner, EndRun });
+	return true;
+}
+
+/** The same with quests and completions that wait on prerequisites or a block, two ways into one quest, and a quest that is replayed. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_SaveAnywhereWaiting, "SimpleQuest.SaveAnywhere.WaitingAndReplayed", QuestStepGateTest::Flags)
+bool FQuestStepGate_SaveAnywhereWaiting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	SaveEverywhere(*this, TEXT("waiting"), [this](FSaveFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FAccess::SetGateMode(F.Gated, EPrerequisiteGateMode::GatesCompletion);
+		FAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FAccess::Prerequisites(F.Nested).AddFactLeaf(TAG_StepGate_Key);
+		return true;
+	},
+		{ StartIt, FinishGated, BlockIt(TEXT("block Gated"), TAG_StepGate_Gated), OpenDoor, UnblockIt(TEXT("unblock Gated"), TAG_StepGate_Gated),
+			CountInInner, CountInInner, BlockIt(TEXT("block Nested"), TAG_StepGate_Nested), FindKey, UnblockIt(TEXT("unblock Nested"), TAG_StepGate_Nested),
+			FinishDeep });
+
+	// Gated and Source each lead to Chapter, and to different parts of it, while it waits for the key. Gated also meets the prerequisites of a
+	// Prereq Gate and leads to that gate, which has to let it through once.
+	const FPlayStep FinishSource = { TEXT("finish Source"), [](FSaveFixture& F) { if (auto* O = F.ObjectiveOf(F.Source)) { O->CompleteNow(TAG_StepGate_Done); } } };
+	SaveEverywhere(*this, TEXT("two ways in"), [this](FSaveFixture& F)
+	{
+		if (!F.BuildUnwired(*this)) return false;
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Source);
+		FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_Key);
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Gated, TAG_StepGate_Done, TAG_StepGate_Inner);
+		FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Source, TAG_StepGate_Done, TAG_StepGate_Nested);
+		FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+
+		UQuestStepGateTestGate* Gate;
+		const FName GateKey = F.Place(TAG_StepGate_Questline, Gate);
+		FAccess::Prerequisites(Gate).AddPathLeaf(TAG_StepGate_Gated.GetTagName(), TAG_StepGate_Done.GetTagName());
+		FAccess::WireForward(Gate, F.PlaceFact(TAG_StepGate_FactA));
+		FAccess::AddEntry(F.Graph.Get(), GateKey);
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, GateKey);
+		return true;
+	},
+		{ StartIt, FinishGated, FinishSource, FindKey, FinishDeep });
+
+	SaveEverywhere(*this, TEXT("replayed"), [this](FSaveFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		for (UQuestStep* Step : { F.Gated, F.Inner, F.Deep }) { FAccess::SetResettable(Step, true); }
+		for (UQuest* Quest : { F.Chapter, F.Nested }) { FAccess::SetResettable(Quest, true); }
+		return true;
+	},
+		{ StartIt, FinishGated, CountInInner, CountInInner, FinishDeep, ActivateIt(TEXT("activate Gated again"), TAG_StepGate_Gated), FinishGated,
+			CountInInner, CountInInner, FinishDeep });
+	return true;
+}
+
 
 #endif // WITH_DEV_AUTOMATION_TESTS
 

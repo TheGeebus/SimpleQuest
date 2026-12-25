@@ -24,6 +24,7 @@ class SIMPLEQUEST_API UPrereqGateNode : public UQuestNodeBase
 	GENERATED_BODY()
 
 	friend class FQuestlineGraphCompiler;
+	friend class UQuestManagerSubsystem;
 
 protected:
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;

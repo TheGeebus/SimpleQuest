@@ -18,22 +18,20 @@ void UWorldStateSubsystem::AddFact(const FGameplayTag Tag, const EFactBroadcastM
 	if (!Tag.IsValid()) return;
 
 	const int32 NewCount = ++WorldFacts.FindOrAdd(Tag);
+
 	const bool bShouldBroadcast = BroadcastMode == EFactBroadcastMode::Always || (BroadcastMode == EFactBroadcastMode::BoundaryOnly && NewCount == 1);
-	if (bShouldBroadcast)
+	if (!bShouldBroadcast && NewCount == 1)
 	{
-		if (USignalSubsystem* Signals = GetGameInstance()->GetSubsystem<USignalSubsystem>())
-		{
-			Signals->PublishMessage(Tag, FWorldStateFactAddedEvent(Tag));
-		}
+		// True now, and nobody was told. A handler that subscribes again has to hear of it.
+		if (USignalSubsystem* Signals = GetSignalSubsystem()) { Signals->ClearCaughtUpOn(Tag); }
 	}
+
 	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::AddFact: '%s' count=%d broadcast=%s"),
 		*Tag.ToString(),
 		NewCount,
 		bShouldBroadcast ? TEXT("yes") : TEXT("no"));
 
-	// Inspection-surface broadcast: fires on every AddFact regardless of per-tag broadcast mode (subscribers
-	// care about count mutations even when they don't cross the 0/1 boundary).
-	OnAnyFactChanged.Broadcast();
+	NoteChange(Tag, true, bShouldBroadcast);
 }
 
 void UWorldStateSubsystem::RemoveFact(const FGameplayTag Tag, const EFactBroadcastMode BroadcastMode)
@@ -41,43 +39,71 @@ void UWorldStateSubsystem::RemoveFact(const FGameplayTag Tag, const EFactBroadca
 	int32* Count = WorldFacts.Find(Tag);
 	if (!Count || *Count <= 0) return;
 
-	const bool bReachedZero = (--(*Count) == 0);
+	const int32 Remaining = --(*Count);
+	const bool bReachedZero = Remaining == 0;
 	if (bReachedZero) WorldFacts.Remove(Tag);
 
 	const bool bShouldBroadcast = BroadcastMode == EFactBroadcastMode::Always || (BroadcastMode == EFactBroadcastMode::BoundaryOnly && bReachedZero);
-	if (bShouldBroadcast)
-	{
-		if (USignalSubsystem* Signals = GetGameInstance()->GetSubsystem<USignalSubsystem>())
-		{
-			Signals->PublishMessage(Tag, FWorldStateFactRemovedEvent(Tag));
-		}
-	}
+
 	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::RemoveFact: '%s' remaining=%d broadcast=%s"),
 		*Tag.ToString(),
-		bReachedZero ? 0 : *Count,
+		Remaining,
 		bShouldBroadcast ? TEXT("yes") : TEXT("no"));
 
-	OnAnyFactChanged.Broadcast();
+	NoteChange(Tag, false, bShouldBroadcast);
 }
 
 void UWorldStateSubsystem::ClearFact(const FGameplayTag Tag, const bool bSuppressBroadcast)
 {
 	if (!WorldFacts.Contains(Tag)) return;
-
 	WorldFacts.Remove(Tag);
+
 	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::ClearFact: '%s' broadcast=%s"),
 		*Tag.ToString(),
 		bSuppressBroadcast ? TEXT("no") : TEXT("yes"));
 
-	if (!bSuppressBroadcast)
+	NoteChange(Tag, false, !bSuppressBroadcast);
+}
+
+FScopedFactChanges::FScopedFactChanges(UWorldStateSubsystem* InWorldState) : WorldState(InWorldState)
+{
+	if (WorldState) { ++WorldState->OpenChangeScopes; }
+}
+
+FScopedFactChanges::~FScopedFactChanges()
+{
+	if (!WorldState || --WorldState->OpenChangeScopes > 0) return;
+	WorldState->PublishChanges();
+}
+
+void UWorldStateSubsystem::NoteChange(const FGameplayTag Tag, const bool bAdded, const bool bPublish)
+{
+	if (bPublish) { UnpublishedChanges.Add({ Tag, bAdded }); }
+	bAnyFactChanged = true;
+	if (OpenChangeScopes == 0) { PublishChanges(); }
+}
+
+void UWorldStateSubsystem::PublishChanges()
+{
+	// Each one leaves the list before it is published. A subscriber that changes a fact comes back through here, which publishes
+	// what is left and then its own change, so events go out in the order the changes were made and its call is done when it returns.
+	while (!UnpublishedChanges.IsEmpty())
 	{
-		if (USignalSubsystem* Signals = GetGameInstance()->GetSubsystem<USignalSubsystem>())
-		{
-			Signals->PublishMessage(Tag, FWorldStateFactRemovedEvent(Tag));
-		}
+		const FUnpublishedChange Change = UnpublishedChanges[0];
+		UnpublishedChanges.RemoveAt(0);
+
+		USignalSubsystem* Signals = GetSignalSubsystem();
+		if (!Signals) continue;
+		if (Change.bAdded) { Signals->PublishMessage(Change.Tag, FWorldStateFactAddedEvent(Change.Tag)); }
+		else { Signals->PublishMessage(Change.Tag, FWorldStateFactRemovedEvent(Change.Tag)); }
 	}
 
-	OnAnyFactChanged.Broadcast();
+	// Fires for every change, including those no per-tag event was published for.
+	if (bAnyFactChanged)
+	{
+		bAnyFactChanged = false;
+		OnAnyFactChanged.Broadcast();
+	}
 }
 
 bool UWorldStateSubsystem::HasFact(const FGameplayTag Tag) const
@@ -121,9 +147,72 @@ void UWorldStateSubsystem::GetFactsMatching(const FGameplayTag Channel, const ES
 		OutFacts.Num());
 }
 
+FDelegateHandle UWorldStateSubsystem::SubscribeToFactAddedDynamic(const FGameplayTag Channel, const FOnSignalReceived& Delegate, const ESignalRoutingMode Routing)
+{
+	const UObject* Listener = Delegate.GetUObject();
+	if (!Listener || !Delegate.IsBound()) return FDelegateHandle();
+
+	return SubscribeWithCatchUp(Channel, Routing, Listener, USignalSubsystem::MakeDynamicHandlerKey(Listener, Delegate.GetFunctionName()),
+		[&](USignalSubsystem& Signals)
+		{
+			return Signals.SubscribeMessageOfType(Channel, FWorldStateFactAddedEvent::StaticStruct(), Delegate, Routing);
+		},
+		[&](const FGameplayTag FactTag)
+		{
+			Delegate.ExecuteIfBound(FactTag, FInstancedStruct::Make<FWorldStateFactAddedEvent>(FWorldStateFactAddedEvent(FactTag, true)));
+		});
+}
+
+FDelegateHandle UWorldStateSubsystem::SubscribeWithCatchUp(const FGameplayTag Channel, const ESignalRoutingMode Routing, const UObject* Listener,
+	const uint64 HandlerKey, const TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, const TFunctionRef<void(FGameplayTag)> Tell)
+{
+	USignalSubsystem* Signals = GetSignalSubsystem();
+	if (!Signals || !Listener || !Channel.IsValid()) return FDelegateHandle();
+
+	// The list is taken before subscribing, so a fact is either on it or arrives live, never both. It leaves out what this
+	// handler has already heard through another subscription.
+	TArray<FGameplayTag> ToTell;
+	GetFactsMatching(Channel, Routing, ToTell);
+	ToTell.RemoveAll([this](const FGameplayTag& FactTag)
+	{
+		return UnpublishedChanges.ContainsByPredicate([&FactTag](const FUnpublishedChange& Change) { return Change.bAdded && Change.Tag == FactTag; });
+	});
+	const int32 AlreadyTold = ToTell.RemoveAll([Signals, Listener, HandlerKey](const FGameplayTag& FactTag)
+	{
+		return Signals->IsCaughtUpOn(Listener, HandlerKey, FactTag);
+	});
+
+	// Subscribed before the first delivery, because a handler is free to change the store while it is being caught up. A fact
+	// it adds reaches it live, and a fact it removes is no longer true when its turn comes.
+	const FDelegateHandle Handle = Subscribe(*Signals);
+	Signals->MarkCaughtUp(Channel, Handle);
+
+	const TWeakObjectPtr<const UObject> WeakListener(Listener);
+	for (const FGameplayTag& FactTag : ToTell)
+	{
+		if (!WeakListener.IsValid()) break;
+		if (HasFact(FactTag)) { Tell(FactTag); }
+	}
+
+	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::SubscribeToFactAdded: channel='%s' caught up on %d fact(s), skipped %d already told"),
+		*Channel.ToString(), ToTell.Num(), AlreadyTold);
+	return Handle;
+}
+
 void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts)
 {
+	const TMap<FGameplayTag, int32> Before = WorldFacts;
 	WorldFacts = InFacts;
+	UnpublishedChanges.Reset();
+
+	// Nothing is published here, so whoever is subscribed hasn't been told about the facts that just became true.
+	if (USignalSubsystem* Signals = GetSignalSubsystem())
+	{
+		for (const TPair<FGameplayTag, int32>& Fact : WorldFacts)
+		{
+			if (Fact.Value > 0 && Before.FindRef(Fact.Key) <= 0) { Signals->ClearCaughtUpOn(Fact.Key); }
+		}
+	}
 	OnAnyFactChanged.Broadcast();
 }
 

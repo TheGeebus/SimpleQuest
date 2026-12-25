@@ -1,0 +1,128 @@
+# World state
+
+*Part of the [SimpleCore documentation](../README.md#documentation).*
+
+World state is a list of facts. A fact is a gameplay tag with a count, and it is true while the count is above zero. Any system can add one, and any system can ask. The store is `UWorldStateSubsystem`, a game instance subsystem, so facts survive a level change. SimpleCore never clears them for you.
+
+---
+
+## Adding and removing
+
+| Node or function     | What it does                                                                     |
+|----------------------|----------------------------------------------------------------------------------|
+| **Add Fact**         | Raises the count by one                                                          |
+| **Remove Fact**      | Lowers the count by one. Does nothing if the fact isn't there                    |
+| **Clear Fact**       | Removes the fact whatever its count                                              |
+| **Has Fact**         | True while the count is above zero                                               |
+| **Get Fact Value**   | The count, or 0                                                                  |
+
+The count lets several systems hold the same fact. If two generators each add `Power.On`, one of them stopping leaves it true.
+
+Asking about a tag checks that exact tag. **Has Fact** on `Power` is false when only `Power.On` has been added.
+
+### When others are told
+
+By default, subscribers are told when a fact becomes true (0 to 1) and when it stops being true (1 to 0), and not about the counts in between. **Broadcast Mode** changes that for a single Add Fact or Remove Fact call:
+
+- **Boundary Only**, the default.
+- **Always** tells them on every call.
+- **Suppress** tells no one.
+
+Clear Fact has a **Suppress Broadcast** option instead. The count has already changed by the time anyone is told, so a handler that asks gets the new answer.
+
+Sometimes several facts change together, and nobody should hear about one before all of them have changed. In C++, put the calls inside an `FScopedFactChanges`:
+
+```cpp
+{
+    FScopedFactChanges Together(WorldState);
+    WorldState->RemoveFact(Tag_Door_Closed);
+    WorldState->AddFact(Tag_Door_Open);
+}   // both are published here, in this order
+```
+
+A handler for either one then finds the door open, and not closed.
+
+---
+
+## Reacting to facts
+
+### With the Observer component
+
+**Simple Core Observer** goes on any actor. Under **Observed Facts**, list the tags to watch. Each has three settings:
+
+| Setting              | Default     | What it does                                                                          |
+|----------------------|-------------|---------------------------------------------------------------------------------------|
+| **Observe Added**    | On          | Fire **On Fact Added** for this tag                                                   |
+| **Observe Removed**  | On          | Fire **On Fact Removed** for this tag                                                 |
+| **Routing**          | Descendants | Watch everything beneath the tag as well, or **Exact Match** for the tag alone        |
+
+All the tags share the same two events, and each event says which fact it was, so switch on **Fact Tag** if you watch several.
+
+The component starts watching one tick after Begin Play, which gives the actor's own Begin Play time to finish first. It unsubscribes in End Play. To change what it watches during play, call **Add Observed Fact** and **Remove Observed Fact** on it.
+
+### With a subscription
+
+**Subscribe To Fact Added** and **Subscribe To Fact Removed** do the same job without a component, which is what a widget needs. In C++, both are functions on `UWorldStateSubsystem`; [Getting started](GettingStarted.md#in-c) shows them. They are ordinary subscriptions on the [signal bus](Signals.md), so clean them up with **Unsubscribe Listener**.
+
+---
+
+## Catching up
+
+Subscribe To Fact Added calls you for every matching fact that is already true, and then for each one that becomes true later. The Observer component does the same. The first kind has `bCatchUp` set, which appears as **Catch Up** on the component's event:
+
+- **False** means the fact just became true.
+- **True** means it was already true when you subscribed.
+
+Set state either way, and skip sounds and effects when it's true.
+
+A few details:
+
+- The catch-up runs inside the subscribe call. If you subscribe in Begin Play, anything your handler uses has to be ready before that.
+- A handler is told about each fact once, as with live events. If one handler watches both `Power` and `Power.On`, it is told once that `Power.On` is true. To be told again, unsubscribe and subscribe again. On the component, **Register Fact Observer** does that for every entry.
+- Removals aren't replayed. Nearly every tag is absent at any moment, so there would be nothing useful to report. If you need to know that something *was* true once, give that its own fact, and never remove it.
+- Subscribing to a fact's tag with the plain **Subscribe Message** node gives you no catch-up.
+
+---
+
+## Saving and loading
+
+Saving is in C++ only. Copy the facts into your save game:
+
+```cpp
+UPROPERTY()
+TMap<FGameplayTag, int32> Facts;    // in your USaveGame class
+
+SaveGame->Facts = WorldState->GetAllFacts();
+```
+
+And put them back when you load:
+
+```cpp
+WorldState->RestoreFacts(SaveGame->Facts);
+```
+
+`RestoreFacts` replaces every fact at once and publishes nothing, because loading a save isn't a series of things happening. So anything already subscribed isn't told. Restore first and let your actors subscribe afterward, and the catch-up tells them what they need.
+
+Decide what each fact means before you save it. *The bridge was repaired* belongs in a save. *The game is paused* doesn't, and would load a game that looks stuck.
+
+### When the facts arrive late
+
+Sometimes the facts can't be ready before your actors are, for example when a save loads in the background or a client gets its facts from the server. A **readiness hold** tells Observer components to wait:
+
+```cpp
+WorldState->AddReadinessHold(TEXT("SaveLoad"));       // before the actors begin play
+
+// ... later, when the save has loaded:
+WorldState->RestoreFacts(SaveGame->Facts);
+WorldState->ReleaseReadinessHold(TEXT("SaveLoad"));   // waiting components start watching, and catch up
+```
+
+Several systems can hold at once, each under its own name. The components start when the last hold is released. Those that had started before the hold was taken aren't affected.
+
+Only the Observer component waits by itself. If you subscribe directly, use `CallWhenStateReady`, which runs your code now if nothing is held, or when the last hold is released:
+
+```cpp
+ReadyHandle = WorldState->CallWhenStateReady(this, [this]() { SubscribeToPower(); });
+```
+
+Pass the returned handle to `CancelWhenStateReady` in End Play.

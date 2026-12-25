@@ -9,6 +9,7 @@
 #include "Objectives/QuestObjective.h"
 #include "Quests/Types/QuestObjectiveActivationParams.h"
 #include "Quests/Types/QuestObjectiveAuthoredConfig.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 
 void UQuestStep::Activate(FGameplayTag InContextualTag)
@@ -26,32 +27,23 @@ void UQuestStep::Activate(FGameplayTag InContextualTag)
 
 void UQuestStep::ActivateInternal(FGameplayTag InContextualTag)
 {
-	// Pack the authored config from this Step's UPROPERTYs and take the caller's input verbatim as the runtime context -
-	// no merge. The objective composes the two however it wants (see UQuestObjective::OnObjectiveActivated), with full
-	// provenance over which values are authored vs caller-supplied. ReceivedRuntimeContext (the runtime half) is set
-	// BEFORE Super::ActivateInternal so OnNodeStarted's handler reads a populated snapshot for the registry's start record.
-	const FQuestObjectiveAuthoredConfig Authored = BuildAuthoredConfig();
-	const FQuestObjectiveRuntimeContext Runtime = PendingActivationContext;   // caller input + framework-stamped provenance/outcome
+	// The caller's input, with what the manager stamped on it. Taken before OnNodeStarted, because the manager's start record reads it, and
+	// because a subscriber to the Step's events can activate this Step again.
+	ReceivedRuntimeContext = PendingActivationContext;
+	PendingActivationContext = FQuestObjectiveRuntimeContext{};
 
+	// The manager starts the objective, once it has written the Step's state and published ACTIVATED and STARTED. A subscriber to either can
+	// end the Step, or call Resolve Quest on it, and then this start gets no objective.
+	if (OnNodeStarted.IsBound()) Super::ActivateInternal(InContextualTag);
+	else                         StartObjective(ReceivedRuntimeContext, InContextualTag);
+}
+
+void UQuestStep::StartObjective(const FQuestObjectiveRuntimeContext& Runtime, const FGameplayTag InContextualTag)
+{
+	// The authored half comes from this Step, and the caller's half goes in as it is. The objective composes the two however it wants (see
+	// UQuestObjective::OnObjectiveActivated), and can tell which values are authored and which the caller supplied.
 	ReceivedRuntimeContext = Runtime;
-	PendingActivationContext = FQuestObjectiveRuntimeContext{};   // consumed. Cleared first, as a subscriber below can activate this Step again
-
-	// Now fire OnNodeStarted (via Super::ActivateInternal). HandleOnNodeStarted runs SetQuestLive, publishes
-	// FQuestActivatedEvent and FQuestStartedEvent, and captures the Step-side entry record using the snapshot above.
-	const int32 InterruptionsBefore = TimesInterrupted;
-	Super::ActivateInternal(InContextualTag);
-
-	// A subscriber to one of those can end this Step, or call Resolve Quest on it and leave the completion waiting on prerequisites.
-	// This start gets no objective then. It would have nothing left to do, and finishing would complete the Step a second time.
-	if (TimesInterrupted != InterruptionsBefore)
-	{
-		UE_LOG(LogSimpleQuestActivation, Log,
-			TEXT("UQuestStep::ActivateInternal : '%s' was ended or resolved while it was starting, so that start gets no objective."),
-			*InContextualTag.ToString());
-		return;
-	}
-
-	InstantiateLiveObjective(Authored, Runtime, InContextualTag);
+	InstantiateLiveObjective(BuildAuthoredConfig(), Runtime, InContextualTag);
 }
 
 FQuestObjectiveAuthoredConfig UQuestStep::BuildAuthoredConfig() const
@@ -187,7 +179,19 @@ void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity
 		// Params if it needs them. The objective is still live (we're inside its OnQuestObjectiveComplete
 		// broadcast).
 		const int32 InterruptionsBefore = TimesInterrupted;
-		Objective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Completed);
+		{
+			// Loading a save made from inside that hook completes the Step without the objective, which has finished.
+			UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+			FQuestToDo Rest(EQuestToDoKind::FinishObjective, this, Manager ? Manager->EndingsSoFar : 0);
+			Rest.Context = ReceivedRuntimeContext;
+			Rest.TimesInterrupted = TimesInterrupted;
+			Rest.Completion.OutcomeTag = OutcomeTag;
+			Rest.Completion.PathIdentity = PathIdentity;
+			Rest.Completion.CallerParams = Objective->GetForwardActivationParams();
+			Rest.Payload.CompletionTrigger = Objective->GetCompletionContext();
+			const FScopedQuestToDo Remember(Manager, Rest);
+			Objective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Completed);
+		}
 		UnregisterObjectiveFromQuestStateSubsystem(Objective, GetWorld());
 
 		// That hook is game code, and it can end this Step or the Quest around it, or call Resolve Quest on the Step. Then that is how
@@ -213,6 +217,14 @@ void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity
 		// objective refuses it at the source.
 		ScheduleCompletedObjectiveRelease();
 	}
+	OnNodeCompleted.ExecuteIfBound(this, OutcomeTag, PathIdentity);
+}
+
+void UQuestStep::FinishAs(const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, const FGameplayTag OutcomeTag, const FName PathIdentity)
+{
+	ReceivedRuntimeContext = Received;
+	CompletionContext = Context;
+	CompletionForwardParams = ForwardParams;
 	OnNodeCompleted.ExecuteIfBound(this, OutcomeTag, PathIdentity);
 }
 

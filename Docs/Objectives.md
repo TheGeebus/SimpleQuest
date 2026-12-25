@@ -126,7 +126,7 @@ Objectives that carry durable per-instance progress (a counter, a phase index, a
     virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState() const override;
     virtual void RestoreObjectiveState(const FSimpleQuestObjectiveSaveState& State) override;
 ```
-Base returns empty / no-op because a stateless Objective needs nothing. Capture runs at save. Restore runs *after* the Objective has been rebuilt on load (which resets it), so the override re-applies the saved values. `UCountingQuestObjective` overrides these to persist its counter as a reference example.
+Base returns empty / no-op because a stateless Objective needs nothing. Capture runs at save. Restore runs *after* the Objective has been rebuilt on load (which resets it), so the override re-applies the saved values. `UCountingQuestObjective` overrides these to persist its counter as a reference example. For the save itself, see [Saving and loading](BuildingYourFirstProgression.md#saving-and-loading).
 
 Applying a snapshot replaces the session rather than merging into it: any run in progress ends first, so a running Objective hears `OnObjectiveDeactivated` with reason `Interrupted` before the save's Objectives are rebuilt. Unsubscribe there, and keep anything that reads as a failure out of that path.
 

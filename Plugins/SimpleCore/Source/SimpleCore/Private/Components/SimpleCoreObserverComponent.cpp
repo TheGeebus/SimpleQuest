@@ -4,6 +4,7 @@
 
 #include "Components/SimpleCoreObserverComponent.h"
 
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Subsystems/SignalSubsystem.h"
@@ -111,6 +112,12 @@ void USimpleCoreObserverComponent::RegisterFactObserver()
 		Entries.Add(Entry);
 	}
 
+	// Everything is released before anything subscribes. A fact is told once per handler, and every entry shares one, so on a
+	// second call an entry not yet released would count as having told what an overlapping one is about to.
+	for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : Entries)
+	{
+		UnregisterSingleObservedFact(Entry.Key);
+	}
 	for (const TPair<FGameplayTag, FObservedFactSettings>& Entry : Entries)
 	{
 		RegisterSingleObservedFact(Entry.Key, Entry.Value);
@@ -127,19 +134,17 @@ void USimpleCoreObserverComponent::RegisterSingleObservedFact(const FGameplayTag
 		UE_LOG(LogSimpleCore, Warning, TEXT("FactObserver::Subscribe: '%s' skipped an invalid fact tag"), *GetPathName());
 		return;
 	}
-
-	// Drop anything already wired for this tag first. Re-registering without it would leave two live subscriptions
-	// on one entry and deliver every change twice.
+	// Drop anything already wired for this tag first. Re-registering without it would leave the old subscription live, with
+	// its old settings and nothing holding its handle.
 	UnregisterSingleObservedFact(FactTag);
 
-	// Handles are collected locally rather than into the map. Subscribing fires catch-up BEFORE it returns, an owner
+	// Handles are collected locally rather than into the map. Subscribing catches up before it returns, an owner
 	// handler may add or remove entries from inside that replay, and a reference into the map would not survive it.
 	TArray<FDelegateHandle> NewHandles;
 	if (Settings.bObserveAdded)
 	{
-		// This call replays every already-true matching fact to THIS component and then wires the live subscription.
-		// The replay reaches nobody else, and both halves happen inside the one call, so no publish can land between
-		// them and be seen twice.
+		// Also tells this component, and nobody else, every matching fact that is already true and that another entry
+		// hasn't told it.
 		NewHandles.Add(WorldState->SubscribeToFactAdded(FactTag, this, &USimpleCoreObserverComponent::HandleFactAdded, Settings.Routing));
 	}
 	if (Settings.bObserveRemoved)

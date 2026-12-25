@@ -32,6 +32,9 @@ public:
     UFUNCTION(BlueprintCallable)
     void SetCurrentElements(const int32 NewAmount);
     
+    /** Completes the objective if its count is reached. AddProgress does this after PROGRESS, and so does loading a save made during it. */
+    void FinishCount(FGameplayTag OutcomeTag, const FQuestObjectiveTriggerContext& Context);
+
     virtual FSimpleQuestObjectiveSaveState CaptureObjectiveState_Implementation() const override;
     virtual void RestoreObjectiveState_Implementation(const FSimpleQuestObjectiveSaveState& State) override;
     

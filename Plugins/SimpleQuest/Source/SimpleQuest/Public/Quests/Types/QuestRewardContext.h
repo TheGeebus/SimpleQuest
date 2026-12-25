@@ -16,7 +16,7 @@ class AActor;
  * OriginTag, OriginChain, OriginatingEventID) from the activation context at publish time.
  *
  * Recipient identifies who the grant is FOR - valid = a targeted actor (self-filter), invalid = broadcast to every
- * subscriber of the type. Live-only (grants are never persisted), so deliberately NOT SaveGame-flagged.
+ * subscriber of the type. Live-only, like Instigator, so a grant that a load still has to publish can come back without one.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestRewardContext : public FQuestContextBase
@@ -24,7 +24,7 @@ struct SIMPLEQUEST_API FQuestRewardContext : public FQuestContextBase
 	GENERATED_BODY()
 
 	/** The reward kind - the publish channel AND the recipient's branch key (e.g. SimpleQuest.Reward.Currency.Gold). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame)
 	FGameplayTag RewardType;
 	/** Who the grant is for. The reward node defaults it to the activation Instigator; invalid = broadcast to all type-subscribers. */
 	UPROPERTY(BlueprintReadWrite)
@@ -42,8 +42,8 @@ struct SIMPLEQUEST_API FQuestRewardContext : public FQuestContextBase
 	 * - which is the same granularity the preview side uses, so a multi-line advertisement and a multi-part payout
 	 * correlate as a group rather than one to one.
 	 *
-	 * Live-only like the rest of this struct; grants are never persisted.
+	 * Saved only for a grant that was still to be published when the game was saved.
 	 */
-	UPROPERTY(BlueprintReadOnly)
+	UPROPERTY(BlueprintReadOnly, SaveGame)
 	FGuid RewardGuid;
 };

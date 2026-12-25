@@ -191,7 +191,7 @@ private:
      * Deactivated pin is: wires into Activate inputs in the first set, into Deactivate inputs in the second.
      * A top-level graph has no runtime node at its identity tag - UQuestlineNode_Entry mints no instance, and the
      * asset-level lifecycle is manager-owned (ActivateQuestlineGraph publishes Activated/Started and writes Live;
-     * PublishGraphResolutions writes Completed) - so this routing is filed on the asset and dispatched by identity,
+     * CompleteQuestline writes Completed) - so this routing is filed on the asset and dispatched by identity,
      * the same shape CompiledQuestlineRewards uses for the same reason. A Quest container or LinkedQuestline
      * placement carries its inner graph's equivalent on the node instance instead.
      */

@@ -11,7 +11,7 @@
 
 /**
  * Utility node that adds one or more WorldState facts when activated, then forwards activation. Lets a questline
- * graph publish state into the SimpleCore fact registry directly — without carrying its own quest-tag identity
+ * graph publish state into the SimpleCore fact registry directly - without carrying its own quest-tag identity
  * or rich resolution record. Consumers anywhere in the project (UI, AI, audio, game-state systems) can subscribe
  * to those facts via FWorldStateFactAddedEvent or query via UWorldStateSubsystem::HasFact without knowing
  * anything about quests.
@@ -39,4 +39,5 @@ protected:
 	EFactBroadcastMode BroadcastMode = EFactBroadcastMode::BoundaryOnly;
 
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void DoWork(int32 Index) override;
 };

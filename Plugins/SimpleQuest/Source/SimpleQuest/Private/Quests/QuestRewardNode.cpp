@@ -5,7 +5,7 @@
 
 #include "Rewards/QuestRewardBase.h"
 #include "Events/QuestRewardGrantedEvent.h"
-#include "Subsystems/SignalSubsystem.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "SimpleQuestLog.h"
 
 TArray<FQuestRewardPreview> UQuestRewardNode::DescribeRewards(AActor* Viewer, FGameplayTag ResolvingQuestTag) const
@@ -51,50 +51,47 @@ TArray<FQuestRewardPreview> UQuestRewardNode::ResolveAdvertisedFromManifest(
 	return Previews;
 }
 
-void UQuestRewardNode::GrantRewardSet(const TArray<TObjectPtr<UQuestRewardBase>>& Rewards, const FQuestRewardActivationContext& Incoming, USignalSubsystem* Signals)
+TArray<FQuestRewardContext> UQuestRewardNode::TakeGrants(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming)
 {
-	if (!Signals)
-	{
-		UE_LOG(LogSimpleQuestActivation, Warning, TEXT("GrantRewardSet: no SignalSubsystem - %d reward(s) not published."), Rewards.Num());
-		return;
-	}
+	TArray<FQuestRewardContext> Grants;
+	if (!IsValid(Reward)) return Grants;
 
-	for (UQuestRewardBase* Reward : Rewards)
+	Reward->DispatchTryGrantReward(Incoming);
+	for (FQuestRewardContext& Grant : Reward->TakePendingGrants())
 	{
-		if (!IsValid(Reward)) continue;
+		// Modifiers run BEFORE the validity check and before lineage is stamped. Before the check so one test
+		// covers both what the reward produced and what a modifier turned it into; before the stamp so provenance
+		// is written last and a modifier cannot corrupt it.
+		if (!Reward->ApplyModifiers(Grant, Incoming)) continue;
 
-		Reward->DispatchTryGrantReward(Incoming);
-		for (FQuestRewardContext& Grant : Reward->TakePendingGrants())
+		if (!Grant.RewardType.IsValid())
 		{
-			// Modifiers run BEFORE the validity check and before lineage is stamped. Before the check so one test
-			// covers both what the reward produced and what a modifier turned it into; before the stamp so provenance
-			// is written last and a modifier cannot corrupt it.
-			if (!Reward->ApplyModifiers(Grant, Incoming)) continue;
-
-			if (!Grant.RewardType.IsValid())
-			{
-				UE_LOG(LogSimpleQuestActivation, Warning,
-					TEXT("GrantRewardSet: a reward or one of its modifiers produced a grant with no RewardType - dropped (nothing to route on)."));
-				continue;
-			}
-
-			Grant.Instigator         = Incoming.Instigator;
-			Grant.OriginTag          = Incoming.OriginTag;
-			Grant.OriginChain        = Incoming.OriginChain;
-			Grant.OriginatingEventID = Incoming.OriginatingEventID;
-			Grant.RewardGuid         = Reward->RewardGuid;   // pairs with the advertisement's stamp; see FQuestRewardContext
-			if (!Grant.Recipient.IsValid()) Grant.Recipient = Incoming.Instigator;
-
-			UE_LOG(LogSimpleQuestActivation, Log, TEXT("GrantRewardSet: granting '%s' (recipient: %s)"),
-				*Grant.RewardType.ToString(), Grant.Recipient.IsValid() ? TEXT("targeted") : TEXT("broadcast / instigator"));
-
-			Signals->PublishMessage(Grant.RewardType, FQuestRewardGrantedEvent(Grant));
+			UE_LOG(LogSimpleQuestActivation, Warning,
+				TEXT("TakeGrants: a reward or one of its modifiers produced a grant with no RewardType - dropped (nothing to route on)."));
+			continue;
 		}
+
+		Grant.Instigator         = Incoming.Instigator;
+		Grant.OriginTag          = Incoming.OriginTag;
+		Grant.OriginChain        = Incoming.OriginChain;
+		Grant.OriginatingEventID = Incoming.OriginatingEventID;
+		Grant.RewardGuid         = Reward->RewardGuid;   // pairs with the advertisement's stamp; see FQuestRewardContext
+		if (!Grant.Recipient.IsValid()) Grant.Recipient = Incoming.Instigator;
+		Grants.Add(MoveTemp(Grant));
 	}
+	return Grants;
 }
 
 void UQuestRewardNode::ActivateInternal(FGameplayTag InContextualTag)
 {
+	WorkThenForward(Rewards.Num());
+}
+
+void UQuestRewardNode::DoWork(const int32 Index)
+{
+	UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+	if (!Manager) return;
+
 	FQuestRewardActivationContext Incoming;
 	static_cast<FQuestContextBase&>(Incoming) = PendingActivationContext.IncomingParams;
 	Incoming.Provenance                       = PendingActivationContext.Provenance;
@@ -102,10 +99,5 @@ void UQuestRewardNode::ActivateInternal(FGameplayTag InContextualTag)
 	// A reward node is tagless, so the nearest thing carrying a resolution history is whatever cascaded into it - which is
 	// what OriginTag already holds. Reached from something that records no resolution, the count stays zero and nothing gates.
 	Incoming.ResolvingQuestTag                = Incoming.OriginTag;
-
-	UGameInstance* GI = CachedGameInstance.Get();
-	USignalSubsystem* Signals = GI ? GI->GetSubsystem<USignalSubsystem>() : nullptr;
-	GrantRewardSet(Rewards, Incoming, Signals);
-
-	ForwardActivation();
+	Manager->GrantReward(Rewards[Index], Incoming, ActingSince);
 }

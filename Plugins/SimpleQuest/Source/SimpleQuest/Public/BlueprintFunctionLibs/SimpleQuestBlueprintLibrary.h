@@ -447,6 +447,12 @@ public:
      * history, which questline graphs are in play, AND what is still waiting, such as an outcome that Resolve Quest
      * stored - so Restore Quest State can rebuild everything without you listing assets. Embed the returned struct in
      * your USaveGame and write it with Save Game to Slot.
+     *
+     * Call it whenever you like, even from inside a quest event. If more was about to happen, such as the quests that a
+     * completion leads to, the game you load carries on from there. Only SimpleQuest's own work carries on. Anything
+     * your own handler does after this call isn't part of the save.
+     *
+     * Holds aren't saved. The game you are playing keeps them, but in the one you load, whatever they delayed goes ahead.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Save Load", meta = (WorldContext = "WorldContext"))
     static FSimpleQuestSaveSnapshot CaptureQuestState(const UObject* WorldContext);

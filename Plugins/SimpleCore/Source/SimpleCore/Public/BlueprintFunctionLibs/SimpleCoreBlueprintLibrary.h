@@ -176,9 +176,11 @@ public:
      * Subscribe to a fact becoming true - and be told immediately about the facts that are true already.
      *
      * An ordinary subscription only ever hears what happens next, so an actor that spawns into a world where the power
-     * is already on hears nothing and has to go and ask. This asks on its behalf: every matching fact that is already
-     * true fires your event first, then the live subscription is wired, both inside this call so nothing can arrive
-     * twice in between.
+     * is already on hears nothing and has to go and ask. This asks on its behalf: your event fires for every matching
+     * fact that is already true, before this node finishes, and then for each one that becomes true later.
+     *
+     * Your event is told once about each fact. If it already watches Power, subscribing it to Power.On as well doesn't
+     * tell it again that Power.On is true.
      *
      * A replayed delivery carries bCatchUp = true on the payload. Read it as "this is already true", not "this just
      * happened" - skip one-shots like a sound or a popup on those, and run state-setting logic either way. The

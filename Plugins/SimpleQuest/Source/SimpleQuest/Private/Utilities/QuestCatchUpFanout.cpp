@@ -3,6 +3,8 @@
 
 #include "Utilities/QuestCatchUpFanout.h"
 #include "SimpleQuestLog.h"
+#include "Engine/GameInstance.h"
+#include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Utilities/QuestLifecycleQuery.h"
@@ -171,6 +173,13 @@ namespace FQuestCatchUpFanout
 		if (Phase.bBlocked)
 		{
 			AddEvent(EQuestLifecycleEventType::Blocked);
+		}
+
+		// An event that is still going to be published isn't replayed, or a subscriber that registers now would hear it twice.
+		const UGameInstance* GameInstance = WorldState->GetGameInstance();
+		if (const UQuestManagerSubsystem* Manager = GameInstance ? GameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr)
+		{
+			Out.Events.RemoveAll([&](const FReconstructedEvent& Event) { return Manager->IsStillToBeTold(CanonicalTag, Event.EventType); });
 		}
 
 		UE_LOG(LogSimpleQuestSubscription, Verbose, TEXT("FQuestCatchUpFanout::ReconstructTag : '%s' phase=%s started=%d resolved=%d blocked=%d -> %d event(s)"),

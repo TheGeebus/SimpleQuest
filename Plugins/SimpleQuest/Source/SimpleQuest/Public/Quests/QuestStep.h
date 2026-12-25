@@ -84,6 +84,18 @@ public:
 	 */
 	void InterruptObjective();
 
+	/**
+	 * How many times InterruptObjective has been called: something other than the objective decided how this Step ends. Compared before
+	 * and after game code runs while the Step starts, and while its objective finishes, because either can be when that happens.
+	 */
+	FORCEINLINE int32 GetTimesInterrupted() const { return TimesInterrupted; }
+
+	/** Creates this Step's objective and activates it. The last thing a start does. */
+	void StartObjective(const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+
+	/** Completes this Step as if its objective had just finished this way, for a save that was made while that was happening. */
+	void FinishAs(const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
+
 protected:
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 	virtual void DeactivateInternal(FGameplayTag InContextualTag) override;
@@ -117,8 +129,8 @@ protected:
 
 	/**
 	 * Container chain ordered innermost → outermost. Compile-time populated by FQuestlineGraphCompiler::
-	 * ComputeContainerReachability. Read by Step state-transition methods (SetQuestLive / SetQuestResolved /
-	 * SetQuestDeactivated) to walk up and re-derive each ancestor container's Live state.
+	 * ComputeContainerReachability. Read by Step state-transition methods (SetQuestLive / WriteCompleted /
+	 * MarkQuestDeactivated) to walk up and re-derive each ancestor container's Live state.
 	 */
 	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
 	TArray<FGameplayTag> AncestorContainerTags;
@@ -146,10 +158,7 @@ private:
 	UPROPERTY()
 	TObjectPtr<UQuestObjective> LiveObjective;
 
-	/**
-	 * How many times InterruptObjective has been called: something other than the objective decided how this Step ends. Compared before
-	 * and after game code runs while the Step starts, and while its objective finishes, because either can be when that happens.
-	 */
+	/** See GetTimesInterrupted. */
 	int32 TimesInterrupted = 0;
 
 	/** Completion payload captured from the objective before teardown. Read by the manager during context assembly. */

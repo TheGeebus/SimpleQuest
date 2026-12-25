@@ -19,6 +19,8 @@
 #include "Quests/Types/QuestRewardPreview.h"
 #include "Quests/Types/PrereqLeafSubscription.h"
 #include "Quests/Types/QuestAdvancementHold.h"
+#include "Quests/Types/QuestEventTypes.h"
+#include "Quests/Types/QuestToDo.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
 #include "QuestManagerSubsystem.generated.h"
 
@@ -37,6 +39,7 @@ struct FQuestEventPayload;
 struct FQuestGiverRegisteredEvent;
 struct FQuestGivenEvent;
 struct FQuestlineStartRequestEvent;
+struct FQuestRewardActivationContext;
 struct FQuestResolutionRecordedEvent;
 struct FQuestResolveRequestEvent;
 struct FSimpleQuestSaveSnapshot;
@@ -46,12 +49,15 @@ struct FWorldStateFactRemovedEvent;
 struct FInstancedStruct;
 
 enum class EDeactivationSource : uint8;
+enum class EQuestActivationBlocker : uint8;
+enum class EQuestActivationGuardDecision : uint8;
 enum class EQuestActivationProvenance : uint8;
 enum class EQuestProgressRequest : uint8;
 enum class EQuestStateLeaf : uint8;
 
 class UQuestlineGraph;
 class UQuestNodeBase;
+class UQuestRewardBase;
 class UQuestStateSubsystem;
 class UQuestStep;
 class USignalSubsystem;
@@ -128,9 +134,24 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	/** Step-gate tests. Registers a questline built in code and reads the held completions to check what holds them. */
 	friend class FQuestStepGateTestAccess;
 
-	/** Deferred activations ask whether a hold applies before going live. */
+	/** Deferred activations ask whether a hold applies before going live, and utility nodes do their work through the to-do list. */
 	friend class UQuestNodeBase;
+
+	/** These put work of their own on the to-do list. */
+	friend class UActivationGroupListenerNode;
+	friend class UCountingQuestObjective;
+	friend class UQuestRewardNode;
+	friend class UQuestStep;
+	friend struct FScopedQuestToDo;
 	
+public:
+	/**
+	 * Whether this event is still going to be published about something that is already in world state. Facts are written before the events
+	 * that announce them, so there is a moment in between, and a save can be made in that moment. A component that registers then will hear
+	 * the event itself, so catch-up leaves it out.
+	 */
+	bool IsStillToBeTold(FGameplayTag QuestTag, EQuestLifecycleEventType EventType) const;
+
 protected:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
@@ -139,11 +160,11 @@ protected:
 	/**
 	 * Registers a graph's compiled node instances into LoadedNodeInstances WITHOUT firing entry nodes.
 	 * Wires CachedGameInstance, OnRegisteredWithManager (so e.g. UActivationGroupListenerNode can subscribe
-	 * to its group signal channel at instance lifetime), the per-node delegate binds, the per-tag deactivation
-	 * subscription, and the container-classification push to UQuestStateSubsystem. Used by both
+	 * to its group signal channel at instance lifetime), the per-node delegate binds, and the
+	 * container-classification push to UQuestStateSubsystem. Used by both
 	 * ActivateQuestlineGraph (which calls this then fires entry tags) and the startup autoload path for
 	 * listener-bearing graphs picked up via HasActivationGroupListener asset registry scan. Not idempotent on
-	 * the same graph - re-binding delegates and double-subscribing deactivation handlers; callers must deduplicate.
+	 * the same graph, because it would bind the delegates again; callers must deduplicate.
 	 */
 	virtual void RegisterQuestlineGraph(UQuestlineGraph* Graph);
 	
@@ -155,7 +176,8 @@ protected:
 	 * firing entry nodes - reconstitutes the live objective on every Step the restored WorldState marks Live, replaying
 	 * it from the saved entry snapshot with EQuestActivationProvenance::Restored. No lifecycle events, no entry records,
 	 * no forward cascades: a loaded game rebuilds the exact Live set the save described rather than re-running the graph
-	 * from its entries. A completion that was waiting when the game was saved goes back to waiting, and goes through here if
+	 * from its entries. If the game was saved from inside an event, what was still to come then carries on (CarryOnIfRestored),
+	 * and that does publish. A completion that was waiting when the game was saved goes back to waiting, and goes through here if
 	 * nothing holds it any more. Call after UQuestStateSubsystem::ApplySnapshot has restored facts + registries. Safe to call on
 	 * every questline graph - graphs the save left dormant simply register and instantiate nothing. Designer-facing
 	 * counterpart: USimpleQuestBlueprintLibrary::RestoreQuestline.
@@ -262,10 +284,9 @@ protected:
 	/**
 	 * Releases every hold and replays everything parked. Returns how many holds were dropped.
 	 *
-	 * Called before a save snapshot is captured, which is what keeps held state out of saves entirely - by the time
-	 * facts are gathered the Held leaves are gone, so no transient-fact mechanism is needed. Saving mid-pause skips
-	 * the rest of that pause, which is the intended trade: pacing does not survive a save/load boundary, and a save
-	 * that restored a pause would restore a game that looks stuck.
+	 * For a teardown. A save doesn't release anything: the game being saved keeps its holds, and the save has what they
+	 * delay but not the holds. So pacing does not survive a save/load boundary. A save that restored a pause would
+	 * restore a game that looks stuck, because whatever placed the hold isn't there to release it.
 	 */
 	virtual int32 ReleaseAllQuestAdvancementHolds();
 		
@@ -310,7 +331,7 @@ protected:
 	 *
 	 * *** SimpleQuest.Outcome.AnyOutcome IS A KEY IN ITS OWN RIGHT, NOT FOLDED INTO THE NAMED OUTCOMES. *** Completing
 	 * with outcome X pays X's list PLUS the Any-Outcome list, which is exactly how delivery grants them -
-	 * PublishGraphResolutions looks the two up separately and grants both. So the union of one outcome with
+	 * CompleteQuestline looks the two up separately and grants both. So the union of one outcome with
 	 * Any-Outcome is a real total, while the sum of the whole map is a number no completion ever pays.
 	 *
 	 * Every preview carries SourceTag (which completion it was resolved from) and RewardGuid (which reward produced
@@ -346,6 +367,9 @@ protected:
 	 * a caller-maintained asset list. A superset of the graphs with live state - dormant entries restore to a no-op.
 	 */
 	virtual const TSet<FSoftObjectPath>& GetKnownLoadedGraphPaths() const { return KnownLoadedGraphPaths; }
+
+	/** GetKnownLoadedGraphPaths, and any that came with a load and are still to be restored. */
+	TArray<FSoftObjectPath> GetGraphsToSave() const;
 
 	/** Stashes the snapshot's active-graph list + deferred-activation set + objective states for a level-transition restore. */
 	virtual void StashPendingRestore(const TArray<FSoftObjectPath>& Graphs, const TMap<FGuid, FQuestObjectiveRuntimeContext>& Deferred,
@@ -496,24 +520,6 @@ private:
 		bool         bWarned = false;
 	};
 
-	/**
-	 * An activation that arrived while a hold was in force, stored verbatim so releasing can re-enter the same funnel
-	 * with the same arguments. Nothing was written to the destination node when this was captured, so a replayed
-	 * activation is indistinguishable from one that was never held.
-	 */
-	struct FQuestParkedActivation
-	{
-		FName                      NodeTagName;
-		EQuestActivationProvenance Provenance = EQuestActivationProvenance::Unknown;
-		FGameplayTag               IncomingOutcomeTag;
-		FName                      IncomingSourceTag;
-		bool                       bBypassGiverGate = false;
-		bool                       bBypassPrerequisites = false;
-
-		/** For FollowWire, which replays it: EndingsSoFar from when whatever activated this began. */
-		int32                      Since = 0;
-	};
-
 	/** Active holds by id. Authority-side mechanism - never replicates; the Held FACT is what clients see. */
 	TMap<int32, FQuestHoldRecord> ActiveHolds;
 
@@ -532,11 +538,9 @@ private:
 	/** Monotonic. Zero is never issued, so a default-constructed FQuestAdvancementHold can never match a live hold. */
 	int32 NextHoldId = 1;
 
-	/** Parked activations in arrival order. Replayed in that order when the last hold clears. */
-	TArray<FQuestParkedActivation> ParkedActivations;
-
-	/** True while ReplayParkedActivations is draining, so a re-entrant hold placed mid-replay cannot recurse. */
-	bool bReplayingParkedActivations = false;
+	/** What holds are keeping back, as FollowWire items in arrival order. Releasing a hold puts them on the to-do list in that order. */
+	UPROPERTY(Transient)
+	TArray<FQuestToDo> ParkedActivations;
 
 	/**
 	 * The quest that Force Forward Activation is completing right now, or None. No hold keeps back what its outcome leads to. Holds still
@@ -573,7 +577,7 @@ private:
 	/**
 	 * Questline-level rewards by questline-asset identity tag name, flattened from every registered graph's
 	 * CompiledQuestlineRewards (a graph contributes its own identity plus each linked questline inlined into it).
-	 * Delivery (PublishGraphResolutions) and the reward queries read this by a resolution's GraphTag, so an embedded
+	 * Delivery (CompleteQuestline) and the reward queries read this by a resolution's GraphTag, so an embedded
 	 * questline's rewards resolve without its source asset - which is never loaded at runtime. Populated in
 	 * RegisterQuestlineGraph alongside LiveGraphsByIdentity.
 	 *
@@ -687,8 +691,6 @@ private:
 	 * record is a no-op or harmless overwrite.
 	 */
 	void RegisterAllNodePerspectives(const UQuestNodeBase* Instance) const;
-
-	void PublishQuestEndedEvent(const UQuestNodeBase* Node, FGameplayTag OutcomeTag, EQuestResolutionSource Source, const FQuestEventPayload& ExternalContext = FQuestEventPayload(), const FQuestObjectiveActivationParams& CompleterContext = FQuestObjectiveActivationParams()) const;
 
 	UPROPERTY()
 	TObjectPtr<USignalSubsystem> QuestSignalSubsystem;
@@ -846,15 +848,6 @@ private:
 	 */
 	bool FinishesAtOnce(const UQuestNodeBase& Node) const;
 
-	/**
-	 * Activates what a wire leads to. Everything that follows one goes through here: outcomes, Deactivated outputs, a utility node's
-	 * Forward output, and a Quest's or a questline's Start.
-	 *
-	 * Since is EndingsSoFar from when whatever the wire comes from began. If the run has ended since, only a node that FinishesAtOnce is
-	 * activated. After a new game or a load, nothing is. Stamp writes what the wire carries onto the node, just before it is activated.
-	 */
-	void FollowWire(FName DestTagName, int32 Since, EQuestActivationProvenance Provenance, TFunctionRef<void(UQuestNodeBase&)> Stamp = [](UQuestNodeBase&) {}, FGameplayTag IncomingOutcomeTag = FGameplayTag(), FName IncomingSourceTag = NAME_None, bool bBypassGiverGate = false, bool bBypassPrerequisites = false);
-
 	/** A questline's own node instances, leaving out any that another questline registered first. */
 	TArray<UQuestNodeBase*> GatherRegisteredNodes(const UQuestlineGraph* Graph) const;
 
@@ -868,10 +861,11 @@ private:
 	TArray<FGameplayTag> GatherBlockTargets(FGameplayTag QuestTag, bool bInnerGraphs) const;
 
 	/**
-	 * Writes Deactivated, then publishes FQuestDeactivatedEvent (plus the trigger-side wrap for a Step). Shared by SetQuestDeactivated and
-	 * EndLifecycles.
+	 * Ends an active quest: interrupts its objective, clears its state, writes Deactivated, publishes FQuestDeactivatedEvent, and then does
+	 * what its Deactivated output is wired to. SetQuestDeactivated checks whether the quest is active first. EndLifecycles also uses this
+	 * for a Quest whose content has ended. Since is EndingsSoFar from when the deactivation began.
 	 */
-	void MarkQuestDeactivated(FGameplayTag QuestTag, UQuestNodeBase* Node, EDeactivationSource Source, const FQuestEventPayload& Context);
+	void MarkQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context, int32 Since);
 
 	/** Bound to UQuestStateSubsystem's snapshot delegates in Initialize. */
 	void HandleSnapshotApplying();
@@ -913,7 +907,6 @@ private:
 	void HandleGiveQuestEvent(FGameplayTag Channel, const FQuestGivenEvent& Event);
 	void HandleGiverRegisteredEvent(FGameplayTag Channel, const FQuestGiverRegisteredEvent& Event);
 	void HandleNodeDeactivationRequest(FGameplayTag Channel, const FQuestDeactivateRequestEvent& Event);
-	void HandleNodeDeactivatedEvent(FGameplayTag Channel, const FQuestDeactivatedEvent& Event);
 	void HandleActivationRequest(FGameplayTag Channel, const FQuestActivationRequestEvent& Event);
 	void HandleBlockRequest(FGameplayTag Channel, const FQuestBlockRequestEvent& Event);
 	void HandleClearBlockRequest(FGameplayTag Channel, const FQuestClearBlockRequestEvent& Event);
@@ -932,9 +925,6 @@ private:
 	FDelegateHandle GiveBlockedRecordHandle;
 
 	TMap<FGameplayTag, FDelegateHandle> LiveStepTriggerHandles;
-
-	/** Per-node FQuestDeactivatedEvent subscription handles; populated in ActivateQuestlineGraph, cleaned up in Deinitialize. */
-	TMap<FGameplayTag, FDelegateHandle> DeactivationSubscriptionHandles;
 
 	void SetQuestLive(FGameplayTag QuestTag);
 
@@ -983,25 +973,18 @@ private:
 	 */
 	void DeriveAllAncestorContainersForStep(UQuestStep* Step);
 	
-	void SetQuestResolved(FGameplayTag QuestTag, FGameplayTag OutcomeTag, FName PathIdentity, EQuestResolutionSource Source, const FOriginatingEventID& OriginatingEventID = {});
+	/** The facts of a completion: Completed, everything it replaces, and the path fact of a quest with Resettable Replay on. */
+	void WriteCompleted(FGameplayTag QuestTag, UQuestNodeBase* Node, FName PathIdentity, const FOriginatingEventID& OriginatingEventID);
+
 	void SetQuestPendingGiver(FGameplayTag QuestTag);
 	void ClearQuestPendingGiver(FGameplayTag QuestTag);
 
 	/**
-	 * Tears down an active or pending-giver node: cancels objectives, clears WorldState facts, writes Deactivated, then
-	 * publishes FQuestDeactivatedEvent on the node tag channel so subscribers (givers, observers, and this subsystem's own
-	 * HandleNodeDeactivatedEvent) can react. A node that isn't active writes and publishes nothing, and only passes the
-	 * deactivation on (see CascadeDeactivation).
+	 * Deactivates a quest that is active or waiting for its giver (MarkQuestDeactivated). One that isn't writes and publishes nothing, and
+	 * only passes the deactivation on to what its Deactivated output deactivates. A run that is ending passes nothing on, because its
+	 * teardown reaches every node of the run itself.
 	 */
 	void SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context = FQuestEventPayload());
-
-	/**
-	 * Deactivated → Deactivate wiring, forwarded for every node a deactivation reaches - active or not. Split out of
-	 * HandleNodeDeactivatedEvent so the pass-through path (which publishes no event) still relays the teardown. Never
-	 * called for EDeactivationSource::RunEnded: a run's teardown reaches every node of the run itself. Since is EndingsSoFar
-	 * from when the deactivation began, so it stops once the run has ended.
-	 */
-	void CascadeDeactivation(FGameplayTag QuestTag, EDeactivationSource Source, int32 Since);
 
 	/**
 	 * Per-cascade guard for the deactivation cascade. Deactivation forwards through inactive nodes, so the old
@@ -1206,43 +1189,154 @@ private:
 	TMap<FGameplayTag, TWeakObjectPtr<AActor>> RecentGiverActors;
 
 	/**
-	 * Tag-cycle guard for ChainToNextNodes recursion. Tracks tags currently mid-processing so the
-	 * recursion through FireBoundaryCompletion → ChainToNextNodes can detect re-entry on the same
-	 * wrapper tag and abort cleanly. Catches degenerate authoring topologies (e.g. ActivationGroup
-	 * wired entry→exit with no gating step between, then the exit loops the parent wrapper).
-	 */
-	TSet<FName> ChainRecursionTags;
-	
-	/**
-	 * Completes a Quest whose exit something inside it has reached, through ChainToNextNodes, so everything a completion does happens:
-	 * SetQuestResolved, PublishQuestEndedEvent, and the Quest's own outcome wires. Falls back to a direct SetQuestResolved if the
-	 * Quest's instance isn't loaded for some reason. Called by ReachExits.
+	 * Completes a Quest whose exit something inside it has reached, through ChainToNextNodes, so everything a completion does happens. If
+	 * the Quest is Blocked, it completes once the block is cleared. If its instance isn't loaded, only its facts and its history are written.
 	 *
-	 * OriginatingEventID is inherited from the cascade and threaded through the recursive
-	 * ChainToNextNodes call.
+	 * OriginatingEventID is the completion that led to the exit. A Quest that it reaches by two routes completes once.
 	 */
-	void FireWrapperBoundaryCompletion(const FQuestBoundaryCompletion& BC, const FOriginatingEventID& OriginatingEventID = FOriginatingEventID(), const FQuestObjectiveActivationParams& InheritedForward = FQuestObjectiveActivationParams());
+	void FireWrapperBoundaryCompletion(UQuestNodeBase* WrapperNode, FGameplayTag WrapperTag, FGameplayTag OutcomeTag, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward);
 
 	/**
-	 * Completes every questline and every Quest whose exit one of this node's outputs is wired to, the questlines first. One that is
-	 * Blocked completes once the block is cleared. Completing Steps and Quests use this, and so do utility nodes, so it makes no
-	 * difference which of them reached the exit. Stops once the run the node is in has ended, because whatever ended it decided how.
-	 * Since is the same as FollowWire's.
+	 * Completes a questline: adds to its history, writes its Completed fact, and grants its rewards. OutcomeTag is what the questline
+	 * resolves WITH: its Exit's authored outcome, which can differ from the one that led to that Exit, or the outcome Resolve Quest was
+	 * given. Publishes FQuestEndedEvent only for a questline that was started on its own. One that is placed as a Linked Questline is
+	 * announced by that node.
 	 */
-	void ReachExits(const UQuestNodeBase* Node, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& Forward);
+	void CompleteQuestline(FGameplayTag QuestlineTag, FGameplayTag OutcomeTag, EQuestResolutionSource Source, const FQuestObjectiveActivationParams& CompleterContext);
+
+
+	/*------------------------------------------------------------------------------------------------------------------
+	 * The to-do list. See FQuestToDo for what it is for, and QuestManagerToDo.cpp for what each kind of item does.
+	 *----------------------------------------------------------------------------------------------------------------*/
+
+	/** What is still to come of everything under way, the next item last. Empty whenever no event is being published. */
+	UPROPERTY(Transient)
+	TArray<FQuestToDo> ToDo;
+
+	/** The item whose stage is running, or INDEX_NONE. */
+	int32 RunningToDo = INDEX_NONE;
+
+	/** Starts of questlines that are still being loaded. */
+	UPROPERTY(Transient)
+	TMap<int32, FQuestToDo> LoadingQuestlines;
+
+	int32 LastLoadId = 0;
+
+	/** What a load brought back of all this. It moves to ToDo once the questlines it is about have been restored. */
+	UPROPERTY(Transient)
+	FQuestToDoList PendingToDo;
+
+	/** Questlines that RestorePendingGraphs is still loading. */
+	TArray<FSoftObjectPath> GraphsBeingRestored;
+
+	/** The nodes of a questline that is being restored right now which haven't had their turn. */
+	UPROPERTY(Transient)
+	TSet<TObjectPtr<const UQuestNodeBase>> NodesToRestore;
+
+	/** True for a node that came with a load and hasn't been restored yet, so what the save said about it still goes. */
+	bool IsWaitingForRestore(const UQuestNodeBase* Node) const;
+
+	/** Adds everything that is still to come to a save, and what no fact says about each node. */
+	void CaptureToDo(FQuestToDoList& Out) const;
+	FQuestToDoNodeState DescribeNode(const UQuestNodeBase* Node) const;
+
+	/** Takes back what a save says about a node, and returns it. */
+	FQuestToDoNodeState TakeSavedState(UQuestNodeBase* Node);
+
+	/** Carries on with PendingToDo if nothing it needs is still to be restored. */
+	void CarryOnIfRestored();
+
+	/** Finds the nodes that a saved item names. False if one of them isn't in the game any more. */
+	bool FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FName>& KeysByGuid) const;
+
+	void WakeRestored(UQuestNodeBase* Node, int32 Since);
+	void UseRestoredOutcome(UQuestNodeBase* Node, FGameplayTag QuestTag);
+
+	/** Puts these on the list and does them, in order, before it returns. */
+	void WorkThrough(const TArray<FQuestToDo>& Items);
+
+	/** Does what is on the list until only this many items remain. */
+	void WorkDownTo(int32 Remaining);
+
+	/** From inside a stage: adds these to the list, to be done in order before the rest of the item that is running. */
+	void DoNext(const TArray<FQuestToDo>& Items);
+
+	/** Does one stage of an item. Returns false once the item has nothing left to do. */
+	bool DoStage(const FQuestToDo& Item);
+
+	/** Whether an item of this kind is on the list for a node. */
+	bool HasToDo(const UQuestNodeBase* Node, EQuestToDoKind Kind) const;
+
+	/** Whether a quest has been ended since EndingsSoFar was at Since, by anything at all. Tag is for a questline that has no node. */
+	bool EndedSince(int32 Since, const UQuestNodeBase* Node, FGameplayTag QuestlineTag) const;
+
+	bool DoActivate(const FQuestToDo& Item);
+	bool DoOffer(const FQuestToDo& Item);
+	bool DoGive(const FQuestToDo& Item);
+	bool DoStart(const FQuestToDo& Item);
+	bool DoStartQuestline(const FQuestToDo& Item);
+	bool DoComplete(const FQuestToDo& Item);
+	bool DoCompleteQuestline(const FQuestToDo& Item);
+	bool DoCompleteNow(const FQuestToDo& Item);
+	bool DoCompleteFromOutside(const FQuestToDo& Item);
+	bool DoGrantRewards(const FQuestToDo& Item);
+	bool DoTellGranted(const FQuestToDo& Item);
+	bool DoDeactivate(const FQuestToDo& Item);
+	bool DoUtilityWork(const FQuestToDo& Item);
+	bool DoBlock(const FQuestToDo& Item);
+	bool DoUnblock(const FQuestToDo& Item);
 
 	/**
-	 * Completes each questline in Resolutions: adds to its history, writes its Completed fact, and grants its rewards. OutcomeTag is what
-	 * the questline resolves WITH: its Exit's authored outcome, which can differ from the one that led to that Exit, or the outcome Resolve
-	 * Quest was given. Publishes FQuestEndedEvent only for a questline that was started on its own. One that is placed as a Linked
-	 * Questline is announced by that node.
+	 * Activates what a wire leads to. Everything that follows one goes through here: outcomes, Deactivated outputs, a utility node's
+	 * Forward output, and a Quest's or a questline's Start.
 	 *
-	 * Whether the per-run path mirror is written alongside the record comes from the resolved GRAPH's compile-stamped
-	 * replay flag, read inside. It cannot come from the caller: a utility node can be what reaches the Exit, and utility
-	 * instances never receive the per-node bResettableReplay stamp.
+	 * Since is from when whatever the wire comes from began. If the run has ended since, only a node that FinishesAtOnce is activated.
 	 */
-	void PublishGraphResolutions(const TArray<FQuestGraphResolution>& Resolutions, EQuestResolutionSource Source, const FQuestObjectiveActivationParams& CompleterContext);
-	
+	void FollowWire(const FQuestToDo& Item);
+	FQuestToDo MakeFollowWire(FName DestTagName, UQuestNodeBase* From, int32 Since, EQuestActivationProvenance Provenance) const;
+
+	/** Deactivates what a wire leads to, unless the run it belongs to has ended, which ended that too. */
+	void FollowDeactivation(const FQuestToDo& Item);
+	void MakeDeactivations(const TArray<FName>& TagNames, UQuestNodeBase* From, FGameplayTag FromTag, EDeactivationSource Source, int32 Since, TArray<FQuestToDo>& Out) const;
+
+	/**
+	 * Completes every questline and every Quest whose exit one of a node's outputs is wired to, the questlines first. Completing Steps and
+	 * Quests use this, and so do utility nodes, so it makes no difference which of them reached the exit. Stops once the run the node is
+	 * in has ended, because whatever ended it decided how.
+	 */
+	void ReachQuestlineExit(const FQuestToDo& Item);
+	void ReachQuestExit(const FQuestToDo& Item);
+	void MakeExits(UQuestNodeBase* From, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& EventID, const FQuestObjectiveActivationParams& Forward, TArray<FQuestToDo>& Out) const;
+
+	/** What a completion, a deactivation, or a Quest's start leads to. */
+	TArray<FQuestToDo> MakeCompletionFollowers(const FQuestToDo& Item) const;
+	TArray<FQuestToDo> MakeDeactivationFollowers(FGameplayTag QuestTag, EDeactivationSource Source, int32 Since, bool bWasActive) const;
+	TArray<FQuestToDo> MakeEntries(const FQuestToDo& Item, bool bAnnounceOnly) const;
+
+	/** What an activation comes to: turned away, offered through a giver, or on to the node. */
+	EQuestActivationGuardDecision DecideActivation(const UQuestNodeBase& Node, FGameplayTag NodeTag, FGameplayTag IncomingOutcomeTag, bool bBypassGiverGate) const;
+	void ActOnActivation(const FQuestToDo& Item);
+	void RefuseActivation(UQuestNodeBase& Node, FGameplayTag NodeTag, FName NodeTagName, EQuestActivationBlocker Reason);
+
+	/** For a quest with Resettable Replay on that has finished before: clears what its last run left, and everything inside it left. */
+	void ResetForReplay(const UQuestNodeBase& Node, FGameplayTag NodeTag, bool bBypassPrerequisites);
+
+	/** Whether an outcome that Resolve Quest stored completes this quest as soon as it is active. */
+	bool CompletesAtOnce(FGameplayTag QuestTag) const;
+
+	/** Publishes ENTRY RECORDED for one activation. */
+	void AnnounceArrival(FGameplayTag QuestTag, const FQuestObjectiveRuntimeContext& Arrival, double EntryTime) const;
+	void TellEntry(const FQuestToDo& Item);
+
+	/** Asks a reward what it grants, then publishes REWARD GRANTED for each. */
+	void GrantReward(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming, int32 Since);
+
+	/** An Activation Group Listener heard its Setter: activates what the Listener leads to. */
+	void ForwardFromGroup(const FQuestToDo& Item);
+
+	/** Loads a questline and starts it. It is in LoadingQuestlines until then. */
+	void LoadAndStartQuestline(const FQuestToDo& Item);
+
 	/**
 	 * Starts watching a quest's prerequisites. Publishes nothing itself: the two flags are what subscribers were last told, so
 	 * the first ReevaluateEnablementWatch after this reports whatever has changed since.

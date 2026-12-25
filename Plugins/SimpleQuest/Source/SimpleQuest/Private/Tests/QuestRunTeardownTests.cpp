@@ -57,7 +57,7 @@ public:
 	static void AddDeactivatedRoute(UQuestNodeBase* N, FName Target) { N->NextNodesOnDeactivation.Add(Target); }
 	static void DeliverDeactivated(UQuestManagerSubsystem* M, FGameplayTag Tag, EDeactivationSource Source)
 	{
-		M->HandleNodeDeactivatedEvent(Tag, FQuestDeactivatedEvent(Tag, Source));
+		M->MarkQuestDeactivated(Tag, Source, FQuestEventPayload(), M->NoteEnded(Tag));
 	}
 };
 

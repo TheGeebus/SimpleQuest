@@ -104,6 +104,7 @@ You need Unreal Engine 5.6, 5.7, or 5.8, Visual Studio 2022 or Xcode with C++20 
 | [Data Resolver](Docs/DataResolver.md)                                   | Progression data as text tables: export, edit, re-import, and gate it in CI                    |
 | [Feature tour](Docs/Features.md)                                        | Every major feature, one paragraph each                                                        |
 | [Architecture](Docs/Architecture.md)                                    | The compiler, the runtime, and SimpleCore underneath                                           |
+| [SimpleCore](Plugins/SimpleCore/README.md)                              | The event bus and fact store underneath, for using them directly                               |
 | [Extending SimpleQuest](Docs/Extending.md)                              | What to subclass or register when configuration isn't enough                                   |
 | [Configuration](Docs/Configuration.md)                                  | Settings pages, log channels, and the tag files the plugin maintains                           |
 | [Roadmap](Docs/Roadmap.md)                                              | What has shipped, what is planned, and what is reserved for the Pro module                     |

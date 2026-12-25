@@ -88,6 +88,23 @@ Block a Step, a Quest, or a questline to lock it, for example when the player si
 - **What a block refuses isn't tried again.** To pause what a quest leads to and then let it go on, use `Hold Quest Advancement`. To end a quest instead of locking it, use `Deactivate Quest`, or check **Also Deactivate** to do both.
 - **For a Linked Questline, the tags work as they do for Resolve Quest above.** Pass the questline's tag or the node's, but only the node's if the questline is placed more than once.
 
+### Saving and loading
+
+**Capture Quest State** returns everything SimpleQuest needs to put the game back: quest facts, history, the questlines in play, and what is still waiting. Store that struct in your own `USaveGame`. When you load, call one of these instead of starting your questlines:
+
+| When you load                      | Call                                                                                                          |
+|------------------------------------|---------------------------------------------------------------------------------------------------------------|
+| You stay in the same level         | **Restore Quest State**                                                                                       |
+| You open another level             | **Apply Quest Snapshot** before you open it, with **Restore On Next Level Load** checked                      |
+| You decide when the questlines run | **Apply Quest Snapshot** before you open the level, then **Restore Quest Graphs** in it when you're ready     |
+
+- **Save whenever you like, even inside a quest event.** An autosave on `On Completed` is fine. The quests it leads to, the rewards still to be granted, and the facts still to be added all follow after the load.
+- **Only SimpleQuest's own work carries on.** What your handler does after Capture Quest State isn't part of the save, so make it the last thing the handler does.
+- **An event isn't sent twice.** If the save falls while an event is going out, listeners that hadn't heard it yet don't get it after the load. A component or an Observe Quest Lifecycle node that registers after the load catches up as usual.
+- **Holds aren't saved.** The game you are playing keeps them. In the one you load, whatever they delayed goes ahead.
+
+An Objective that keeps its own progress saves it through [two functions](Objectives.md#saveload-hooks).
+
 ## 5. Attach components to actors
 
 | Component                 | Attach to                      | Purpose                                                                                           |

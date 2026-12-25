@@ -5,6 +5,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Signals/Types/SignalRoutingFlags.h"
+#include "UObject/Class.h"
 
 namespace
 {

@@ -33,5 +33,6 @@ protected:
 	FGameplayTagContainer TargetQuestTags;
 
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void DoWork(int32 Index) override;
 };
 

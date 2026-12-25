@@ -99,7 +99,9 @@ jobs:
           # -NoHotReloadFromIDE skips UBT's Live Coding check, which looks for ANY running editor of this engine install,
           # whatever project it has open - so an editor left open on this PC failed the build. This checkout's binaries are
           # its own, and nothing a running editor has loaded can be overwritten by building them.
-          $Arguments = @('SimpleQuestDemoEditor', 'Win64', 'Development', "-Project=$Project", '-WaitMutex', '-NoHotReloadFromIDE', "-Log=$Log")
+          # -NoMutex skips UBT's one-build-at-a-time lock, which is shared by every build on this engine install. This account can't
+          # open a lock that the PC's own user holds, so a build running there made this one fail instead of wait.
+          $Arguments = @('SimpleQuestDemoEditor', 'Win64', 'Development', "-Project=$Project", '-NoMutex', '-NoHotReloadFromIDE', "-Log=$Log")
           & "$env:UE_PATH\Engine\Build\BatchFiles\Build.bat" @Arguments
           exit $LASTEXITCODE
 

@@ -7,11 +7,7 @@
 #include "BlueprintAsync/QuestLifecycleObserver.h"
 #include "BlueprintFunctionNodeSpawner.h"
 #include "BlueprintNodeSpawner.h"
-#include "K2Node_AssignmentStatement.h"
-#include "K2Node_CallFunction.h"
-#include "K2Node_TemporaryVariable.h"
 #include "KismetCompiler.h"
-#include "SimpleQuestLog.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "Quests/Types/QuestObjectiveTriggerContext.h"
 #include "Settings/SimpleQuestSettings.h"
@@ -176,8 +172,8 @@ void UK2Node_ObserveQuestLifecycle::ExpandNode(FKismetCompilerContext& CompilerC
 {
     // Super::ExpandNode (UK2Node_BaseAsyncTask) iterates every BlueprintAssignable multicast delegate on the
     // proxy class and looks for a matching pin on this K2 node via FindPin. If a pin's been stripped (because
-    // the matching bExpose* flag is false), it errors with "Cannot find execution pin for delegate" and bails
-    // before generating the AsyncTask temp variable. Workaround: temporarily reinstate the missing pins so
+    // the matching bExpose* flag is false), it errors with "Cannot find execution pin for delegate" and the
+    // Blueprint doesn't compile. Workaround: temporarily reinstate the missing pins so
     // Super sees the full set, then strip them again after Super finishes. The temp pins have no user wires
     // (the user authored against the stripped pin set), so Super's intermediate-graph delegate handlers are
     // dead. Combined with the proxy's ExposedEventsMask gating subscriptions, runtime cost is zero and no
@@ -259,94 +255,10 @@ void UK2Node_ObserveQuestLifecycle::ExpandNode(FKismetCompilerContext& CompilerC
         TempPinNames.Add(TEXT("OutcomeTag"));
     }
 
-    Super::ExpandNode(CompilerContext, SourceGraph);
-
-    // Base UK2Node_AsyncAction creates: factory call, AsyncTask temp variable, delegate handlers, delegate-param
-    // assignment statements. What it does NOT create - at least when the factory function lives on a separate
-    // class from the proxy class, as we're set up - is the assignment that copies the factory's return value into
-    // the AsyncTask temp variable. Result: AsyncTask temp stays null, any designer wire from AsyncTask reads null
-    // at runtime, Cancel crashes. Splice the missing assignment in here.
-
-    // 1. Find the AsyncTask temp variable by type
-    UK2Node_TemporaryVariable* AsyncTaskTemp = nullptr;
-    for (UEdGraphNode* Node : SourceGraph->Nodes)
-    {
-        UK2Node_TemporaryVariable* TempVar = Cast<UK2Node_TemporaryVariable>(Node);
-        if (!TempVar) continue;
-        if (TempVar->VariableType.PinSubCategoryObject == UQuestLifecycleObserver::StaticClass())
-        {
-            AsyncTaskTemp = TempVar;
-            break;
-        }
-    }
-    if (!AsyncTaskTemp)
-    {
-        UE_LOG(LogSimpleQuestCompiler, Warning, TEXT("[ObserveQuestLifecycle::ExpandNode] AsyncTask temp variable not found - base didn't generate one"));
-        return;
-    }
-
-    // 2. Find the factory call (return type matches UQuestLifecycleObserver)
-    UK2Node_CallFunction* FactoryCall = nullptr;
-    for (UEdGraphNode* Node : SourceGraph->Nodes)
-    {
-        UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node);
-        if (!Call) continue;
-        UEdGraphPin* Ret = Call->GetReturnValuePin();
-        if (Ret && Ret->PinType.PinSubCategoryObject == UQuestLifecycleObserver::StaticClass())
-        {
-            FactoryCall = Call;
-            break;
-        }
-    }
-    if (!FactoryCall) return;
-
-    UEdGraphPin* FactoryThen = FactoryCall->GetThenPin();
-    UEdGraphPin* FactoryReturn = FactoryCall->GetReturnValuePin();
-    UEdGraphPin* TempVarPin = AsyncTaskTemp->FindPin(TEXT("Variable"));
-    if (!FactoryThen || !FactoryReturn || !TempVarPin) return;
-
-    // 3. Spawn an assignment statement: AsyncTaskTemp = Factory return value
-    UK2Node_AssignmentStatement* Assignment = CompilerContext.SpawnIntermediateNode<UK2Node_AssignmentStatement>(this, SourceGraph);
-    Assignment->AllocateDefaultPins();
-
-    UEdGraphPin* AssignExec = Assignment->FindPin(UEdGraphSchema_K2::PN_Execute);
-    UEdGraphPin* AssignThen = Assignment->FindPin(UEdGraphSchema_K2::PN_Then);
-    UEdGraphPin* AssignVariable = Assignment->GetVariablePin();
-    UEdGraphPin* AssignValue = Assignment->GetValuePin();
-    if (!AssignExec || !AssignThen || !AssignVariable || !AssignValue) return;
-
-    // 4. Splice the assignment between Factory.Then and whatever followed (typically the IsValid → bind-delegates chain).
-    //    Capture existing successors → break the link → re-route Factory.Then → Assignment.Exec → Assignment.Then → original successors.
-    TArray<UEdGraphPin*> OriginalSuccessors = FactoryThen->LinkedTo;
-    FactoryThen->BreakAllPinLinks();
-    FactoryThen->MakeLinkTo(AssignExec);
-    for (UEdGraphPin* Successor : OriginalSuccessors)
-    {
-        AssignThen->MakeLinkTo(Successor);
-    }
-
-    // 5. Wire the assignment's Variable input to AsyncTaskTemp's variable pin (assigning into the temp's storage)
-    //    and the Value input to Factory.Return.
-    AssignVariable->MakeLinkTo(TempVarPin);
-    AssignValue->MakeLinkTo(FactoryReturn);
-
-    // 6. Notify type propagation so the wildcard pins on the Assignment node resolve to UQuestLifecycleObserver*.
-    Assignment->NotifyPinConnectionListChanged(AssignVariable);
-    Assignment->NotifyPinConnectionListChanged(AssignValue);
-
-    // 7. Stuff the computed exposure mask into the factory call's ExposedEvents parameter pin. The pin is hidden
-    //    via the factory function's HidePin meta. Designers configure exposure via the K2 node's bExpose* booleans
-    //    instead. Setting the per-instance DefaultValue is what makes those booleans take effect at runtime.
+    // Tells the observer which events were ticked. Super copies this hidden input pin into the call it makes to
+    // ObserveQuestLifecycle, along with Quest Tag and Routing, and connects the Subscription pin to what that call returns.
     const int32 Mask = ComputeExposureMask();
-    if (UEdGraphPin* MaskPin = FactoryCall->FindPin(TEXT("ExposedEvents")))
-    {
-        MaskPin->DefaultValue = FString::FromInt(Mask);
-    }
-    else
-    {
-        UE_LOG(LogSimpleQuestCompiler, Warning, TEXT("[ObserveQuestLifecycle::ExpandNode] ExposedEvents pin not found on factory call - exposure mask not applied"));
-    }
-
+    if (UEdGraphPin* EventsPin = FindPin(TEXT("ExposedEvents"), EGPD_Input)) EventsPin->DefaultValue = FString::FromInt(Mask);
     if (Mask == 0)
     {
         CompilerContext.MessageLog.Warning(*FString::Printf(TEXT(
@@ -354,12 +266,10 @@ void UK2Node_ObserveQuestLifecycle::ExpandNode(FKismetCompilerContext& CompilerC
             TEXT("Enable at least one event under Pins | <phase> in the Details panel.")), this);
     }
 
-    UE_LOG(LogSimpleQuestCompiler, Log, TEXT("[ObserveQuestLifecycle::ExpandNode] Inserted AsyncTask = factory-return assignment; ExposedEvents mask = %d"), Mask);
+    Super::ExpandNode(CompilerContext, SourceGraph);
 
     // Cleanup: remove the temp pins so the K2 node's saved pin set matches the bExpose* configuration. Without
     // this, the temp pins persist across save/load and surface as ghost pins in the graph editor on next open.
-    // Done after the existing custom expansion finishes so any code that runs between Super and here can still
-    // FindPin the temp pins if it needs to.
     for (const FName& Name : TempPinNames)
     {
         if (UEdGraphPin* TempPin = FindPin(Name))

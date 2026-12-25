@@ -105,8 +105,10 @@ struct FObservedQuestEventSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveBlocked = false;
 
-	/** Quest's Blocked state fact transitioned from present to absent (ClearBlocked utility node or BP-driven
-	    ClearQuestBlocked). Symmetric partner to bObserveBlocked. Transient; no catch-up. */
+	/** 
+	 * Quest's Blocked state fact transitioned from present to absent (ClearBlocked utility node or BP-driven 
+	 * ClearQuestBlocked). Symmetric partner to bObserveBlocked. Transient; no catch-up. 
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	bool bObserveUnblocked = false;
 
@@ -118,10 +120,8 @@ struct FObservedQuestEventSettings
 	FGameplayTagContainer OutcomeFilter;
 	
 	/**
-	 * Routing scope for subscriptions made from this observed-tag entry. Default ExactMatch | Descendants
-	 * matches the bus's hierarchical-delivery behavior - events on this tag OR any descendant fire the
-	 * observer. Set to ExactMatch alone when descendant events would be noise (e.g., observing a Quest
-	 * tag where inner-Step events shouldn't trigger this binding).
+	 * How far this entry listens. Descendants, the default, hears events on this tag and on everything beneath it.
+	 * Exact Match hears this tag alone - use it when you want a Quest's own events and not its inner Steps'.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;

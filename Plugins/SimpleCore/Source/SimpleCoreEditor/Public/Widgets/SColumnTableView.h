@@ -244,8 +244,7 @@ public:
 			Cell = SNew(SHorizontalBox)
 				// NO VAlign - the slot must stay VAlign_Fill (the default). SExpanderArrow computes every wire length from
 				// AllottedGeometry.Size.Y, so centring it shrinks the geometry to the arrow's own height and the wires are
-				// drawn against the wrong extent. The engine's STableRow and both hand-rolled trees in SimpleQuest
-				// (the Questline Outliner and the Group Examiner) all leave this alone; matching them is the fix.
+				// drawn against the wrong extent. The engine's STableRow leaves this alone too.
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
 					// this-> is load-bearing: SMultiColumnTableRow<ItemType> is a dependent base, so unqualified lookup

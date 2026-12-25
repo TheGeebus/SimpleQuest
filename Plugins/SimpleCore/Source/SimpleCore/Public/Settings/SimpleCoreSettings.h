@@ -40,7 +40,7 @@ public:
 	virtual FName GetCategoryName() const override { return FName("Plugins"); }
 
 	/**
-	 * Verbosity for LogSimpleCore. The signal-bus and world-state subsystems' channel — covers subscribe / publish / dispatch
+	 * Verbosity for LogSimpleCore. The signal-bus and world-state subsystems' channel - covers subscribe / publish / dispatch
 	 * traces and fact-store mutations. Raise to Verbose when debugging event delivery or fact lifecycle.
 	 */
 	UPROPERTY(Config, EditAnywhere, Category="Logging", meta=(DisplayName="SimpleCore"))

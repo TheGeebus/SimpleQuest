@@ -24,8 +24,8 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
     int32 LevelsFired = 0;
 
     // (listener, handler) keys already delivered on this publish. VisitedTags stops us revisiting a TAG; this stops us
-    // calling one SUBSCRIBER twice, which is a different thing: a component watching a questline with Descendants and
-    // a Step inside it is matched at two levels of this one walk.
+    // calling one SUBSCRIBER twice, which is a different thing: a component watching Weather with Descendants and also
+    // Weather.Storm is matched at two levels of this one walk.
     //
     // Recorded at every level, but only checked above the first: a duplicate needs a handler matched at two different
     // levels. Inline storage and a linear scan, which beats a TSet's hashing at these counts.

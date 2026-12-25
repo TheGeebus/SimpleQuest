@@ -161,10 +161,9 @@ public:
      * happened when it did not.
      *
      * If "this was true once" is what you need, that is a different question and it needs its own fact: write one
-     * when the thing happens and subscribe to THAT with SubscribeToFactAdded, which does replay. SimpleQuest's
-     * append-only Started anchor is that pattern - and its Held leaf is the deliberate counter-example, drained
-     * before every save, because persisting a pause would restore a game that looks stuck. Decide which one a fact
-     * of yours is: a record of something that happened, or a description of how things are right now.
+     * when the thing happens and subscribe to THAT with SubscribeToFactAdded, which does replay. Decide which one a
+     * fact of yours is: a record of something that happened, or a description of how things are right now. It matters
+     * for saves too - a "game is paused" fact restored from a save would load a game that looks stuck.
      *
      * Public C++ surface only - BP code reaches this via USimpleCoreBlueprintLibrary::SubscribeToFactRemoved.
      */

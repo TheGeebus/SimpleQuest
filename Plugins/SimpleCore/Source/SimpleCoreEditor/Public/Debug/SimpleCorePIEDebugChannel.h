@@ -29,12 +29,11 @@ struct FWorldStateSessionSnapshot
 
 /** Multicast fired when SessionHistory mutates: new in-flight entry pushed (PostPIEStarted), in-flight transitions to
  *  completed (EndPIE), or any subsystem-side mutation while the in-flight session is live (forwarded from
- *  UWorldStateSubsystem::OnAnyFactChanged). Inspection-surface refresh hook for views post-Phase-2c. */
+ *  UWorldStateSubsystem::OnAnyFactChanged). Views bind it to know when to refresh. */
 DECLARE_MULTICAST_DELEGATE(FOnSessionHistoryChanged);
 
 /**
- * Editor-side PIE debug hook for the SimpleCore subsystems. Mirrors FQuestPIEDebugChannel's lifecycle pattern -
- * module-scoped, subscribed to FEditorDelegates::PostPIEStarted + EndPIE, caches weak pointers into the PIE world's
+ * Editor-side PIE debug hook for the SimpleCore subsystems. Module-scoped, subscribed to FEditorDelegates::PostPIEStarted + EndPIE, caches weak pointers into the PIE world's
  * subsystems so inspection surfaces can query without resolving the world themselves each paint.
  *
  * Scope today is UWorldStateSubsystem. Other SimpleCore subsystems (SignalSubsystem tracing, future adds) can piggyback
@@ -82,8 +81,8 @@ public:
 	 * The PIE world the debug panels watch: the first PIE instance that isn't a network client - the listen or dedicated
 	 * server, or a standalone game - so they show the state the game acts on. GEditor->PlayWorld alone is the last instance
 	 * the editor created, which is a client whenever one runs. Falls back to PlayWorld when every instance is a client (its
-	 * server runs outside this editor). Null when PIE isn't running. FQuestPIEDebugChannel uses it too, so the Facts and
-	 * Quest State panels always watch the same instance.
+	 * server runs outside this editor). Null when PIE isn't running. Use it for your own debug panels too, so they always
+	 * watch the same instance as the Facts panel.
 	 */
 	static UWorld* FindWatchedPIEWorld();
 

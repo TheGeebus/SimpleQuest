@@ -4,6 +4,8 @@
 #include "Widgets/SFactsPanel.h"
 
 #include "FactsPanel/FactsPanelRegistry.h"
+#include "Misc/ConfigCacheIni.h"
+#include "SimpleCoreEditorLog.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -29,8 +31,8 @@ void SFactsPanel::Construct(const FArguments& InArgs)
     // Resolve initial selection in priority order:
     //   1. Persisted last selection (GConfig under PersistenceKey, if registered)
     //   2. InArgs._InitialViewID (if registered)
-    //   3. InArgs._FallbackViewID (if registered) — typically WorldState, set by the spawner
-    //   4. First registered view (ViewOptions[0]) — last-resort tiebreaker
+    //   3. InArgs._FallbackViewID (if registered) - typically WorldState, set by the spawner
+    //   4. First registered view (ViewOptions[0]) - last-resort tiebreaker
     auto TryResolve = [this](const FName& ViewId) -> bool
     {
         if (ViewId.IsNone()) return false;
@@ -74,7 +76,7 @@ void SFactsPanel::Construct(const FArguments& InArgs)
             .Padding(FMargin(4.f))
             [
                 SNew(SVerticalBox)
-                // Dropdown row — switches the hosted view. No fixed title; the dropdown's current selection is the title.
+                // Dropdown row - switches the hosted view. No fixed title; the dropdown's current selection is the title.
                 + SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
                 [
                     SNew(SHorizontalBox)
@@ -99,8 +101,8 @@ void SFactsPanel::Construct(const FArguments& InArgs)
                             ]
                     ]
                 ]
-                // Hosted view — owns its own layout, refresh, filtering, etc. The empty overlay only shows when no
-                // views are registered (e.g., SimpleQuestEditor unloaded and we've already lost SimpleCore's view).
+                // Hosted view - owns its own layout, refresh, filtering, etc. The empty overlay only shows when no
+                // views are registered.
                 + SVerticalBox::Slot().FillHeight(1.f)
                 [
                     SNew(SOverlay)
@@ -180,7 +182,7 @@ void SFactsPanel::HandleViewsChanged()
 {
     // Preserve the previously-selected ViewId across rebuilds so a late-arriving registration doesn't reset the user's
     // current selection. Pointers are fresh after RebuildViewOptions, so SetSelectedItem will fire the change handler
-    // when ActiveOption gets reassigned — that handler does the actual SwitchToView.
+    // when ActiveOption gets reassigned - that handler does the actual SwitchToView.
     const FName PreviousId = ActiveOption.IsValid() ? *ActiveOption : NAME_None;
 
     RebuildViewOptions();
@@ -224,7 +226,7 @@ void SFactsPanel::HandleSelectionChanged(TSharedPtr<FName> NewSelection, ESelect
     SwitchToView(*NewSelection);
 
     // Persist the user's choice so the next construction (e.g., editor restart) restores it. Only writes
-    // when PersistenceKey is set — menu-spawned panels with no key fall back to FallbackViewID each time.
+    // when PersistenceKey is set - menu-spawned panels with no key fall back to FallbackViewID each time.
     if (!PersistenceKey.IsNone())
     {
         GConfig->SetString(TEXT("FactsPanel"),
@@ -232,6 +234,34 @@ void SFactsPanel::HandleSelectionChanged(TSharedPtr<FName> NewSelection, ESelect
             *NewSelection->ToString(), GEditorPerProjectIni);
         GConfig->Flush(false, GEditorPerProjectIni);
     }
+}
+
+void SFactsPanel::ClearSavedSettings(const FName InPersistenceKey)
+{
+    if (InPersistenceKey.IsNone()) return;
+
+    // The dot matters: without it, clearing Panel_1 would clear Panel_10 too.
+    const FString Prefix = InPersistenceKey.ToString() + TEXT(".");
+
+    // Gathered first, because removing a key while walking the section isn't safe.
+    TArray<FString> KeysToRemove;
+    if (const FConfigSection* Section = GConfig->GetSection(TEXT("FactsPanel"), false, GEditorPerProjectIni))
+    {
+        for (const TPair<FName, FConfigValue>& Setting : *Section)
+        {
+            const FString Key = Setting.Key.ToString();
+            if (Key.StartsWith(Prefix)) { KeysToRemove.AddUnique(Key); }
+        }
+    }
+
+    for (const FString& Key : KeysToRemove)
+    {
+        GConfig->RemoveKey(TEXT("FactsPanel"), *Key, GEditorPerProjectIni);
+    }
+    if (!KeysToRemove.IsEmpty()) { GConfig->Flush(false, GEditorPerProjectIni); }
+
+    UE_LOG(LogSimpleCoreEditor, Log, TEXT("SFactsPanel::ClearSavedSettings : '%s' - cleared %d setting(s): [%s]"),
+        *InPersistenceKey.ToString(), KeysToRemove.Num(), *FString::Join(KeysToRemove, TEXT(", ")));
 }
 
 TSharedRef<SWidget> SFactsPanel::HandleGenerateOption(TSharedPtr<FName> Option)

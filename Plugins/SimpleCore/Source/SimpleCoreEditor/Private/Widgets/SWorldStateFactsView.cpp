@@ -48,11 +48,11 @@ void SWorldStateFactsView::Construct(const FArguments& InArgs)
             ]
             + SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.f, 0.f, 0.f, 0.f))
             [
-                // Height-matched invisible placeholder. Forces row 1 to allocate the same vertical space as the
-                // Quest State view's segmented control so row 2 (and thus the SSearchBox hint text) lands on
-                // identical sub-pixel y in both views. Width auto-collapses to zero since SBox is content-empty.
+                // Invisible placeholder as tall as a segmented control. A view that has one in this row and a view that
+                // doesn't then put row 2 (and the search box in it) at the same height, so switching views doesn't make
+                // it jump. Width auto-collapses to zero since SBox is content-empty.
                 SNew(SBox)
-                    .HeightOverride(25.f)  // matches QuestState SSegmentedControl actual rendered height - creates pixel perfect swap effect
+                    .HeightOverride(25.f)  // the height an SSegmentedControl actually renders at
                     .Visibility(EVisibility::Hidden)
             ]
         ]
@@ -358,7 +358,7 @@ void SWorldStateFactsView::RebuildSessionItems()
     {
         SessionCombo->RefreshOptions();
         // Re-sync the combo's selected item to mirror the effective index. SetSelectedItem fires OnSelectionChanged
-        // with ESelectInfo::Direct — the handler filters that out so this re-sync doesn't spuriously rewrite
+        // with ESelectInfo::Direct - the handler filters that out so this re-sync doesn't spuriously rewrite
         // PinnedSessionNumber.
         const int32 EffectiveIndex = GetEffectiveSessionIndex();
         if (SessionItems.IsValidIndex(EffectiveIndex))

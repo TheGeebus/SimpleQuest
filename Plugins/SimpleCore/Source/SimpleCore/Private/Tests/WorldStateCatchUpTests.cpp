@@ -40,7 +40,7 @@ namespace
 	constexpr EAutomationTestFlags CatchUpTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
 	/**
-	 * A WorldState with no subsystem collection behind it, matching the fixture style the SimpleQuest tests use.
+	 * A WorldState with no subsystem collection behind it, matching the fixture style of the other SimpleCore tests.
 	 * The signal subsystem is therefore unreachable, so AddFact records the fact and silently skips its publish - which
 	 * is exactly what these tests want, and is stated here so a later reader does not mistake them for coverage of the
 	 * DELIVERY half. GetFactsMatching reads nothing but the fact map, so it is fully exercised; SubscribeToFactAdded's

@@ -15,17 +15,11 @@ class FOnSignalReceived;
 
 
 /**
- * Blueprint-facing entry points for SimpleCore. Mirrors USimpleQuestBlueprintLibrary's pattern: static
- * function-library methods that resolve the underlying subsystem from a WorldContext object and forward
- * the call. Designers + adopter BP code reach SimpleCore exclusively through this surface; the subsystems
- * themselves stay BP-private.
+ * SimpleCore's Blueprint nodes. Each one finds the right subsystem for you and forwards the call, so a graph never
+ * has to go through Get Game Instance and Get Subsystem first. The subsystems themselves have no Blueprint functions.
  *
- * Why this layer exists: USignalSubsystem's templated SubscribeMessage / PublishMessage methods can't be
- * UFUNCTION-tagged (templates aren't reflectable), and exposing the raw subsystems to BP would force
- * adopters to learn the GetWorld → GameInstance → Subsystem resolution dance per call. The library hides
- * that resolution behind named entry points and provides FInstancedStruct-payload BP wrappers for the
- * publish APIs. Aligns with principle #11 (orchestrator subsystems stay BP-private; public read / write
- * surface lives on a clearly-named consumer-facing layer).
+ * C++ has typed versions of the publish and subscribe calls on USignalSubsystem. Those are templates, which Blueprint
+ * can't call, so the nodes here carry the payload as an FInstancedStruct instead.
  */
 UCLASS()
 class SIMPLECORE_API USimpleCoreBlueprintLibrary : public UBlueprintFunctionLibrary
@@ -40,24 +34,20 @@ public:
      * subscribers at the channel itself or any ancestor. Payload is any USTRUCT, packed into an
      * FInstancedStruct - no base class required.
      *
-     * Channels route; payloads identify. Subscribers branch on the payload's identity field for "what event
-     * is this"; the bus's subscriber callback receives the channel separately for "how was this delivered to
-     * me." See the SimpleCore architecture notes (MULTI-CHANNEL PUBLISH CONTRACT) for the full contract.
+     * Channels route; payloads identify. The channel a handler receives says how the event reached it. If
+     * handlers need to know exactly what the event is about, put that in the payload.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|Signals",
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
     static void PublishMessage(UObject* WorldContextObject, FGameplayTag Channel, const FInstancedStruct& Payload);
 
     /**
-     * Publish an event on multiple tag channels treating the call as one logical event instance. Subscribers
-     * reached via any channel in the set fire exactly once (default dedupe-on, by FDelegateHandle), with the
-     * callback's first arg set to the channel from the publish set most specific to that subscriber's bound
-     * tag (longest descendant where the bound tag is a prefix; tie-break by input array order).
+     * Publish one event on several tag channels at once. By default a listener's event runs once, however many of
+     * the channels reach it, and its Matched Channel is the published channel most specific to the tag it
+     * subscribed to (if two are equally specific, the first in the array).
      *
-     * Use when a logical event answers to multiple addresses - for example, a node in a LinkedQuestline graph
-     * that has both its standalone tag and its inlining-context tag and broadcasts on both. The payload is
-     * delivered identically across every subscriber; only delivery metadata (the matched channel) varies per
-     * subscription.
+     * Use when one event answers to several addresses - for example, a storm that is both Weather.Storm and
+     * Region.North.Weather. Every subscriber gets the same payload; only the matched channel varies.
      *
      * bAllChannels=true opts out of dedupe: the bus fires once per channel as a naive sibling-publish would.
      * Use for debug auditing, observability surfaces, or genuinely-distinct-scope publishes where every
@@ -70,9 +60,8 @@ public:
 
     /**
      * Subscribe to messages published on Channel. Default Routing receives events on Channel or any of its
-     * descendant tags (the bus's hierarchical-delivery default). Pass ExactOnly (no flags) to receive only
-     * direct publishes on this exact Channel - useful when ancestor-walk delivery would be noise (e.g., a
-     * receptionist watching Quest X that doesn't care about Quest X's inner-Step publishes).
+     * descendant tags. Set Routing to Exact Match to receive only events published on this exact Channel -
+     * for example, to hear Weather itself and not Weather.Storm.
      *
      * The bound handler receives the original published tag plus the payload as an FInstancedStruct - use
      * UE's "Get FInstancedStruct Value" or typed-extraction nodes inside the handler to read the concrete
@@ -94,15 +83,12 @@ public:
     /**
      * Typed-filter variant of SubscribeMessage. Same delivery shape - handler receives the matched channel
      * plus the payload as an FInstancedStruct - but only events whose payload is PayloadType (or a USTRUCT
-     * derived from it) actually fire the handler. Removes the per-handler "is this the event I care about?"
-     * branch adopters otherwise need with the untyped subscribe.
+     * derived from it) actually fire the handler. Removes the "is this the event I care about?" branch each
+     * handler otherwise needs with the untyped subscribe.
      *
-     * The Payload Type picker is filtered to FSignalEventBase descendants - the SimpleCore-wide marker
-     * base for events flowing through the signal bus. SimpleQuest's FQuestEventBase and its lifecycle
-     * subclasses (FQuestStartedEvent, FQuestEndedEvent, FQuestResolutionRecordedEvent, …) all qualify,
-     * as does any adopter-authored event struct that derives from FSignalEventBase. Listener identity,
-     * cleanup semantics, and channel-hierarchy delivery match the untyped SubscribeMessage variant; see its
-     * Routing parameter doc for narrowing options.
+     * The Payload Type picker lists only structs derived from FSignalEventBase, so derive your own event
+     * structs from it to see them here. World state's own fact events are listed too. Listener identity,
+     * cleanup, and Routing work as they do on Subscribe Message.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|Signals",
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject", AutoCreateRefTerm = "OnSignalReceived"))
@@ -239,8 +225,7 @@ public:
     /**
      * Returns the direct parent of the given gameplay tag (e.g., "X.Y.Z" → "X.Y"). Returns an invalid
      * (empty) tag if the input has no parent (root-level tag) or is itself invalid. Wraps the C++-only
-     * FGameplayTag::RequestDirectParent() so BP code can walk tag hierarchies - used by patterns like
-     * sidebar parent-resolution walks where each step of the walk checks the next-up ancestor.
+     * FGameplayTag::RequestDirectParent() so a graph can walk up a tag hierarchy one level at a time.
      */
     UFUNCTION(BlueprintCallable, BlueprintPure, Category = "SimpleCore|Tags")
     static FGameplayTag GetDirectParentTag(FGameplayTag Tag);
@@ -248,7 +233,7 @@ public:
 private:
     /**
      * Resolves the SignalSubsystem from a WorldContext via World → GameInstance → Subsystem. Returns null
-     * on any resolution failure (callers no-op silently - same pattern as USimpleQuestBlueprintLibrary).
+     * on any resolution failure, and callers then do nothing.
      */
     static USignalSubsystem* GetSignalSubsystem(const UObject* WorldContextObject);
 

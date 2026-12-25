@@ -45,8 +45,8 @@ namespace
 	constexpr EAutomationTestFlags DedupeTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
 	/**
-	 * A bus with no subsystem collection behind it, matching the fixture style of the other SimpleCore and SimpleQuest
-	 * tests. Nothing here needs the collection: subscribe and publish are called straight on the subsystem.
+	 * A bus with no subsystem collection behind it, matching the fixture style of the other SimpleCore tests.
+	 * Nothing here needs the collection: subscribe and publish are called straight on the subsystem.
 	 */
 	struct FDedupeFixture
 	{
@@ -126,7 +126,7 @@ bool FSignalDedupe_KeyDiscriminates::RunTest(const FString& Parameters)
 
 // -------------------------------------------------------------------------------------------------
 // The defect this whole change exists for, on the SINGLE-CHANNEL path - the one most publishes take.
-// A component watching a questline with Descendants AND a Step inside it is matched at two levels of
+// A component watching a parent tag with Descendants AND a tag beneath it is matched at two levels of
 // one ancestor walk, and used to be called at both.
 // -------------------------------------------------------------------------------------------------
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_OverlappingSubscriptionsDeliverOnce,
@@ -152,8 +152,8 @@ bool FSignalDedupe_OverlappingSubscriptionsDeliverOnce::RunTest(const FString& P
 
 // -------------------------------------------------------------------------------------------------
 // *** THE SABOTAGE CHECK. *** Collapsing the key to the listener alone would make the test above pass
-// and this one fail. It is not hypothetical: UQuestTriggerComponent deliberately binds its own role
-// handlers on the same tags its inherited observer surface watches, and both are meant to fire.
+// and this one fail. It is not hypothetical: a component that inherits an observer's subscriptions can
+// bind handlers of its own on the same tags, and both are meant to fire.
 // -------------------------------------------------------------------------------------------------
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_DistinctHandlersBothDeliver,
 	"SimpleCore.Signal.Dedupe.DistinctHandlersBothDeliver", DedupeTestFlags)
@@ -361,7 +361,7 @@ bool FSignalDedupe_FilteredSubscriptionIsNotADeliveryMultiChannel::RunTest(const
 	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
 	FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
 
-	// Both on ONE tag, which is how a Blueprint watching a single quest for two of its events is wired. Subscribers on
+	// Both on ONE tag, which is how a Blueprint watching one tag for two kinds of event is wired. Subscribers on
 	// a tag are called in the order they subscribed, so the one that turns the event away goes in first.
 	Fixture.Signals->SubscribeMessageOfType(TAG_DedupeFixture_Child, FSignalDedupeUnrelatedTestEvent::StaticStruct(),
 		BindDedupeDynamicHandler(Fixture.Listener));

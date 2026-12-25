@@ -19,7 +19,7 @@ struct FSignalEventBase
 /**
  * Concept satisfied by any struct deriving from FSignalEventBase. Use as a template-parameter constraint
  * (`template<CSignalEvent TEvent>` or `requires CSignalEvent<TEvent>`) wherever a public API needs to accept
- * "any Simple Suite event" without admitting unrelated types with compile time enforcement that generates readable errors.
+ * any signal event and nothing else. A wrong type then fails at compile time with a readable error.
  */
 template<typename T>
 concept CSignalEvent = std::derived_from<T, FSignalEventBase>;

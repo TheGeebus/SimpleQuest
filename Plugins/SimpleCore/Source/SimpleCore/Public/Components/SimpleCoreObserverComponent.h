@@ -20,9 +20,7 @@ class UWorldStateSubsystem;
 /**
  * Which of a watched fact's two transitions this entry reacts to, and how far down the tag hierarchy it listens.
  *
- * Facts have no kinds, so there is nothing to fan out into - a fact is asserted or it is not. That is why this is two
- * flags and a routing mode where a quest observer's equivalent carries eleven. The asymmetry is correct, and it is the
- * first thing you will notice if you have configured both.
+ * Two flags and a routing mode are all there is, because a fact is either true or it isn't.
  */
 USTRUCT(BlueprintType)
 struct FObservedFactSettings
@@ -47,11 +45,8 @@ struct FObservedFactSettings
 
 	/**
 	 * How far this entry listens. The default hears the exact tag OR anything beneath it, which is what makes "watch
-	 * everything under MyGame.Weather" a single entry. Set it to ExactOnly when a parent tag is the only thing you
+	 * everything under MyGame.Weather" a single entry. Set it to Exact Match when a parent tag is the only thing you
 	 * mean and descendants would be noise.
-	 *
-	 * Routing matters more here than on a quest observer: a quest hierarchy is the framework's and its shape is known
-	 * in advance, while a fact hierarchy is yours.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
@@ -63,8 +58,7 @@ struct FObservedFactSettings
  *
  * Drop it on anything that should react to world state - a door, a light, a spawner, a UI widget's owning actor. List
  * the fact tags you care about, bind ON FACT ADDED and ON FACT REMOVED, and that is the whole configuration. Any tag
- * is allowed: facts belong to whoever writes them, so a weather system's MyGame.Weather.Raining is as valid here as
- * anything a quest publishes, and nothing in this component knows the difference.
+ * is allowed: facts belong to whoever writes them, and nothing in this component knows or cares who that was.
  *
  * It answers one question - IS THIS TRUE - and it answers it from the moment it registers rather than only from the
  * next change, because every fact already true is replayed to it on arrival. If what you need is "was this ever
@@ -172,8 +166,7 @@ protected:
 	 * *** THE REGISTRY IS A PARAMETER BECAUSE EACH WATCHING SURFACE OWNS ITS OWN. *** One shared map keyed by tag
 	 * would mean a component watching one tag both as a fact and as something else released both at once - and
 	 * dropping a fact entry would silently stop an unrelated subscription, with nothing in the log pointing at the
-	 * cause. The framework's own vocabularies do not collide, but ObservedFacts deliberately accepts ANY tag, so
-	 * that separation cannot rest on a naming convention the picker does not enforce.
+	 * cause. ObservedFacts deliberately accepts ANY tag, so a naming convention can't be relied on to keep them apart.
 	 */
 	int32 UnsubscribeHandlesForTag(TMap<FGameplayTag, TArray<FDelegateHandle>>& Registry, const FGameplayTag& Tag);
 
@@ -209,8 +202,8 @@ private:
 	FDelegateHandle StateReadyHandle;
 
 	/**
-	 * The facts this component watches, and what it wants from each. Deliberately carries NO tag category filter -
-	 * facts are not the quest framework's, so the picker offers every tag your project defines.
+	 * The facts this component watches, and what it wants from each. The picker offers every tag your project defines,
+	 * because any tag can be a fact.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Facts", meta=(AllowPrivateAccess=true))
 	TMap<FGameplayTag, FObservedFactSettings> ObservedFacts;

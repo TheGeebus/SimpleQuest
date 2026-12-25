@@ -16,7 +16,7 @@
  * to skip stale subscribers without invoking; Dispatcher is the typed unpack closure built at subscription time.
  *
  * HandlerKey is the DEDUPLICATION discriminator, and it is deliberately not the Handle. One object can hold several
- * subscriptions whose channels overlap - a component watching a questline AND one of its Steps, say - and those are
+ * subscriptions whose channels overlap - a component watching Weather AND Weather.Storm, say - and those are
  * several handles but ONE handler. Keyed by handle, that object is called once per subscription and sees the same
  * event two or three times; keyed by (listener, handler) it is called once, which is what the publish contract has
  * always said. Two subscriptions on one object bound to DIFFERENT functions stay distinct, because they are two
@@ -37,8 +37,8 @@ struct FSignalSubscriberRecord
     TFunction<bool(FGameplayTag, const FInstancedStruct&)> Dispatcher;
     
     /**
-     * Per-subscription routing mode. Picks which directional walks this subscription participates in. Defaults
-     * to Descendants - receive on the exact channel OR any descendant (the bus's hierarchical-delivery default).
+     * How far down the tag hierarchy this subscription listens. Defaults to Descendants: the channel itself and every
+     * tag beneath it.
      */
     ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;
 };
@@ -62,7 +62,7 @@ public:
     /**
      * Publish a message on Channel. Walks the tag hierarchy from Channel up to root, notifying all subscribers on each ancestor.
      * Visited-set deduplication prevents double-firing at convergence points. Subscribers always receive the original published
-     * tag, not the ancestor being walked, so a subscriber on a parent tag, like Quest.Questline1, knows exactly which descendant fired.
+     * tag, not the ancestor being walked, so a subscriber on a parent tag, like Weather, knows exactly which descendant fired.
      */
     template<typename T>
     void PublishMessage(FGameplayTag Channel, const T& Payload);
@@ -78,10 +78,10 @@ public:
     
     /**
      * Publish Event on a set of channels treating the call as one logical event instance. The bus walks each channel's
-     * hierarchy independently; subscribers reached via any channel in the set fire exactly once (default dedupe-on, by
-     * FDelegateHandle), with the callback's first arg set to the channel from the publishing set most specific to that
-     * subscriber's bound tag (longest channel where the subscriber's tag is an ancestor or equal; tie-break by input
-     * array order).
+     * hierarchy independently, and by default each handler (a function on an object) is called once, however many of the
+     * channels or of its own subscriptions reach it. The callback's first arg is the channel from the publishing set most
+     * specific to that subscriber's bound tag (longest channel where the subscriber's tag is an ancestor or equal;
+     * tie-break by input array order).
      *
      * Channels route, payloads decide. The payload is packed once and delivered identically across all subscribers - no
      * per-channel mutation, no payload divergence. Identity that subscribers must reliably branch on belongs in the payload
@@ -131,10 +131,10 @@ public:
     /**
      * Blueprint-friendly subscribe path. Listener is taken from the delegate's bound UObject (FScriptDelegate's
      * GetUObject), so the bus's stale-listener guard works correctly without an explicit Listener parameter.
-     * Returns the handle for the rare adopter case that wants per-(channel, handle) cleanup; most BP callers
-     * should rely on UnsubscribeListener(this) at teardown rather than tracking handles.
+     * Returns the handle for the rare case that wants per-(channel, handle) cleanup; most callers should rely
+     * on UnsubscribeListener(this) at teardown rather than tracking handles.
      *
-     * BP adopters consume this via USimpleCoreBlueprintLibrary::SubscribeMessage. Direct C++ use is supported
+     * Blueprint reaches this via USimpleCoreBlueprintLibrary::SubscribeMessage. Direct C++ use is supported
      * but the templated SubscribeMessage<T> / SubscribeRawMessage<T> path is preferred for compile-time payload
      * typing.
      */

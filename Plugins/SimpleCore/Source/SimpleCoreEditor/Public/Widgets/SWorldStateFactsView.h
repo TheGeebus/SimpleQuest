@@ -62,7 +62,7 @@ private:
     FText GetStatusText() const;
 
     /**
-     * Subscribed to channel's OnSessionHistoryChanged — fires on session push/finalize and on every fact mutation
+     * Subscribed to channel's OnSessionHistoryChanged - fires on session push/finalize and on every fact mutation
      * while in flight. Refreshes the rows from the channel and hands them to the table if the diff changed.
      */
     void HandleSessionHistoryChanged();
@@ -71,9 +71,8 @@ private:
     bool RefreshRowsFromChannel();
 
     /**
-     * Returns the session index this view should display: SelectedSessionIndex if set to a valid index, else newest
-     * session (auto-latest), else INDEX_NONE if the channel has no sessions. Phase 3 wires SelectedSessionIndex
-     * to a dropdown; Phase 2c always uses INDEX_NONE so the view tracks newest.
+     * Returns the index of the session this view should display: the one pinned in the session dropdown if it is still
+     * in the history, else the newest, else INDEX_NONE if there are no sessions.
      */
     int32 GetEffectiveSessionIndex() const;
 
@@ -92,14 +91,14 @@ private:
 
     /**
      * Fires when the user picks a session via the combo. Writes PinnedSessionNumber and triggers a data refresh.
-     * Programmatic SetSelectedItem calls (ESelectInfo::Direct) are ignored — only user picks change pin state.
+     * Programmatic SetSelectedItem calls (ESelectInfo::Direct) are ignored - only user picks change pin state.
      */
     void HandleSessionComboSelectionChanged(TSharedPtr<int32> NewItem, ESelectInfo::Type SelectInfo);
 
-    /** Returns the label for a given session index — "Session N (in flight)" or "Session N (ended at t=X.XXs)". */
+    /** Returns the label for a given session index - "Session N (in flight)" or "Session N (ended at t=X.XXs)". */
     FText MakeSessionLabel(int32 Index) const;
 
-    /** Combo button's collapsed-state text — always reflects GetEffectiveSessionIndex via lambda. */
+    /** Combo button's collapsed-state text - always reflects GetEffectiveSessionIndex via lambda. */
     FText GetSelectedSessionLabel() const;
 
     /**

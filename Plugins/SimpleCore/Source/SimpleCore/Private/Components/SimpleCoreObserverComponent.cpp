@@ -183,8 +183,7 @@ int32 USimpleCoreObserverComponent::UnsubscribeHandlesForTag(TMap<FGameplayTag, 
 void USimpleCoreObserverComponent::HandleFactAdded(const FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)
 {
 	// Channel goes unused on purpose. A fact is published on one channel, so for every delivery here - live or
-	// replayed - it already equals Event.StateTag. The quest side carries both because a multi-channel publish makes
-	// them diverge; a fact publish cannot.
+	// replayed - it already equals Event.StateTag. The two differ only when one event is published on several channels.
 	if (OnFactAdded.IsBound())
 	{
 		OnFactAdded.Broadcast(Event.StateTag, Event.bCatchUp);

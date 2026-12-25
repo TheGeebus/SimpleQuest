@@ -22,8 +22,7 @@ struct FRewardTypeSubscription
 
 	/**
 	 * How this reward-type channel is matched. Descendants (default) = hierarchical: SimpleQuest.Reward.Currency also
-	 * catches Currency.Gold / Currency.Gems / … . ExactMatch = only grants published on this exact tag. Ancestors /
-	 * Bidirectional are reserved - the Ancestors walk is a no-op until the bus's publish-side descendant-walk lands.
+	 * catches Currency.Gold / Currency.Gems / … . ExactMatch = only grants published on this exact tag.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe;

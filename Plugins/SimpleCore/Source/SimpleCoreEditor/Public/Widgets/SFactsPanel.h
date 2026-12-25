@@ -23,18 +23,24 @@ class SFactsPanel : public SCompoundWidget
 {
 public:
     SLATE_BEGIN_ARGS(SFactsPanel) {}
-        /** Optional: ViewId to select on construction. If unset/unknown, falls through the resolution chain
-         *  below. */
+        /** 
+         * Optional: ViewId to select on construction. If unset/unknown, falls through the resolution chain
+         * below. 
+         */
         SLATE_ARGUMENT(FName, InitialViewID)
 
-        /** Optional: stable per-instance key for persisting the active selection to GEditorPerProjectIni.
-         *  Nomad tab spawners pass the tab's InstanceId here so each docked panel remembers its last view
-         *  across editor sessions. Empty key disables persistence. */
+        /** 
+         * Optional: stable per-instance key for persisting the active selection to GEditorPerProjectIni.
+         * Each Facts Panel passes its own, Panel_1, Panel_2, and so on, so every docked panel remembers its last
+         * view across editor sessions. Empty key disables persistence.
+         */
         SLATE_ARGUMENT(FName, PersistenceKey)
 
-        /** Optional: explicit fallback ViewID used when no other source resolves a registered view. Resolution
-         *  priority is: persisted selection (if PersistenceKey set + saved + registered) > InitialViewID >
-         *  FallbackViewID > first registered view. */
+        /** 
+         * Optional: explicit fallback ViewID used when no other source resolves a registered view. Resolution
+         * priority is: persisted selection (if PersistenceKey set + saved + registered) > InitialViewID >
+         * FallbackViewID > first registered view.
+         */
         SLATE_ARGUMENT(FName, FallbackViewID)
     SLATE_END_ARGS()
 
@@ -48,6 +54,12 @@ public:
      * Bound by tab spawners via Label_Lambda so the tab title tracks the dropdown selection live.
      */
     FText GetActiveViewLabel() const;
+
+    /**
+     * Forgets everything saved for the panel with this key: its chosen view, and whatever its views saved under the same
+     * key (see FFactsViewWidgetFactory). Called when the user closes a panel. Does nothing for an empty key.
+     */
+    static void ClearSavedSettings(FName InPersistenceKey);
 
 private:
     void RebuildViewOptions();

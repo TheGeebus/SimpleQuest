@@ -1,4 +1,7 @@
-﻿using UnrealBuildTool;
+﻿// Copyright (c) 2026 Greg Bussell
+// SPDX-License-Identifier: MIT
+
+using UnrealBuildTool;
 
 public class SimpleCore : ModuleRules
 {

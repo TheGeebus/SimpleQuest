@@ -1,9 +1,9 @@
 ﻿// Copyright (c) 2026 Greg Bussell
 // SPDX-License-Identifier: MIT
 
-// "What just dirtied this asset?" — a question with an exact answer at runtime and none at all from reading source.
+// "What just dirtied this asset?" - a question with an exact answer at runtime and none at all from reading source.
 // Domain-agnostic on purpose: it watches two engine delegates and dumps a callstack, and knows nothing about tags,
-// facts or quests. That is why it sits in Debug/ rather than beside any feature.
+// facts, or anything built on them. That is why it sits in Debug/ rather than beside any feature.
 //
 // TWO ROUTES, AND WATCHING ONE IS A TRAP. UObject::Modify broadcasts OnObjectModified; UPackage::MarkPackageDirty
 // broadcasts PackageMarkedDirtyEvent and nothing else. Code that dirties a package directly is invisible to the

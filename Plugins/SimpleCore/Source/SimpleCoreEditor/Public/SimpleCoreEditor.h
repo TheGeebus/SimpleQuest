@@ -15,9 +15,6 @@ class SDockTab;
  * (WorldState today; additional subsystem hooks may slot in later), registers the WorldState facts view with the
  * generic facts-panel registry, and registers a multi-instance Facts Panel as a nomad tab under Window → Developer
  * Tools.
- *
- * Independent of SimpleQuest - a project using SimpleCore without SimpleQuest still gets the WorldState view and the
- * panel shell.
  */
 class SIMPLECOREEDITOR_API FSimpleCoreEditorModule : public IModuleInterface
 {
@@ -29,12 +26,10 @@ public:
 	static FSimpleCorePIEDebugChannel* GetPIEDebugChannel();
 
 private:
-	TSharedRef<SDockTab> SpawnFactsPanelTab(const FSpawnTabArgs& Args);
+	/** Opens the panel with this number, counted from 0. Its settings are saved under Panel_1, Panel_2, and so on. */
+	TSharedRef<SDockTab> SpawnFactsPanelTab(const FSpawnTabArgs& Args, int32 PanelIndex);
 
 	TUniquePtr<FSimpleCorePIEDebugChannel> PIEDebugChannel;
-
-	/** Counter appended to spawned tab labels for multi-instance disambiguation. */
-	int32 SpawnedPanelCount = 0;
 
 	/**
 	 * Handle for FCoreDelegates::OnExit subscription that flips GFactsPanelEditorShuttingDown. Released in
@@ -43,6 +38,5 @@ private:
 	 */
 	FDelegateHandle OnExitHandle;
 
-	static const FName FactsPanelTabId;
 	static const FName WorldStateViewId;
 };

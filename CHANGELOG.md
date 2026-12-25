@@ -306,6 +306,17 @@ cleared.
   overrides it:** add the parameter to your override and pass it on to
   `Super`.
 
+- **Signal routing has two choices now, Exact Match and Descendants.**
+  Ancestors and Bidirectional are gone. They were never finished: Ancestors
+  acted like Exact Match, and Bidirectional like Descendants. Saved Blueprints
+  that used them switch to the one they already acted like. **This is a
+  breaking change if your C++ names `ESignalRoutingMode::Ancestors`,
+  `ESignalRoutingMode::Bidirectional`, `IncludesAncestors`, or
+  `ESignalSubscriberRouting`,** an enum nothing used, which is gone as well.
+
+- **Up to eight Facts Panels can be open at once.** There was no limit before.
+  Opening one more brings the first panel forward.
+
 ### Fixes
 
 - **Questline rewards that hold only Reward Sets are now checked when the
@@ -526,6 +537,16 @@ cleared.
   Fact were drawn for a frame without their tags after every change to the
   graph, then grew back to full size. They are now drawn at full size from
   the start.
+
+- **Each docked Facts Panel remembers its own view after a restart.** Panels
+  were numbered in the order they opened, so closing the first of two and
+  restarting the editor made the other forget which view it was showing. Each
+  panel now has its own place in the saved layout. If you already have several
+  docked, close them and open them again once to get this.
+
+- **Closing a Facts Panel clears the settings of any view in it.** Before, only
+  the settings of the two built-in views were cleared. A view added by another
+  plugin is now covered if it saves its settings under the panel's key.
 
 ### Documentation
 

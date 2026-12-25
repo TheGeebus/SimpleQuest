@@ -207,8 +207,8 @@ namespace QuestStepGateTest
 	/**
 	 * Fixture tags, registered per test and gone when it ends (see FScopedFixtureGameplayTags). Gated and Source are two
 	 * Steps of one questline. Each needs every State fact and its path fact registered, because the manager writes them as
-	 * the Step runs: an unregistered State fact is dropped silently, and an unregistered path fact logs a Warning, which
-	 * fails the test. The questline needs its State facts too, since it is Live while any Step in it is active. DoorOpen is
+	 * the Step runs: an unregistered State fact is dropped silently, and an unregistered path fact only logs a Warning, which
+	 * doesn't fail the test. The questline needs its State facts too, since it is Live while any Step in it is active. DoorOpen is
 	 * the fact a prerequisite reads; it sits outside the SimpleQuest namespace, like a game's own.
 	 */
 	FGameplayTag TAG_StepGate_Questline;

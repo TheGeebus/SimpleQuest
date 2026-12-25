@@ -8,6 +8,8 @@ Objectives are the primary variation point of the framework - they occupy the sa
 
 An Objective is a stateful observer that subscribes to gameplay events, decides when it's complete, and emits a named outcome tag. Each Step in a Questline hosts exactly one Objective at runtime. The Objective owns the state that determines completion and the outcome that routes what happens next.
 
+See also [Diagram: Lifecycle of a Step](StepLifecycleDiagram.md) to see where an Objective fits into the flow of the Step node that hosts it during its LIVE state.
+
 ## Reference implementations
 
 Base classes intended to be subclassed:
@@ -61,7 +63,7 @@ Three protected `BlueprintNativeEvent` methods drive the Objective lifecycle. Ov
         virtual void OnObjectiveDeactivated_Implementation() override
         {
             // Symmetric partner to OnObjectiveActivated. Fires on BOTH the completion path AND interruption
-            // paths (abandon, cascade-deactivated, Set Blocked with Also Deactivate Targets; a plain block leaves
+            // paths (the Step was deactivated, its run ended, or Resolve Quest completed it; a plain block leaves
             // the Objective running). Unsubscribe from external event sources, tear down UI handles, stop timers.
             // The Objective is still live at this point - safe to inspect state stored during activation.
             Super::OnObjectiveDeactivated_Implementation();

@@ -155,7 +155,8 @@ protected:
 	 * firing entry nodes - reconstitutes the live objective on every Step the restored WorldState marks Live, replaying
 	 * it from the saved entry snapshot with EQuestActivationProvenance::Restored. No lifecycle events, no entry records,
 	 * no forward cascades: a loaded game rebuilds the exact Live set the save described rather than re-running the graph
-	 * from its entries. Call after UQuestStateSubsystem::ApplySnapshot has restored facts + registries. Safe to call on
+	 * from its entries. A completion that was waiting when the game was saved goes back to waiting, and goes through here if
+	 * nothing holds it any more. Call after UQuestStateSubsystem::ApplySnapshot has restored facts + registries. Safe to call on
 	 * every questline graph - graphs the save left dormant simply register and instantiate nothing. Designer-facing
 	 * counterpart: USimpleQuestBlueprintLibrary::RestoreQuestline.
 	 */
@@ -228,7 +229,8 @@ protected:
 	 * questline as the top case of that same rule.
 	 *
 	 * ONLY CASCADE ACTIVATIONS ARE HELD. A player accepting a quest from a giver still works while a hold is in force;
-	 * pacing is about what follows a completion, not about refusing input.
+	 * pacing is about what follows a completion, not about refusing input. Resolve Quest with Force Forward Activation also
+	 * gets through: what the quest it completes leads to starts at once, and the hold still keeps back everything else.
 	 *
 	 * CALL THIS FROM SERVER-SIDE GAME CODE. A hold must exist before the cascade runs, and the cascade is
 	 * authority-side. In a networked game a client observing a completion and holding is not merely racy - it is late
@@ -401,11 +403,12 @@ protected:
 	
 	/**
 	 * Ends a questline's current run and keeps its history. Backs USimpleQuestBlueprintLibrary::EndQuestlineRun. Every Live
-	 * or PendingGiver node in the graph is deactivated with EDeactivationSource::RunEnded, which observers hear and which
-	 * fires nothing wired to a Deactivated output; every armed node is disarmed, utility nodes included; parked activations
-	 * and holds on the graph's tags are dropped; the transient facts the run leaves behind (Deactivated, Blocked) and its
-	 * path mirrors are cleared. Started, Completed, and the resolution registry are untouched, so the questline still reads
-	 * as having run. Yields to a pending save restore, as ActivateQuestlineGraph does.
+	 * or PendingGiver node in the graph, and every Quest that has started and not finished, is deactivated with
+	 * EDeactivationSource::RunEnded, which observers hear and which fires nothing wired to a Deactivated output; every armed
+	 * node is disarmed, utility nodes included; parked activations, holds on the graph's tags, and outcomes that Resolve
+	 * Quest stored are dropped; the transient facts the run leaves behind (Deactivated, Blocked) and its path mirrors are
+	 * cleared. Started, Completed, and the resolution registry are untouched, so the questline still reads as having run.
+	 * Yields to a pending save restore, as ActivateQuestlineGraph does.
 	 */
 	virtual void EndQuestlineRun(UQuestlineGraph* Graph);
 
@@ -553,7 +556,7 @@ private:
 	/** Tells every prerequisite-deferred node to re-evaluate. Called when a hold clears; see the function body. */
 	void RetryDeferredActivations();
 
-	/** Drops any hold whose subject just ended, warning per hold. Called from the completion path. */
+	/** Drops every hold on a quest whose run is being torn down, warning per hold. One that only completes keeps its holds until they're released. */
 	void ClearHoldsForEndedQuest(FGameplayTag QuestTag);
 
 	/** Recomputes the Held fact for one tag from the surviving holds. Removes it when the last hold on that tag clears. */
@@ -804,7 +807,7 @@ private:
 	/** What one run teardown did, for its summary log line and for tests. */
 	struct FQuestRunTeardownTally
 	{
-		int32 EndedLifecycles = 0;     // Live or PendingGiver nodes ended as RunEnded (publish mode only)
+		int32 EndedLifecycles = 0;     // quests ended as RunEnded, a Quest with nothing inside it running yet included (publish mode only)
 		int32 ReleasedObjectives = 0;  // Steps that held an objective
 		int32 DisarmedNodes = 0;       // nodes armed on a prerequisite
 		int32 DroppedParked = 0;       // parked activations aimed at the run
@@ -858,7 +861,10 @@ private:
 	/** Every node inside a Quest or a Linked Questline, at any depth, utility nodes included. The Quest itself isn't one of them. */
 	TArray<UQuestNodeBase*> GatherNodesInside(FGameplayTag ContainerTag) const;
 
-	/** Writes Deactivated, then publishes FQuestDeactivatedEvent (plus the trigger-side wrap for a Step). Shared by SetQuestDeactivated and TearDownRun. */
+	/**
+	 * Writes Deactivated, then publishes FQuestDeactivatedEvent (plus the trigger-side wrap for a Step). Shared by SetQuestDeactivated and
+	 * EndLifecycles.
+	 */
 	void MarkQuestDeactivated(FGameplayTag QuestTag, UQuestNodeBase* Node, EDeactivationSource Source, const FQuestEventPayload& Context);
 
 	/** Bound to UQuestStateSubsystem's snapshot delegates in Initialize. */
@@ -937,11 +943,10 @@ private:
 	TSet<FSoftObjectPath> ActivatingGraphPaths;
 	
 	/**
-	 * Recomputes a container's Live fact from its inner Step state. Called by SetQuestLive (and in upcoming
-	 * phases by SetQuestResolved / SetQuestDeactivated) once a Step's Live state has changed - walks the Step's
-	 * ancestor chain and re-derives each ancestor in turn. A container is Live whenever any inner Step (at any
-	 * depth) has its Live fact set; not Live otherwise. Idempotent - checks current state and only mutates the
-	 * WorldState fact when the derivation result differs.
+	 * Recomputes a container's Live fact from its inner Step state. A container is Live whenever any inner Step, at any depth, is
+	 * Live or waiting for its giver, and not Live otherwise. DeriveAllAncestorContainersForStep calls it for each container around
+	 * a Step whenever one of those changes. Idempotent - checks current state and only mutates the WorldState fact when the
+	 * derivation result differs.
 	 */
 	void DeriveContainerLive(FGameplayTag ContainerTag);
 
@@ -979,7 +984,8 @@ private:
 	/**
 	 * Tears down an active or pending-giver node: cancels objectives, clears WorldState facts, writes Deactivated, then
 	 * publishes FQuestDeactivatedEvent on the node tag channel so subscribers (givers, observers, and this subsystem's own
-	 * HandleNodeDeactivatedEvent) can react. No-op on Completed nodes.
+	 * HandleNodeDeactivatedEvent) can react. A node that isn't active writes and publishes nothing, and only passes the
+	 * deactivation on (see CascadeDeactivation).
 	 */
 	void SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context = FQuestEventPayload());
 
@@ -1206,15 +1212,14 @@ private:
 	void ReachExits(const UQuestNodeBase* Node, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& Forward);
 
 	/**
-	 * Per-questline-asset resolution registry write + bus publish. Each FQuestGraphResolution entry carries the
-	 * Exit's authored OutcomeTag (what the questline resolves WITH), distinct from any cascading path outcome
-	 * that led to the Exit. Writes QSS resolution record + Completed fact + publishes FQuestEndedEvent on the
-	 * questline asset's tag channel so questline-tag subscribers (Hierarchical or ExactMatch) receive a direct
-	 * questline-level lifecycle event.
+	 * Completes each questline in Resolutions: adds to its history, writes its Completed fact, and grants its rewards. OutcomeTag is what
+	 * the questline resolves WITH: its Exit's authored outcome, which can differ from the one that led to that Exit, or the outcome Resolve
+	 * Quest was given. Publishes FQuestEndedEvent only for a questline that was started on its own. One that is placed as a Linked
+	 * Questline is announced by that node.
 	 *
 	 * Whether the per-run path mirror is written alongside the record comes from the resolved GRAPH's compile-stamped
-	 * replay flag, read inside. It cannot come from the caller: a questline's resolution is published by a utility
-	 * node, and utility instances never receive the per-node bResettableReplay stamp.
+	 * replay flag, read inside. It cannot come from the caller: a utility node can be what reaches the Exit, and utility
+	 * instances never receive the per-node bResettableReplay stamp.
 	 */
 	void PublishGraphResolutions(const TArray<FQuestGraphResolution>& Resolutions, EQuestResolutionSource Source, const FQuestObjectiveActivationParams& CompleterContext);
 	

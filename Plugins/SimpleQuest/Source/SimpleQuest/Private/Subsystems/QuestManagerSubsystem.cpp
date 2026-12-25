@@ -1866,7 +1866,7 @@ void UQuestManagerSubsystem::HandleOnNodeCompleted(UQuestNodeBase* Node, FGamepl
     //
     // A held completion writes nothing yet: the Completed fact and the COMPLETED event both go out from ChainToNextNodes,
     // which runs when TryFireDeferredCompletion releases it - on a prerequisite leaf change, a released advancement hold,
-    // or the block being cleared. GetCompletionHoldReason returns nullptr for anything that isn't a Step.
+    // or the block being cleared. Only a Step's objective brings a completion here. A Quest completes through its exits.
     if (const TCHAR* HoldReason = GetCompletionHoldReason(Step))
     {
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleOnNodeCompleted: '%s' - %s, holding the completion (%s)"),
@@ -2553,10 +2553,9 @@ bool UQuestManagerSubsystem::ShouldHoldActivation(const UQuestNodeBase* Instance
     const bool bIsDeactivation = (Provenance == EQuestActivationProvenance::DeactivationCascade);
     if (Provenance != EQuestActivationProvenance::ChainCascade && !bIsDeactivation) return false;
 
-    // A hold on X pauses anything going INTO X and anything coming OUT OF X. The second direction is the one the
-    // feature exists for: game code pacing a completion knows what just finished, not what follows it, so requiring
-    // it to name the destination would mean encoding the graph's topology at every call site - and re-encoding it
-    // every time someone rewires the graph.
+    // A hold on X pauses anything coming OUT OF X, or out of anything inside X. Game code pacing a completion knows
+    // what just finished, not what follows it, so requiring it to name the destination would mean encoding the graph's
+    // topology at every call site - and re-encoding it every time someone rewires the graph.
     const UQuestNodeBase* SourceInstance = LoadedNodeInstances.FindRef(IncomingSourceTag);
     for (const TPair<int32, FQuestHoldRecord>& Pair : ActiveHolds)
     {
@@ -4856,8 +4855,8 @@ void UQuestManagerSubsystem::SetQuestResolved(FGameplayTag QuestTag, FGameplayTa
     //
     // Only Steps own a direct Live fact, so only Steps clear it here. For containers, Live is derived from inner
     // Step state by DeriveContainerLive; the container's Live transitions to false naturally when the last inner Step
-    // transitions out of Live (Phase 5 wires that path symmetrically on SetQuestDeactivated and the Step-side resolution).
-    // Skipping the RemoveFact here for containers also gives loopable wrappers correct semantics - the wrapper stays Live
+    // transitions out of Live, whether that Step completed or was deactivated. Skipping the RemoveFact here for containers
+    // also gives loopable wrappers correct semantics - the wrapper stays Live
     // across loop iterations as long as inner Steps remain Live, instead of flickering false on each outer outcome's chain
     // processing.
     UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
@@ -5003,8 +5002,8 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(const FQuestBoundaryC
         // With the gate, the second arrival with a matching event ID is recognized as already-handled and
         // skipped; loops that re-resolve at a later moment (different timestamp) or multi-resolution within
         // a single Live phase from a different originating Step (different authored GUID) produce distinct
-        // event IDs and proceed normally. Invalid event IDs (default-constructed - non-cascade origin like
-        // direct external API resolution) skip the dedupe logic entirely so non-cascade paths aren't filtered.
+        // event IDs and proceed normally. Invalid event IDs (default-constructed, when no completion led here) skip
+        // the dedupe logic entirely so non-cascade paths aren't filtered.
         if (UQuest* WrapperContainer = Cast<UQuest>(WrapperNode); WrapperContainer && OriginatingEventID.IsValid())
         {
             if (WrapperContainer->ResolvedByEvents.Contains(OriginatingEventID))

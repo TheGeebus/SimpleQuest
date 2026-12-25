@@ -93,13 +93,14 @@ You need Unreal Engine 5.6, 5.7, or 5.8, Visual Studio 2022 or Xcode with C++20 
 
 ## Documentation
 
-| Page                                                                    | What it covers                                                                                  |
-|-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
+| Page                                                                    | What it covers                                                                                 |
+|-------------------------------------------------------------------------|------------------------------------------------------------------------------------------------|
 | [Installation](Docs/Installation.md)                                    | Requirements, cloning with Git LFS, and adding the plugins to your own project                 |
 | [The QuickStart, Chapter by Chapter](Docs/QuickStart/README.md)         | The eleven tutorial rooms: what you saw, what is in each graph, and what happened underneath   |
 | [Building your first progression](Docs/BuildingYourFirstProgression.md) | The seven steps every QuickStart chapter was built with                                        |
 | [Objectives](Docs/Objectives.md)                                        | The class you subclass to connect your game to the framework, and the lifecycle it can rely on |
 | [Reacting to quest events](Docs/ReactingToQuestEvents.md)               | Listening to quest state from Blueprint, from C++, and through components                      |
+| [Diagram: Lifecycle of a Step](Docs/StepLifecycleDiagram.md)            | A diagram illustrating the flow of events throughout the lifecycle of a single Step            |
 | [Data Resolver](Docs/DataResolver.md)                                   | Progression data as text tables: export, edit, re-import, and gate it in CI                    |
 | [Feature tour](Docs/Features.md)                                        | Every major feature, one paragraph each                                                        |
 | [Architecture](Docs/Architecture.md)                                    | The compiler, the runtime, and SimpleCore underneath                                           |

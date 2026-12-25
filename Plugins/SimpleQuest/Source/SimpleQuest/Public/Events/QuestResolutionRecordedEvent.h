@@ -9,11 +9,9 @@
 #include "QuestResolutionRecordedEvent.generated.h"
 
 /**
- * Broadcast on UQuestStateSubsystem::RecordResolution, on the resolved quest's tag channel, after the resolution
- * entry has been appended to history. Distinct from FQuestEndedEvent (which is published by the manager during
- * graph-driven completion via ChainToNextNodes). This event fires for ALL resolution sources - graph chain,
- * external ResolveQuest calls, future save-system rehydration - so subscribers that need to hear about every
- * resolution regardless of path get a single canonical channel.
+ * Broadcast on UQuestStateSubsystem::RecordResolution, on the resolved quest's tag channel, after the resolution entry has been appended to
+ * history and before the FQuestEndedEvent for the same completion. It fires however the quest completed, through the graph or by Resolve
+ * Quest. Loading a save doesn't fire it, because that replaces the whole history at once.
  *
  * Primary subscribers: prereq enablement-watch and deferred-completion subscriptions for outcome-typed and
  * path-typed leaves. Outcome-typed leaves filter on OutcomeTag; path-typed leaves filter on PathIdentity.
@@ -28,9 +26,8 @@ struct FQuestResolutionRecordedEvent : public FQuestEventBase
 	FQuestResolutionRecordedEvent() = default;
 
 	/**
-	 * Back-compat constructor — PathIdentity defaults to NAME_None, meaning "resolved without a specific path"
-	 * (typical for external ResolveQuest calls and wrapper boundary completions). New construction sites should
-	 * prefer the 5-arg form to preserve graph-authored path identity.
+	 * Back-compat constructor - PathIdentity defaults to NAME_None, meaning "resolved without a specific path". New construction sites
+	 * should prefer the 5-arg form to preserve graph-authored path identity.
 	 */
 	FQuestResolutionRecordedEvent(const FGameplayTag InQuestTag, const FGameplayTag InOutcomeTag,
 		double InResolutionTime, EQuestResolutionSource InSource)
@@ -56,10 +53,10 @@ struct FQuestResolutionRecordedEvent : public FQuestEventBase
 	FGameplayTag OutcomeTag;
 
 	/**
-	 * The specific authored path the resolution fired through. Matches the source content node's output pin name
-	 * (the pin's PathIdentity). NAME_None for resolutions that don't carry a path — external ResolveQuest calls,
-	 * wrapper boundary completions, save-system rehydration. Path-keyed prereq subscribers filter on this field;
-	 * outcome-keyed prereq subscribers can ignore it and read OutcomeTag.
+	 * The specific authored path the resolution fired through. Matches the source content node's output pin name (the pin's PathIdentity).
+	 * Resolve Quest and an Exit both use the outcome's own path. NAME_None for a resolution without an outcome, and for a quest whose
+	 * questline isn't loaded. Path-keyed prereq subscribers filter on this field; outcome-keyed prereq subscribers can ignore it and
+	 * read OutcomeTag.
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	FName PathIdentity = NAME_None;
@@ -71,11 +68,10 @@ struct FQuestResolutionRecordedEvent : public FQuestEventBase
 	EQuestResolutionSource Source = EQuestResolutionSource::Graph;
 	
 	/**
-	 * The cascade event that originated this resolution. Populated by ChainToNextNodes-driven cascades through
-	 * the SetQuestResolved → RecordResolution chain. Invalid for external resolutions (ResolveQuest BP helper)
-	 * and wrapper boundary fallbacks. Read by per-event-ID deduplication paths — most importantly the Prereq Gate's
-	 * ActivateInternal, which dedupes against the same OriginatingEventID arriving via both the prereq-subscription
-	 * wake-up and the direct cascade arrival.
+	 * The completion this resolution belongs to, shared by everything that completion reaches. Resolve Quest's completions have one too.
+	 * Invalid for a questline's own resolution, and for one that Resolve Quest forced while no loaded questline had the tag. Read by
+	 * per-event-ID deduplication paths - most importantly the Prereq Gate's ActivateInternal, which dedupes against the same
+	 * OriginatingEventID arriving via both the prereq-subscription wake-up and the direct cascade arrival.
 	 */
 	UPROPERTY(BlueprintReadOnly)
 	FOriginatingEventID OriginatingEventID;

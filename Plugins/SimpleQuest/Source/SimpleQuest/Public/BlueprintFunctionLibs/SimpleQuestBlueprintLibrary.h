@@ -70,7 +70,8 @@ public:
      *     Run-phase partner to On Give Blocked, and it shares the same Blockers pin.
      *
      *  End phase:
-     *   - On Completed - quest resolved with an outcome. Outcome Tag tells you which (Victory / Defeat / etc.).
+     *   - On Completed - quest resolved with an outcome. Outcome Tag tells you which (Victory / Defeat / etc.). It can come
+     *     without On Started, because Resolve Quest can complete a quest that never started.
      *   - On Deactivated - quest was interrupted before completing.
      *   - On Blocked - Blocked-state fact transitioned absent → present (SetBlocked utility node fired).
      *   - On Unblocked - Blocked-state fact transitioned present → absent (ClearBlocked utility node fired).
@@ -109,6 +110,9 @@ public:
      * C++ one-liner for subscribing to a quest event. Resolves the SignalSubsystem from the world context, subscribes
      * the listener/callback on QuestTag, returns the FDelegateHandle for explicit unbind. Returns an invalid handle if
      * the subsystem can't be resolved or the tag isn't registered. Same silent-failure contract as the BP async action.
+     *
+     * Unlike the BP async action, it doesn't catch up. The callback hears what is published after you subscribe, so if you
+     * can subscribe late, ask for the quest's current state as well.
      *
      * TEvent is constrained by the CQuestEvent concept to any FQuestEventBase-derived struct published on the quest's
      * tag channel: FQuestStartedEvent, FQuestEndedEvent, FQuestEnabledEvent, FQuestDeactivatedEvent, etc. Passing an
@@ -323,6 +327,25 @@ public:
     static void ResetQuestRunState(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag);
 
+    /**
+     * Completes a Step, a Quest, or a questline with the outcome you pass, as if it had finished on its own: its rewards are granted
+     * and what comes next starts. What happens depends on how far the quest has got:
+     *   - Running, or offered by a giver: it completes now. A running objective is told it was Interrupted, and everything still
+     *     active inside a Quest is deactivated first.
+     *   - Not activated yet: the outcome is stored. When something activates the quest, it completes with that outcome right away.
+     *     Saves keep the stored outcome.
+     *   - Already finished: nothing happens, and the log shows a Warning.
+     *
+     * If the quest's prerequisites still gate it, the completion waits until they're met. If the quest is Blocked, the call is
+     * refused, so clear the block first. A hold on the quest delays what comes next.
+     *
+     * @param QuestTag                  The quest to complete.
+     * @param OutcomeTag                The outcome it completes with. If you leave it empty, only what is wired to Any Outcome happens.
+     * @param bForceForwardActivation   Complete the quest now, without waiting for prerequisites or a hold. A quest that was never
+     *                                  activated is activated first, and a finished one completes again, rewards included. A Blocked
+     *                                  quest still refuses.
+     * @param Payload                   Extra details for whoever hears that the quest completed, and for whatever starts next.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload"))
     static void ResolveQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
@@ -336,8 +359,9 @@ public:
     
     /**
      * End a questline's current run and keep its history. Everything the run has in progress is torn down: objectives in
-     * play, steps waiting on a giver or a prerequisite, held advancement. Nothing wired to a Deactivated output fires, and
-     * observers hear a Deactivated event whose Source is Run Ended. What the run already did stays done - Started,
+     * play, steps waiting on a giver or a prerequisite, held advancement, and any outcome that Resolve Quest stored for
+     * later. Nothing wired to a Deactivated output fires, and observers hear a Deactivated event whose Source is Run
+     * Ended. What the run already did stays done - Started,
      * Completed, and its resolution history are untouched, so anything you derive from them (a level unlock, say) survives.
      *
      * For a questline that lives entirely inside one level: call this from that level's End Play, while the level's actors
@@ -359,8 +383,9 @@ public:
 
     /**
      * Capture all SimpleQuest runtime state into a snapshot ready to embed in your save. Records the quest facts,
-     * history, AND which questline graphs are in play - so Restore Quest State can rebuild everything without you
-     * listing assets. Embed the returned struct in your USaveGame and write it with Save Game to Slot.
+     * history, which questline graphs are in play, AND what is still waiting, such as an outcome that Resolve Quest
+     * stored - so Restore Quest State can rebuild everything without you listing assets. Embed the returned struct in
+     * your USaveGame and write it with Save Game to Slot.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Save Load", meta = (WorldContext = "WorldContext"))
     static FSimpleQuestSaveSnapshot CaptureQuestState(const UObject* WorldContext);
@@ -414,6 +439,9 @@ public:
      * timer, or an async callback all return control first - by then the next node is already live.
      * The usual shape is: hold on the completion event, start the audio, release in the audio's finished callback.
      * The hold is what makes that second yield safe.
+     *
+     * Resolve Quest gets past a hold if you check Force Forward Activation: what the quest it completes leads to starts
+     * at once. The hold stays on, and still delays everything else.
      *
      * SERVER-SIDE. In a networked game a client sees the completion only after the server has already advanced.
      */

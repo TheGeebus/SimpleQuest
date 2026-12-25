@@ -8,9 +8,9 @@
 #include "QuestResolutionRecord.generated.h"
 
 /**
- * Origin of a quest resolution: graph-driven (natural completion via ChainToNextNodes) or external
- * (USimpleQuestBlueprintLibrary::ResolveQuest, save-system rehydration). Carried on every FQuestResolutionEntry
- * so the rich-record history preserves audit info without separate WorldState marker facts. Mirrored on
+ * What completed the quest: the graph, or a call from outside it (USimpleQuestBlueprintLibrary::ResolveQuest). What the
+ * outcome is wired to happens either way. Carried on every FQuestResolutionEntry so the rich-record history
+ * preserves audit info without separate WorldState marker facts. Mirrored on
  * FQuestEndedEvent so live subscribers see the same audit info without a registry query.
  */
 UENUM(BlueprintType)
@@ -38,9 +38,9 @@ struct SIMPLEQUEST_API FQuestResolutionEntry
 	FGameplayTag OutcomeTag;
 
 	/**
-	 * The specific authored path the resolution fired through. Matches the source content node's output pin name
-	 * (the pin's PathIdentity). Used for path-keyed prereq queries via UQuestStateSubsystem::HasResolvedAtPath.
-	 * NAME_None for "resolve without specifying a path" calls (typically external API rehydration).
+	 * The specific authored path the resolution fired through. Matches the source content node's output pin name (the pin's PathIdentity).
+	 * Used for path-keyed prereq queries via UQuestStateSubsystem::HasResolvedAtPath. Resolve Quest and an Exit both use the outcome's own
+	 * path. NAME_None for a resolution without an outcome, and for a quest whose questline isn't loaded.
 	 */
 	UPROPERTY(BlueprintReadOnly, SaveGame)
 	FName PathIdentity = NAME_None;

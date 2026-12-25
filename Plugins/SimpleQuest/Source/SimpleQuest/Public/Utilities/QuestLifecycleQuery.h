@@ -74,10 +74,8 @@ namespace FQuestLifecycleQuery
     SIMPLEQUEST_API bool HasActiveLifecycle(const UWorldStateSubsystem* WS, FGameplayTag QuestTag);
 
     /**
-     * True if the quest is in a terminal state - Completed or Deactivated. Used by HandleResolveRequest's
-     * already-terminal guard. Note that Completed alone does NOT preclude re-entry (loopable quests stay
-     * Completed across iterations); the "is this re-resolve allowed?" check belongs at the resolution-request
-     * layer, not the activation layer.
+     * True if the quest is in a terminal state - Completed or Deactivated. This alone doesn't say that the quest is over: one that
+     * loops stays Completed while it runs again. Ask HasActiveLifecycle whether it is running now.
      */
 	SIMPLEQUEST_API bool IsTerminal(const UWorldStateSubsystem* WS, FGameplayTag QuestTag);
 

@@ -232,7 +232,7 @@ void UQuestGiverComponent::OnQuestDeactivatedEventReceived(FGameplayTag Channel,
 void UQuestGiverComponent::OnQuestEndedEventReceived(FGameplayTag Channel, const FQuestEndedEvent& Event)
 {
 	// Cleanup runs only while the quest is still in this Giver's tracked state - i.e. it left without going
-	// through the usual Started path (force-resolved while PendingGiver, or a save rehydrating an already-
+	// through the usual Started path (Resolve Quest completed it before it was given, or a save rehydrating an already-
 	// resolved quest). A started quest cleared its state in OnQuestStartedEventReceived; repeating it here
 	// would be a no-op on state but would double-fire OnGiveAvailabilityChanged.
 	if (!ActivatedQuestTags.HasTag(Channel) && !EnabledQuestTags.HasTag(Channel)) return;

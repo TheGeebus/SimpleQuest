@@ -522,6 +522,17 @@ and the rewards it earned are still paid.
   doesn't.** It reports progress each time, and at the threshold it completes
   as well. Objectives and the function's own description now say so.
 
+- **The docs now explain Resolve Quest.** Building your first progression has a
+  new section, Completing a quest yourself: what the call does to a quest that
+  is running, not activated yet, finished, or Blocked, and what Force Forward
+  Activation changes. The node itself now has a tooltip.
+
+- **The docs said a C++ subscription behaves the same as the Observe Quest
+  Lifecycle node. It doesn't.** The node tells a late listener what the quest
+  already did. `SubscribeToQuestEvent` only hears what is published after you
+  subscribe. Reacting to quest events now says so, and links to a new diagram
+  of a Step's lifecycle.
+
 ---
 
 ## [0.9.2] — 2026-11-25 — Level Changes and Game Resets

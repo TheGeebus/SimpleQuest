@@ -56,6 +56,22 @@ Quest state lives on the `GameInstance`, so progression carries across level cha
 
 If you need custom orchestration logic (analytics, save integration, bespoke activation gating), subclass `UQuestManagerSubsystem` and register your subclass under **Project Settings > Plugins > Simple Quest > QuestManagerClass**. The default native class works without configuration.
 
+### Completing a quest yourself
+
+Call **Resolve Quest** to complete a Step, a Quest, or a questline from your own code or Blueprints, for example when a cutscene wraps up a chapter. It completes with the outcome you pass, as if it had finished on its own: its rewards are granted, and what comes next starts.
+
+| The quest is                   | By default                                                                                            | With **Force Forward Activation** checked |
+|--------------------------------|-------------------------------------------------------------------------------------------------------|-------------------------------------------|
+| Running, or offered by a Giver | It completes now, or as soon as its prerequisites are met.                                            | It completes now.                         |
+| Not activated yet              | The outcome is stored. When something activates the quest, it completes with that outcome right away. | It is activated and completes now.        |
+| Already finished               | Nothing happens, and the log shows a Warning.                                                         | It completes again, rewards included.     |
+| Blocked                        | The call is refused. Clear the block first.                                                           | The call is refused, the same way.        |
+
+- **What was still running inside a Quest is ended first.** Every Step and Quest in it that is still active publishes `On Deactivated`, and nothing wired to its Deactivated output fires. A running Objective is told it was Interrupted, and so is the Objective of a running Step you complete this way.
+- **A stored outcome is part of your save.** It stays until the quest is activated, or until `End Questline Run` or `Reset Quest State` clears it. Calling Resolve Quest again replaces it.
+- **A hold still delays what comes next.** If `Hold Quest Advancement` is on for the quest, it completes and the hold keeps back what it leads to. Force Forward Activation goes through that hold.
+- **For a Linked Questline, you can pass the tag of the questline or of the node that places it.** If the questline is placed more than once, use the node's tag, because the questline's own tag doesn't say which one you mean.
+
 ## 5. Attach components to actors
 
 | Component                 | Attach to                      | Purpose                                                                                           |

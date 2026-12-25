@@ -11,18 +11,10 @@
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(Tag_Channel_QuestResolveRequest)
 
 /**
- * Publish on Tag_Channel_QuestResolveRequest to ask the manager to mark a quest Completed without exercising any
- * NextNodesByPath / NextNodesOnAnyOutcome chain. Forms the "manual lifecycle" trio with ActivateQuest and
- * DeactivateQuest, with designers polling prereqs and broadcasting outcomes themselves rather than driving completion
- * from a graph wire.
+ * Publish on Tag_Channel_QuestResolveRequest to complete a quest from outside the graph and run what its outcome is wired to. This is what
+ * USimpleQuestBlueprintLibrary::ResolveQuest publishes. Its comment says what happens to a quest that is running, finished, or not activated yet.
  *
- * bOverrideExisting (default false) guards against accidental double-broadcast: if the quest is already in a
- * terminal state (Completed or Deactivated), the manager skips with a warn-log. With true, the manager proceeds
- * additively: appends a new resolution entry to the quest's history; never RemoveFact's prior facts; never
- * overwrites prior records. OutcomeTag may be empty or invalid for "resolve without specifying an outcome."
- *
- * Context carries optional attribution (Instigator, CustomData, OriginTag, OriginChain) propagated into
- * FQuestEndedEvent.Payload when the resolution is applied.
+ * The manager handles the request before the publish returns. The history lists the completion with External as its source.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestResolveRequestEvent : public FQuestEventBase
@@ -35,13 +27,18 @@ struct SIMPLEQUEST_API FQuestResolveRequestEvent : public FQuestEventBase
 	FQuestResolveRequestEvent(FGameplayTag InQuestTag, FGameplayTag InOutcomeTag, bool bInForceForwardActivation, const FQuestEventPayload& InContext)
 		: FQuestEventBase(InQuestTag), OutcomeTag(InOutcomeTag), bForceForwardActivation(bInForceForwardActivation), Context(InContext) {}
 
+	/** The outcome the quest completes with. If it's empty, only what is wired to Any Outcome happens. */
 	UPROPERTY(BlueprintReadWrite)
 	FGameplayTag OutcomeTag;
 
+	/**
+	 * Complete the quest now, without waiting for prerequisites or a hold, even if it was never activated or has already finished. A Blocked
+	 * quest still refuses. If no loaded questline has the quest's tag, the outcome is recorded and FQuestEndedEvent goes out, but nothing starts.
+	 */
 	UPROPERTY(BlueprintReadWrite)
 	bool bForceForwardActivation = false;
 
-	/** Optional attribution payload. Empty default; manager propagates non-empty Context into FQuestEndedEvent.Payload. */
+	/** Optional details from the caller, passed on to FQuestEndedEvent.Payload and to whatever the outcome starts next. */
 	UPROPERTY(BlueprintReadWrite)
 	FQuestEventPayload Context;
 };

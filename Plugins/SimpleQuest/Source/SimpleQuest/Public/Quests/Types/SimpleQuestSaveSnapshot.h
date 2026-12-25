@@ -21,7 +21,9 @@
  *
  * Layers captured: WorldState facts (the primary state store) and the QSS resolution + entry history registries,
  * including each entry's ActivationParamsSnapshot. The parallel lookup indices (ResolvedOutcomesByQuest, etc.)
- * are NOT stored - they rebuild from the histories on apply.
+ * are NOT stored - they rebuild from the histories on apply. USimpleQuestBlueprintLibrary::CaptureQuestState adds what
+ * neither layer records: which graphs to rebuild, which quests are running, objective progress, and whatever is still
+ * waiting (an activation on its prerequisites, or an outcome on its quest).
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FSimpleQuestSaveSnapshot

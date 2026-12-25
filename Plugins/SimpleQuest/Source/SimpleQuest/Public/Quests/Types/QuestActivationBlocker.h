@@ -10,7 +10,7 @@
 /**
  * Reason a quest is not currently activatable / startable. One enum value per distinct cause; the structured
  * FQuestActivationBlocker carries the enum plus any contextual data (e.g., which prereq leaves are unsatisfied
- * for the PrereqUnmet case). Returned in arrays by UQuestManagerSubsystem::QueryQuestActivationBlockers and
+ * for the PrereqUnmet case). Returned in arrays by UQuestStateSubsystem::QueryQuestActivationBlockers and
  * FQuestGiveBlockedEvent so designer-side dialogue / UI can surface contextual refusal text.
  */
 UENUM(BlueprintType)

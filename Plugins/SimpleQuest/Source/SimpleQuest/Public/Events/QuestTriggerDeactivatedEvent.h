@@ -32,7 +32,7 @@ enum class EQuestTriggerEndReason : uint8
  *
  * Distinct from FQuestEndedEvent / FQuestDeactivatedEvent: those are the step's lifecycle transitions consumed by observers and
  * cascade routing; this event is the trigger-side wrap signal consumed by UQuestTriggerComponent's OnQuestTriggerDeactivated.
- * Manual publishes don't touch lifecycle state — they only notify the trigger audience.
+ * Manual publishes don't touch lifecycle state - they only notify the trigger audience.
  */
 USTRUCT(BlueprintType)
 struct FQuestTriggerDeactivatedEvent : public FQuestEventBase
@@ -52,7 +52,7 @@ struct FQuestTriggerDeactivatedEvent : public FQuestEventBase
 	UPROPERTY(BlueprintReadOnly)
 	FGameplayTag OutcomeTag;
 
-	/** Last trigger context that drove resolution — from the Step's CompletionContext for Completed, from caller for Manual. */
+	/** Last trigger context that drove resolution - from the Step's CompletionContext for Completed, from the caller for Resolve Quest and Manual. */
 	UPROPERTY(BlueprintReadOnly)
 	FQuestObjectiveTriggerContext FinalContext;
 };

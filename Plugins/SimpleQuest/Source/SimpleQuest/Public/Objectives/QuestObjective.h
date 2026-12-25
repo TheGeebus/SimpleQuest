@@ -182,9 +182,9 @@ public:
 	 * Step-facing entry point for tearing down the objective. Thin C++ forwarder to the protected
 	 * BlueprintNativeEvent OnObjectiveDeactivated. Same thunk-routing behavior as DispatchOnObjectiveActivated.
 	 *
-	 * Called by UQuestStep BOTH on the interruption path (DeactivateInternal: abandon, blocked, cascade-
-	 * deactivated) AND on the completion path (OnObjectiveComplete) before the step releases its reference
-	 * to the objective. Gives subclasses a symmetric hook to OnObjectiveActivated for unsubscribing from
+	 * Called by UQuestStep BOTH on the interruption path (InterruptObjective: the step was deactivated, its run
+	 * ended, or Resolve Quest completed it) AND on the completion path (OnObjectiveComplete), before the step releases
+	 * its reference to the objective. Gives subclasses a symmetric hook to OnObjectiveActivated for unsubscribing from
 	 * external event sources, releasing UI handles, stopping timers, etc.
 	 *
 	 * Does NOT fire on PIE-end / ResetTransientState, the objective is already GC'd at that point.
@@ -239,9 +239,9 @@ protected:
 	void OnObjectiveActivated(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime);
 
 	/**
-	 * Symmetric partner to OnObjectiveActivated. Fires whenever the owning step is releasing the
-	 * objective: both the interruption path (abandon, blocked, cascade-deactivated) AND the completion
-	 * path. Override to unsubscribe from external event sources, tear down UI handles, release timers, etc.
+	 * Symmetric partner to OnObjectiveActivated. Fires whenever the owning step is releasing the objective: when the objective
+	 * completes, AND when it is interrupted because the step was deactivated, its run ended, or Resolve Quest completed the step.
+	 * Override to unsubscribe from external event sources, tear down UI handles, release timers, etc.
 	 *
 	 * The objective is still live when this fires, and STAYS live for the rest of the frame, so work placed after a
 	 * Complete Objective node still reaches its listeners. The Step releases it at the end of the completing frame,

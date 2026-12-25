@@ -50,6 +50,10 @@ outcome until something does, and saves keep it. And ending a quest from
 inside one of its own events now really ends it: nothing more starts in it,
 and the rewards it earned are still paid.
 
+Blocking a Quest now blocks everything inside it, and unblocking it clears
+everything inside. A Blocked Quest doesn't complete until the block is
+cleared.
+
 ### Added
 
 - **The questline editor has the Blueprint editor's node layout commands.**
@@ -227,6 +231,31 @@ and the rewards it earned are still paid.
   Availability Changed event, and Get Quest Phase follow the same rule, and
   C++ can ask it directly with `FQuestLifecycleQuery::IsEnabled`. Clearing a
   block never replays a refused give; the player gives again.
+
+- **Blocking a Quest or a Linked Questline now blocks everything inside it.**
+  A block used to lock only the Quest itself: it couldn't start again, but
+  whatever was running inside went on. Now every Step and Quest in it is
+  Blocked too, at any depth, and each publishes its own BLOCKED. Clearing the
+  block clears everything inside, even a Step you had Blocked on its own. To
+  lock a Step in a way that survives that, give it a prerequisite. To reach
+  only the Quest you name, turn off the new Block Inner Graphs on Set Blocked
+  and Set Quest Blocked, or Unblock Inner Graphs on Clear Blocked and Clear
+  Quest Blocked. Both are on by default, in questlines you've already compiled
+  too. **This is a breaking change if you blocked a Quest and relied on what
+  is inside carrying on:** turn off Block Inner Graphs. That includes a Set
+  Blocked node inside the Quest it blocks, which now also blocks whatever
+  follows it.
+
+- **A Blocked Quest or questline no longer completes.** When something inside
+  reached its exit, it completed and started what comes next, block or not.
+  Now the completion waits, and goes through when the block is cleared. Saves
+  keep it. Deactivating the Quest or ending its questline's run drops it.
+
+- **A linked questline's own tag now works for blocking and deactivating.**
+  Set Quest Blocked, Clear Quest Blocked, Deactivate Quest, and the matching
+  graph nodes take it to mean the Linked Questline node that places it, as
+  Resolve Quest does. Before, they had no effect on a placed questline. If
+  several nodes place it, the call logs a Warning and does nothing.
 
 - **Resolve Quest on an active quest now runs the graph.** It used to record
   the outcome and publish COMPLETED, and nothing wired to that outcome
@@ -436,6 +465,23 @@ and the rewards it earned are still paid.
   was already running. It's now refused with Activation Failed, reason
   Blocked, as it already was without a Giver.
 
+- **A Quest waiting on its prerequisites no longer starts while Blocked.** If
+  they were met during the block, it started anyway. Now it starts once they
+  are met and the block is cleared, whichever comes last.
+
+- **Start Questline no longer starts a Blocked questline.** It's refused with
+  Activation Failed, reason Blocked, as a Blocked Quest already was. Clearing
+  the block doesn't start it; call Start Questline again.
+
+- **An event could be lost when one function listened for two event types.**
+  Two Subscribe Message Of Type nodes on the same tag, sharing one event, each
+  asked for a different type. For quest events, only the type subscribed first
+  ever arrived. The same could happen with one node on a tag and the other on
+  its parent, and with `SubscribeRawMessage` in C++. A subscription that
+  ignored an event for its type was counted as having received it. Now only a
+  call to your function counts. An event two matching subscriptions both hear
+  still arrives once.
+
 - **ACTIVATED no longer says a Step's prerequisites are met when they
   aren't.** A Step with no Giver starts whatever its prerequisites say, and
   they gate its progress or completion while it runs. But its ACTIVATED always
@@ -526,6 +572,17 @@ and the rewards it earned are still paid.
   new section, Completing a quest yourself: what the call does to a quest that
   is running, not activated yet, finished, or Blocked, and what Force Forward
   Activation changes. The node itself now has a tooltip.
+
+- **The docs now explain blocking.** Building your first progression has a new
+  section, Blocking a quest: what a block refuses, what happens when it
+  clears, and what it reaches inside a Quest.
+
+- **Seven more action nodes have tooltips:** Start Questline, Activate Quest,
+  Give Quest, Deactivate Quest, Set Quest Blocked, Clear Quest Blocked, and
+  Reset Quest Run State. Two descriptions of blocking were also wrong. The
+  graph menu said Set Blocked deactivates its targets, which it does only with
+  Also Deactivate on, and On Blocked's description on Observe Quest Lifecycle
+  said it always comes with On Deactivated.
 
 - **The docs said a C++ subscription behaves the same as the Observe Quest
   Lifecycle node. It doesn't.** The node tells a late listener what the quest

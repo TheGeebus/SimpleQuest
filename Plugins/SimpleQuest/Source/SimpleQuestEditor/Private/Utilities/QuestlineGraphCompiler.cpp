@@ -1476,6 +1476,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
     		USetBlockedNode* Inst = NewObject<USetBlockedNode>(RootGraph);
     		Inst->TargetQuestTags = BlockNode->TargetQuestTags;
     		Inst->bAlsoDeactivateTargets = BlockNode->bAlsoDeactivateTargets;
+    		Inst->bBlockInnerGraphs = BlockNode->bBlockInnerGraphs;
     		Inst->AuthoredNodeGuid = BlockNode->QuestGuid;
     		Instance = Inst;
     	}
@@ -1483,6 +1484,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
     	{
     		UClearBlockedNode* Inst = NewObject<UClearBlockedNode>(RootGraph);
     		Inst->TargetQuestTags = ClearBlockNode->TargetQuestTags;
+    		Inst->bUnblockInnerGraphs = ClearBlockNode->bUnblockInnerGraphs;
     		Inst->AuthoredNodeGuid = ClearBlockNode->QuestGuid;
     		Instance = Inst;
     	}

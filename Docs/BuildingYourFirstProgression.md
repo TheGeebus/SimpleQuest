@@ -72,6 +72,22 @@ Call **Resolve Quest** to complete a Step, a Quest, or a questline from your own
 - **A hold still delays what comes next.** If `Hold Quest Advancement` is on for the quest, it completes and the hold keeps back what it leads to. Force Forward Activation goes through that hold.
 - **For a Linked Questline, you can pass the tag of the questline or of the node that places it.** If the questline is placed more than once, use the node's tag, because the questline's own tag doesn't say which one you mean.
 
+### Blocking a quest
+
+Block a Step, a Quest, or a questline to lock it, for example when the player sides with a rival faction. Use the **Set Blocked** and **Clear Blocked** nodes in a graph, or call **Set Quest Blocked** and **Clear Quest Blocked** from your own code or Blueprints.
+
+| The quest is                   | While it is Blocked                                                 | When the block is cleared                            |
+|--------------------------------|---------------------------------------------------------------------|------------------------------------------------------|
+| Not activated yet              | It can't start: `On Activation Failed`. A Giver can still offer it. | Nothing starts by itself. Activate it again.         |
+| A Quest awaiting prerequisites | It keeps waiting, even if they are met.                             | It starts, once they are met.                        |
+| Offered by a Giver             | The offer stays, and every give is refused with `On Give Blocked`.  | It can be given again, if its prerequisites are met. |
+| Running                        | It stays running, but it can't progress or complete.                | It carries on from where it was.                     |
+
+- **Blocking a Quest blocks everything inside it,** at any depth, and unblocking it clears everything inside, even a Step you blocked on its own. To reach only the Quest you name, turn off **Block Inner Graphs** or **Unblock Inner Graphs**. If you need a lock on a Step that survives this, give the Step a prerequisite instead.
+- **With Block Inner Graphs off, what is already running inside goes on.** If it reaches the Quest's exit, the Quest completes once the block is cleared. Turn it off for a Set Blocked node that sits inside the Quest it blocks, or what follows the node is blocked too.
+- **What a block refuses isn't tried again.** To pause what a quest leads to and then let it go on, use `Hold Quest Advancement`. To end a quest instead of locking it, use `Deactivate Quest`, or check **Also Deactivate** to do both.
+- **For a Linked Questline, the tags work as they do for Resolve Quest above.** Pass the questline's tag or the node's, but only the node's if the questline is placed more than once.
+
 ## 5. Attach components to actors
 
 | Component                 | Attach to                      | Purpose                                                                                           |

@@ -27,13 +27,8 @@ private:
 	TSharedRef<SWidget> CreatePinContentArea();
 	void OnTargetTagsChanged(const FGameplayTagContainer& NewTags);
 
-	/**
-	 * Returns a SetBlocked-specific "Also Deactivate Targets" checkbox row, or SNullWidget for any other utility
-	 * node type. The checkbox edits UQuestlineNode_SetBlocked::bAlsoDeactivateTargets in place; only that one
-	 * utility subclass surfaces the toggle.
-	 */
-	TSharedRef<SWidget> CreateAlsoDeactivateToggleWidget();
-	void OnAlsoDeactivateChanged(ECheckBoxState NewState);
+	/** The checkboxes on Set Blocked and Clear Blocked, which edit the node's settings in place. SNullWidget for any other utility node type. */
+	TSharedRef<SWidget> CreateTogglesWidget();
 
 	/**
 	 * Returns an asset picker for the StartQuestline graph reference, or SNullWidget for any other utility

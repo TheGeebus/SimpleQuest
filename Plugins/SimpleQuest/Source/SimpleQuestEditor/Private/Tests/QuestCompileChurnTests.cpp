@@ -6,8 +6,12 @@
 #include "EdGraph/EdGraph.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Misc/AutomationTest.h"
+#include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
+#include "Nodes/Utility/QuestlineNode_SetBlocked.h"
+#include "Quests/ClearBlockedNode.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/QuestNodeBase.h"
+#include "Quests/SetBlockedNode.h"
 #include "Serialization/ArchiveObjectCrc32.h"
 #include "Tests/QuestGraphFixture.h"
 #include "UObject/Package.h"
@@ -156,6 +160,53 @@ bool FQuestCompile_CompiledNodeCarriesDisplayPayload::RunTest(const FString& Par
 	// Without this the loop above passes vacuously on an empty map, which is the failure mode the whole test exists for.
 	TestTrue(TEXT("At least one compiled node was checked"), Checked > 0);
 
+	return true;
+}
+
+/** The checkboxes on Set Blocked and Clear Blocked reach the nodes that run, whichever way they are set. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_BlockNodesKeepInnerGraphs, "SimpleQuest.Compile.BlockNodesKeepInnerGraphs", QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_BlockNodesKeepInnerGraphs::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+
+	FCompileFixture Fixture(TEXT("/Temp/QuestCompileBlockNodes"));
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	UEdGraph* EdGraph = Fixture.Graph->QuestlineEdGraph;
+	UQuestlineNode_SetBlocked* SetBlocked = NewObject<UQuestlineNode_SetBlocked>(EdGraph, NAME_None, RF_Transactional);
+	UQuestlineNode_ClearBlocked* ClearBlocked = NewObject<UQuestlineNode_ClearBlocked>(EdGraph, NAME_None, RF_Transactional);
+	for (UEdGraphNode* Node : TArray<UEdGraphNode*>{ SetBlocked, ClearBlocked })
+	{
+		Node->CreateNewGuid();
+		Node->AllocateDefaultPins();
+		EdGraph->AddNode(Node, false, false);
+	}
+
+	// The runtime nodes keep their settings to themselves, so read them the way the engine saves them.
+	const auto Compiled = [this, &Fixture](const UClass* NodeClass, const TCHAR* Setting) -> TOptional<bool>
+	{
+		const FBoolProperty* Property = FindFProperty<FBoolProperty>(NodeClass, Setting);
+		if (!TestNotNull(*FString::Printf(TEXT("%s has %s"), *NodeClass->GetName(), Setting), Property)) return {};
+		for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Fixture.Graph->GetCompiledNodes())
+		{
+			if (Pair.Value && Pair.Value->IsA(NodeClass)) return Property->GetPropertyValue_InContainer(Pair.Value);
+		}
+		return {};
+	};
+	for (const bool bInnerGraphs : { true, false })
+	{
+		if (!bInnerGraphs)
+		{
+			SetBlocked->bBlockInnerGraphs = false;
+			ClearBlocked->bUnblockInnerGraphs = false;
+		}
+		if (!TestTrue(TEXT("Compile succeeds"), Compile(Fixture.Graph))) return false;
+		const TCHAR* Which = bInnerGraphs ? TEXT("as placed") : TEXT("switched off");
+		TestTrue(*FString::Printf(TEXT("Block Inner Graphs, %s, is the same on the compiled node"), Which),
+			Compiled(USetBlockedNode::StaticClass(), TEXT("bBlockInnerGraphs")) == bInnerGraphs);
+		TestTrue(*FString::Printf(TEXT("Unblock Inner Graphs, %s, is the same on the compiled node"), Which),
+			Compiled(UClearBlockedNode::StaticClass(), TEXT("bUnblockInnerGraphs")) == bInnerGraphs);
+	}
 	return true;
 }
 

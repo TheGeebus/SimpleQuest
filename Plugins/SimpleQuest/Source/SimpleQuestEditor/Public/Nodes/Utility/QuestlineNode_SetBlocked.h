@@ -36,4 +36,12 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category="Blocked", meta=(DisplayName="Also Deactivate Targets"))
 	bool bAlsoDeactivateTargets = false;
+
+	/**
+	 * Also block every Step and Quest inside each target, at any depth. When false, what is already running inside goes on, but the
+	 * target can't start again, and it doesn't complete until the block is cleared. If this node sits inside a Quest that it blocks,
+	 * what follows it in that Quest is blocked too. Makes no difference for a Step.
+	 */
+	UPROPERTY(EditAnywhere, Category="Blocked", meta=(DisplayName="Block Inner Graphs"))
+	bool bBlockInnerGraphs = true;
 };

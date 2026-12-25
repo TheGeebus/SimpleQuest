@@ -131,6 +131,16 @@ public:
 	template <typename TNode>
 	static void SetGroup(TNode* Node, const FGameplayTag GroupTag) { Node->GroupTag = GroupTag; }
 
+	/** What Set Blocked and Clear Blocked nodes act on, and whether they reach inside it. */
+	template <typename TNode>
+	static void AddTarget(TNode* Node, const FGameplayTag QuestTag) { Node->TargetQuestTags.AddTag(QuestTag); }
+	static void SetInnerGraphs(UQuestStepGateTestSetBlocked* Node, const bool bInnerGraphs)   { Node->bBlockInnerGraphs = bInnerGraphs; }
+	static void SetInnerGraphs(UQuestStepGateTestClearBlocked* Node, const bool bInnerGraphs) { Node->bUnblockInnerGraphs = bInnerGraphs; }
+
+	/** The ID a save finds this node by when it was still waiting. The same in the game that saves and in the one that loads. */
+	template <typename TNode>
+	static void SetSaveId(TNode* Node, const FGuid& Id) { Node->QuestContentGuid = Id; }
+
 	/** Has the questline grant this reward when it completes with this outcome. */
 	static void AddQuestlineReward(UQuestlineGraph* Graph, const FGameplayTag Outcome, UQuestRewardBase* Reward)
 	{
@@ -486,6 +496,22 @@ namespace QuestStepGateTest
 			ListenByName(QuestTags);
 		}
 
+		/** Records BLOCKED, UNBLOCKED, ENABLED, and DISABLED for each of these, by name and each tag alone, as ListenByName does. */
+		void ListenToBlocks(const TArray<FGameplayTag>& QuestTags)
+		{
+			for (const FGameplayTag& QuestTag : QuestTags)
+			{
+				Signals->SubscribeMessage<FQuestBlockedEvent>(QuestTag, Listener.Get(), &UQuestStepGateTestListener::OnNamedBlocked,
+					FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestUnblockedEvent>(QuestTag, Listener.Get(), &UQuestStepGateTestListener::OnNamedUnblocked,
+					FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestEnabledEvent>(QuestTag, Listener.Get(), &UQuestStepGateTestListener::OnNamedEnabled,
+					FSignalRoutingDefaults::ExactOnly);
+				Signals->SubscribeMessage<FQuestDisabledEvent>(QuestTag, Listener.Get(), &UQuestStepGateTestListener::OnNamedDisabled,
+					FSignalRoutingDefaults::ExactOnly);
+			}
+		}
+
 		/** Starts a Step or a Quest the way Activate Quest does - a request on the bus - and checks it went Live. */
 		bool StartLive(FAutomationTestBase& Test, const UQuestNodeBase* Node)
 		{
@@ -559,13 +585,15 @@ namespace QuestStepGateTest
 			Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(Tag, FQuestObjectiveActivationParams()));
 		}
 		void FireTrigger(const FGameplayTag Tag) { Signals->PublishMessage(Tag, FQuestTriggerFiredEvent(nullptr)); }
-		void Block(const FGameplayTag Tag)
+		void Block(const FGameplayTag Tag, const bool bInnerGraphs = true, const bool bAlsoDeactivate = false)
 		{
-			Signals->PublishMessage(Tag_Channel_QuestBlockRequest, FQuestBlockRequestEvent(Tag, EDeactivationSource::External));
+			Signals->PublishMessage(Tag_Channel_QuestBlockRequest,
+				FQuestBlockRequestEvent(Tag, EDeactivationSource::External, FQuestEventPayload(), bAlsoDeactivate, bInnerGraphs));
 		}
-		void ClearBlock(const FGameplayTag Tag)
+		void ClearBlock(const FGameplayTag Tag, const bool bInnerGraphs = true)
 		{
-			Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest, FQuestClearBlockRequestEvent(Tag, EDeactivationSource::External));
+			Signals->PublishMessage(Tag_Channel_QuestClearBlockRequest,
+				FQuestClearBlockRequestEvent(Tag, EDeactivationSource::External, FQuestEventPayload(), bInnerGraphs));
 		}
 		void Deactivate(const FGameplayTag Tag)
 		{
@@ -4439,6 +4467,515 @@ bool FQuestStepGate_ResolveQuestInLessCommonCases::RunTest(const FString& Parame
 		TestFalse(TEXT("a questline resolved without an outcome: Gated is still Live"), F.IsLive(TAG_StepGate_Gated));
 		TestEqual(TEXT("a questline resolved without an outcome: times its reward for Done was granted"), Reward->TimesGranted, 0);
 	}
+	return true;
+}
+
+/**
+ * Blocking a Quest blocks every Step and Quest inside it, at any depth, and unblocking it clears them all, even a Step that was Blocked on
+ * its own. Each of the two calls can be told to leave the inside alone. The Blueprint functions and the two utility nodes pass that along.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockReachesInsideAQuest,
+	"SimpleQuest.StepGate.BlockReachesInsideAQuest", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockReachesInsideAQuest::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	/** Which of these are Blocked, so that one check says all of it. */
+	const auto Blocked = [](const FChapterFixture& F)
+	{
+		TArray<FString> Names;
+		if (F.IsBlocked(TAG_StepGate_Chapter)) { Names.Add(TEXT("Chapter")); }
+		if (F.IsBlocked(TAG_StepGate_Inner))   { Names.Add(TEXT("Inner")); }
+		if (F.IsBlocked(TAG_StepGate_Nested))  { Names.Add(TEXT("Nested")); }
+		if (F.IsBlocked(TAG_StepGate_Deep))    { Names.Add(TEXT("Deep")); }
+		if (F.IsBlocked(TAG_StepGate_Source))  { Names.Add(TEXT("Source")); }
+		return FString::Join(Names, TEXT(", "));
+	};
+	const FString Everything = TEXT("Chapter, Inner, Nested, Deep");
+
+	{
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.ListenToBlocks({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+
+		F.Block(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after blocking Chapter"), Blocked(F), Everything);
+		for (const TCHAR* Each : { TEXT("Chapter Blocked"), TEXT("Inner Blocked"), TEXT("Nested Blocked"), TEXT("Deep Blocked") })
+		{
+			TestEqual(*FString::Printf(TEXT("times subscribers heard '%s'"), Each), F.Listener->Count(Each), 1);
+		}
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after unblocking Chapter"), Blocked(F), FString());
+		for (const TCHAR* Each : { TEXT("Chapter Unblocked"), TEXT("Inner Unblocked"), TEXT("Nested Unblocked"), TEXT("Deep Unblocked") })
+		{
+			TestEqual(*FString::Printf(TEXT("times subscribers heard '%s'"), Each), F.Listener->Count(Each), 1);
+		}
+	}
+	{
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.Block(TAG_StepGate_Chapter, false);
+		TestEqual(TEXT("Blocked after blocking only Chapter"), Blocked(F), FString(TEXT("Chapter")));
+
+		// Chapter is Blocked already, and blocking it again still reaches inside.
+		F.Block(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after blocking Chapter again, inside included"), Blocked(F), Everything);
+		F.ClearBlock(TAG_StepGate_Chapter, false);
+		TestEqual(TEXT("Blocked after unblocking only Chapter"), Blocked(F), FString(TEXT("Inner, Nested, Deep")));
+
+		// And the same the other way: Chapter isn't Blocked any more, and unblocking it still reaches inside.
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after unblocking Chapter again, inside included"), Blocked(F), FString());
+	}
+	{
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.Block(TAG_StepGate_Deep);
+		F.ListenToBlocks({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+		F.Block(TAG_StepGate_Chapter);
+		TestEqual(TEXT("times subscribers heard BLOCKED for Deep, which was Blocked already"), F.Listener->Count(TEXT("Deep Blocked")), 0);
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after blocking Deep on its own, then blocking and unblocking Chapter"), Blocked(F), FString());
+	}
+	{
+		// What a designer uses: the Blueprint functions, then the two nodes in a graph.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestSetBlocked* SetBlocked = nullptr;
+		UQuestStepGateTestClearBlocked* ClearBlocked = nullptr;
+		FQuestStepGateTestAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, SetBlocked));
+		FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, ClearBlocked));
+		F.Register();
+
+		const UWorld* World = F.World.GetTestWorld();
+		USimpleQuestBlueprintLibrary::SetQuestBlocked(World, TAG_StepGate_Chapter, FQuestEventPayload(), false, false);
+		TestEqual(TEXT("Blocked after Set Quest Blocked without Block Inner Graphs"), Blocked(F), FString(TEXT("Chapter")));
+		USimpleQuestBlueprintLibrary::SetQuestBlocked(World, TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after Set Quest Blocked as it comes"), Blocked(F), Everything);
+		USimpleQuestBlueprintLibrary::ClearQuestBlocked(World, TAG_StepGate_Chapter, FQuestEventPayload(), false);
+		TestEqual(TEXT("Blocked after Clear Quest Blocked without Unblock Inner Graphs"), Blocked(F), FString(TEXT("Inner, Nested, Deep")));
+		USimpleQuestBlueprintLibrary::ClearQuestBlocked(World, TAG_StepGate_Chapter);
+		TestEqual(TEXT("Blocked after Clear Quest Blocked as it comes"), Blocked(F), FString());
+
+		for (const bool bInnerGraphs : { true, false })
+		{
+			const TCHAR* Which = bInnerGraphs ? TEXT("as it comes") : TEXT("with the checkbox off");
+			if (!bInnerGraphs)
+			{
+				FQuestStepGateTestAccess::SetInnerGraphs(SetBlocked, false);
+				FQuestStepGateTestAccess::SetInnerGraphs(ClearBlocked, false);
+			}
+			FQuestStepGateTestAccess::AddTarget(SetBlocked, TAG_StepGate_Chapter);
+			FQuestStepGateTestAccess::AddTarget(ClearBlocked, TAG_StepGate_Chapter);
+
+			F.Resolve(TAG_StepGate_Source, TAG_StepGate_Done, true);
+			TestEqual(*FString::Printf(TEXT("Blocked after a Set Blocked node, %s"), Which), Blocked(F),
+				bInnerGraphs ? Everything : FString(TEXT("Chapter")));
+			if (!bInnerGraphs) { F.Block(TAG_StepGate_Chapter); }
+			F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, true);
+			TestEqual(*FString::Printf(TEXT("Blocked after a Clear Blocked node, %s"), Which), Blocked(F),
+				bInnerGraphs ? FString() : FString(TEXT("Inner, Nested, Deep")));
+		}
+	}
+	return true;
+}
+
+/**
+ * Blocking or unblocking a Quest is one change, not one per Step. A subscriber to the first BLOCKED already finds everything Blocked, and a
+ * subscriber to the first UNBLOCKED finds everything clear. Anything the block was holding back goes on only after the last UNBLOCKED, so
+ * what comes next inside the Quest starts instead of refusing. Undoing the call from inside one of its events holds.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockingAQuestIsOneChange,
+	"SimpleQuest.StepGate.BlockingAQuestIsOneChange", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockingAQuestIsOneChange::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		// Inner has finished and waits for the door. Then Chapter is Blocked, and the door opens.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		FQuestStepGateTestAccess::Prerequisites(F.Inner).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FQuestStepGateTestAccess::WireOutcome(F.Inner, TAG_StepGate_Done, TAG_StepGate_Nested);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter) || !F.CompleteObjective(*this, F.Inner)) return false;
+		F.ListenToBlocks({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+		F.FollowByName({ TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+
+		bool bDeepWasBlocked = false;
+		F.Listener->Answers.Add(TEXT("Chapter Blocked"), [&]() { bDeepWasBlocked = F.IsBlocked(TAG_StepGate_Deep); });
+		F.Block(TAG_StepGate_Chapter);
+		TestTrue(TEXT("Deep is Blocked by the time Chapter's BLOCKED arrives"), bDeepWasBlocked);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestFalse(TEXT("Inner completed while Chapter was Blocked"), F.IsCompleted(TAG_StepGate_Inner));
+
+		bool bDeepWasClear = false;
+		F.Listener->Answers.Add(TEXT("Chapter Unblocked"), [&]() { bDeepWasClear = !F.IsBlocked(TAG_StepGate_Deep); });
+		F.Listener->Sequence.Reset();
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestTrue(TEXT("Deep is clear by the time Chapter's UNBLOCKED arrives"), bDeepWasClear);
+		TestTrue(TEXT("Inner completed once Chapter was unblocked"), F.IsCompleted(TAG_StepGate_Inner));
+		TestTrue(TEXT("Deep, which comes next, went Live"), F.IsLive(TAG_StepGate_Deep));
+		const int32 LastUnblocked = F.Listener->Sequence.FindLastByPredicate([](const FString& Each) { return Each.EndsWith(TEXT("Unblocked")); });
+		TestTrue(TEXT("Inner completed after the last UNBLOCKED"), LastUnblocked != INDEX_NONE
+			&& F.Listener->Sequence.IndexOfByKey(TEXT("Inner Ended")) > LastUnblocked);
+	}
+	{
+		// Undone from inside: no BLOCKED for what isn't Blocked any more, and no UNBLOCKED for what is Blocked again.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.ListenToBlocks({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+		F.Listener->Answers.Add(TEXT("Chapter Blocked"), [&]() { F.ClearBlock(TAG_StepGate_Chapter); });
+		F.Block(TAG_StepGate_Chapter);
+		TestFalse(TEXT("unblocked from Chapter's BLOCKED: Deep is Blocked"), F.IsBlocked(TAG_StepGate_Deep));
+		TestEqual(TEXT("unblocked from Chapter's BLOCKED: times subscribers heard BLOCKED for Deep"), F.Listener->Count(TEXT("Deep Blocked")), 0);
+
+		F.Block(TAG_StepGate_Chapter);
+		F.Listener->Sequence.Reset();
+		F.Listener->Answers.Add(TEXT("Chapter Unblocked"), [&]() { F.Block(TAG_StepGate_Chapter); });
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestTrue(TEXT("blocked from Chapter's UNBLOCKED: Deep is Blocked"), F.IsBlocked(TAG_StepGate_Deep));
+		TestEqual(TEXT("blocked from Chapter's UNBLOCKED: times subscribers heard UNBLOCKED for Deep"), F.Listener->Count(TEXT("Deep Unblocked")), 0);
+	}
+	{
+		// An offer inside Chapter closes and opens with it.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.Offer(TAG_StepGate_Inner);
+		F.ListenToBlocks({ TAG_StepGate_Inner });
+		if (!TestTrue(TEXT("an offer: Inner is Enabled before the block"), F.IsEnabled(TAG_StepGate_Inner))) return false;
+
+		F.Block(TAG_StepGate_Chapter);
+		AddExpectedMessagePlain(TEXT("refused - "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		F.Give(TAG_StepGate_Inner);
+		TestFalse(TEXT("an offer: Inner went Live when given while Chapter was Blocked"), F.IsLive(TAG_StepGate_Inner));
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestEqual(TEXT("an offer: what Inner's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Inner Blocked, Inner Disabled, Inner Unblocked, Inner Enabled")));
+		F.Give(TAG_StepGate_Inner);
+		TestTrue(TEXT("an offer: Inner went Live when given after the block was cleared"), F.IsLive(TAG_StepGate_Inner));
+	}
+	{
+		// Also Deactivate ends Chapter as well as blocking it and what is inside it.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		F.ListenToBlocks({ TAG_StepGate_Chapter });
+		F.ListenByName({ TAG_StepGate_Chapter });
+		F.Block(TAG_StepGate_Chapter, true, true);
+		TestTrue(TEXT("Also Deactivate: Inner is Blocked"), F.IsBlocked(TAG_StepGate_Inner));
+		TestEqual(TEXT("Also Deactivate: what Chapter's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Blocked, Chapter Deactivated")));
+	}
+	return true;
+}
+
+/**
+ * A linked questline's own tag stands for the node that places it, for Block, Clear, and Deactivate too, while it is placed only once. Placed
+ * twice, it doesn't say which, so nothing happens and the log says so. Blocked before anything that places it is loaded, the block moves
+ * to the placement when that loads.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_BlockByALinkedQuestlinesTag,
+	"SimpleQuest.StepGate.BlockByALinkedQuestlinesTag", QuestStepGateTest::Flags)
+bool FQuestStepGate_BlockByALinkedQuestlinesTag::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.ListenByName({ TAG_StepGate_Chapter });
+
+		F.Block(TAG_StepGate_Linked);
+		TestTrue(TEXT("Chapter, the placement, is Blocked"), F.IsBlocked(TAG_StepGate_Chapter));
+		TestTrue(TEXT("Inner, inside it, is Blocked"), F.IsBlocked(TAG_StepGate_Inner));
+		TestTrue(TEXT("the linked questline's own tag reads Blocked"), F.IsBlocked(TAG_StepGate_Linked));
+		F.ClearBlock(TAG_StepGate_Linked);
+		TestFalse(TEXT("Chapter is Blocked after the clear"), F.IsBlocked(TAG_StepGate_Chapter));
+		TestFalse(TEXT("Inner is Blocked after the clear"), F.IsBlocked(TAG_StepGate_Inner));
+		TestFalse(TEXT("the linked questline's own tag reads Blocked after the clear"), F.IsBlocked(TAG_StepGate_Linked));
+
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		F.Deactivate(TAG_StepGate_Linked);
+		TestEqual(TEXT("DEACTIVATED events for Chapter"), F.Listener->Count(TEXT("Chapter Deactivated")), 1);
+	}
+	{
+		AddExpectedMessagePlain(TEXT("Use the tag of the placement"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 4);
+
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Nested, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+
+		// The first Warning comes from here: Blocked before it was loaded, and it turns out to be placed twice.
+		F.Block(TAG_StepGate_Linked);
+		F.Register();
+		TestFalse(TEXT("placed twice, Blocked before it was loaded: Chapter is Blocked"), F.IsBlocked(TAG_StepGate_Chapter));
+		TestFalse(TEXT("placed twice, Blocked before it was loaded: its own tag still reads Blocked"), F.IsBlocked(TAG_StepGate_Linked));
+
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		F.Block(TAG_StepGate_Linked);
+		TestFalse(TEXT("placed twice: Chapter is Blocked"), F.IsBlocked(TAG_StepGate_Chapter));
+		TestFalse(TEXT("placed twice: Nested is Blocked"), F.IsBlocked(TAG_StepGate_Nested));
+		F.Block(TAG_StepGate_Chapter);
+		F.ClearBlock(TAG_StepGate_Linked);
+		TestTrue(TEXT("placed twice: Chapter is still Blocked after a clear on the questline's tag"), F.IsBlocked(TAG_StepGate_Chapter));
+		F.Deactivate(TAG_StepGate_Linked);
+		TestTrue(TEXT("placed twice: Inner is still Live"), F.IsLive(TAG_StepGate_Inner));
+	}
+	{
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Block(TAG_StepGate_Linked);
+		F.Register();
+		TestTrue(TEXT("Blocked before it was loaded: Chapter is Blocked once it is"), F.IsBlocked(TAG_StepGate_Chapter));
+		F.RequestActivation(TAG_StepGate_Chapter);
+		TestFalse(TEXT("Blocked before it was loaded: Chapter started"), F.IsStarted(TAG_StepGate_Chapter));
+
+		// Loading it again, as every level that uses it does, leaves the block as it was, so one clear is still enough.
+		F.Register();
+		F.ClearBlock(TAG_StepGate_Linked);
+		TestFalse(TEXT("Blocked before it was loaded: Chapter is Blocked after one clear"), F.IsBlocked(TAG_StepGate_Chapter));
+		TestFalse(TEXT("Blocked before it was loaded: its own tag reads Blocked after one clear"), F.IsBlocked(TAG_StepGate_Linked));
+		F.StartLive(*this, F.Chapter);
+	}
+	return true;
+}
+
+/**
+ * Blocking a questline that runs on its own blocks everything in it. A Blocked one refuses to start, loaded or not, and says why. Clearing the
+ * block doesn't start it: that takes another Start Questline, which completes it at once if Resolve Quest had stored an outcome.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ABlockedQuestlineDoesNotStart,
+	"SimpleQuest.StepGate.ABlockedQuestlineDoesNotStart", QuestStepGateTest::Flags)
+bool FQuestStepGate_ABlockedQuestlineDoesNotStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bLoaded : { true, false })
+	{
+		const TCHAR* Which = bLoaded ? TEXT("loaded") : TEXT("not loaded yet");
+		const auto Label = [Which](const TCHAR* Claim) { return FString::Printf(TEXT("%s: %s"), Which, Claim); };
+
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		F.Signals->SubscribeMessage<FQuestActivationFailedEvent>(TAG_StepGate_Questline, F.Listener.Get(),
+			&UQuestStepGateTestListener::OnActivationFailed, FSignalRoutingDefaults::ExactOnly);
+		if (bLoaded) { F.Register(); }
+
+		F.Block(TAG_StepGate_Questline);
+		TestTrue(*Label(TEXT("the questline is Blocked")), F.IsBlocked(TAG_StepGate_Questline));
+		TestEqual(*Label(TEXT("Gated, inside it, is Blocked")), F.IsBlocked(TAG_StepGate_Gated), bLoaded);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		TestFalse(*Label(TEXT("the questline started while Blocked")), F.IsStarted(TAG_StepGate_Questline));
+		TestFalse(*Label(TEXT("Gated started while its questline was Blocked")), F.IsStarted(TAG_StepGate_Gated));
+		TestEqual(*Label(TEXT("ACTIVATION FAILED events that name the block")),
+			F.Listener->ActivationFailuresFor(EQuestActivationBlocker::Blocked), 1);
+
+		F.ClearBlock(TAG_StepGate_Questline);
+		TestFalse(*Label(TEXT("the questline started when the block was cleared")), F.IsStarted(TAG_StepGate_Questline));
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		TestTrue(*Label(TEXT("Gated went Live when the questline was started again")), F.IsLive(TAG_StepGate_Gated));
+
+		F.Block(TAG_StepGate_Questline);
+		TestTrue(*Label(TEXT("running: Gated is Blocked")), F.IsBlocked(TAG_StepGate_Gated));
+		TestTrue(*Label(TEXT("running: Gated is still Live")), F.IsLive(TAG_StepGate_Gated));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		F.Resolve(TAG_StepGate_Questline, TAG_StepGate_Done);
+		F.Block(TAG_StepGate_Questline);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		TestFalse(TEXT("with a stored outcome: the questline completed while Blocked"), F.IsCompleted(TAG_StepGate_Questline));
+		F.ClearBlock(TAG_StepGate_Questline);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		TestTrue(TEXT("with a stored outcome: the questline completed with it once it started"),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Questline, TAG_StepGate_Done));
+	}
+	return true;
+}
+
+/**
+ * A Blocked Quest doesn't complete. If something inside it reaches its exit anyway, because the block didn't reach inside or came at that very
+ * moment, the Quest completes once the block is cleared, and what comes next starts then. The same goes for a linked questline and for one
+ * that runs on its own. Ending the Quest in the meantime calls the completion off.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ABlockedQuestCompletesOnceCleared,
+	"SimpleQuest.StepGate.ABlockedQuestCompletesOnceCleared", QuestStepGateTest::Flags)
+bool FQuestStepGate_ABlockedQuestCompletesOnceCleared::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	/** Chapter holds Inner, whose outcome is wired to Chapter's exit, and Chapter leads to Source. */
+	const auto SetUp = [this](FChapterFixture& F, const bool bLinked)
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FQuestStepGateTestAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, TAG_StepGate_Source);
+		if (bLinked)
+		{
+			FQuestStepGateTestAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+			FQuestStepGateTestAccess::WireQuestlineExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Linked);
+		}
+		return true;
+	};
+
+	for (const bool bLinked : { false, true })
+	{
+		for (const bool bFromInside : { false, true })
+		{
+			const FString Case = FString::Printf(TEXT("%s, Blocked %s: "), bLinked ? TEXT("a Linked Questline") : TEXT("a Quest"),
+				bFromInside ? TEXT("from Inner's COMPLETED") : TEXT("without its inner graph"));
+
+			FChapterFixture F;
+			if (!SetUp(F, bLinked)) return false;
+			F.Register();
+			F.ListenByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+			if (!F.StartLive(*this, F.Chapter)) return false;
+			if (bFromInside) { F.Listener->Answers.Add(TEXT("Inner Ended"), [&]() { F.Block(TAG_StepGate_Chapter); }); }
+			else { F.Block(TAG_StepGate_Chapter, false); }
+
+			if (!F.CompleteObjective(*this, F.Inner)) return false;
+			TestTrue(*(Case + TEXT("Inner completed")), F.IsCompleted(TAG_StepGate_Inner));
+			TestFalse(*(Case + TEXT("Chapter completed while Blocked")), F.IsCompleted(TAG_StepGate_Chapter));
+			TestFalse(*(Case + TEXT("the linked questline completed while Blocked")), F.IsCompleted(TAG_StepGate_Linked));
+			TestFalse(*(Case + TEXT("Source went Live while Chapter was Blocked")), F.IsLive(TAG_StepGate_Source));
+
+			F.ClearBlock(TAG_StepGate_Chapter);
+			TestTrue(*(Case + TEXT("Chapter completed with its outcome once the block was cleared")),
+				F.QuestState->HasResolvedWith(TAG_StepGate_Chapter, TAG_StepGate_Done));
+			TestEqual(*(Case + TEXT("the linked questline completed with it")),
+				F.QuestState->HasResolvedWith(TAG_StepGate_Linked, TAG_StepGate_Done), bLinked);
+			TestTrue(*(Case + TEXT("Source went Live then")), F.IsLive(TAG_StepGate_Source));
+			TestEqual(*(Case + TEXT("what subscribers heard, in order")), F.Listener->SequenceText(), FString(TEXT("Inner Ended, Chapter Ended")));
+		}
+	}
+	for (const bool bEnded : { false, true })
+	{
+		const FString Case = bEnded ? TEXT("a questline on its own, whose run was ended: ") : TEXT("a questline on its own: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FQuestStepGateTestAccess::WireQuestlineExit(F.Gated, TAG_StepGate_Done, TAG_StepGate_Questline);
+		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
+		F.Block(TAG_StepGate_Questline, false);
+		if (!F.CompleteObjective(*this, F.Gated)) return false;
+		TestTrue(*(Case + TEXT("Gated completed")), F.IsCompleted(TAG_StepGate_Gated));
+		TestFalse(*(Case + TEXT("it completed while Blocked")), F.IsCompleted(TAG_StepGate_Questline));
+
+		if (bEnded) { FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get()); }
+		TestEqual(*(Case + TEXT("its completion still waits")), F.IsHolding(TAG_StepGate_Questline), !bEnded);
+		F.ClearBlock(TAG_StepGate_Questline);
+		TestEqual(*(Case + TEXT("it completed once the block was cleared")), F.IsCompleted(TAG_StepGate_Questline), !bEnded);
+	}
+	{
+		FChapterFixture F;
+		if (!SetUp(F, false)) return false;
+		F.Register();
+		F.ListenByName({ TAG_StepGate_Chapter });
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		F.Block(TAG_StepGate_Chapter, false);
+		if (!F.CompleteObjective(*this, F.Inner)) return false;
+		F.Deactivate(TAG_StepGate_Chapter);
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestEqual(TEXT("deactivated while it waited: what Chapter's subscribers heard"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Deactivated")));
+		TestFalse(TEXT("deactivated while it waited: Source went Live"), F.IsLive(TAG_StepGate_Source));
+	}
+	{
+		// Saved while it waits, and cleared after the load.
+		FSimpleQuestSaveSnapshot Save;
+		{
+			FChapterFixture F;
+			if (!SetUp(F, false)) return false;
+			F.Register();
+			if (!F.StartLive(*this, F.Chapter)) return false;
+			F.Block(TAG_StepGate_Chapter, false);
+			if (!F.CompleteObjective(*this, F.Inner)) return false;
+			Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+		}
+		FChapterFixture F;
+		if (!SetUp(F, false)) return false;
+		USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+		F.Restore();
+		TestFalse(TEXT("across a save: Chapter completed before the block was cleared"), F.IsCompleted(TAG_StepGate_Chapter));
+		F.ClearBlock(TAG_StepGate_Chapter);
+		TestTrue(TEXT("across a save: Chapter completed with its outcome once the block was cleared"),
+			F.QuestState->HasResolvedWith(TAG_StepGate_Chapter, TAG_StepGate_Done));
+		TestTrue(TEXT("across a save: Source went Live"), F.IsLive(TAG_StepGate_Source));
+	}
+	return true;
+}
+
+/**
+ * A Quest that was already waiting for its prerequisites when it was Blocked waits out the block too. It starts once both are out of the way,
+ * whichever goes first, and also if the game was saved and loaded in between.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AWaitingQuestWaitsOutTheBlock,
+	"SimpleQuest.StepGate.AWaitingQuestWaitsOutTheBlock", QuestStepGateTest::Flags)
+bool FQuestStepGate_AWaitingQuestWaitsOutTheBlock::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	const auto SetUp = [this](FChapterFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		FQuestStepGateTestAccess::Prerequisites(F.Nested).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FQuestStepGateTestAccess::SetSaveId(F.Nested, FGuid(0, 0, 0, 1));
+		return true;
+	};
+	for (const bool bDoorFirst : { true, false })
+	{
+		const FString Case = bDoorFirst ? TEXT("the door opens first: ") : TEXT("the block is cleared first: ");
+		FChapterFixture F;
+		if (!SetUp(F)) return false;
+		F.Register();
+		F.RequestActivation(TAG_StepGate_Nested);
+		if (!TestTrue(*(Case + TEXT("Nested waits for the door")), F.Nested->IsAwaitingPrerequisite())) return false;
+		F.Block(TAG_StepGate_Nested);
+		if (bDoorFirst) { F.WorldState->AddFact(TAG_StepGate_DoorOpen); } else { F.ClearBlock(TAG_StepGate_Nested); }
+		TestFalse(*(Case + TEXT("Nested started with the other still in the way")), F.IsStarted(TAG_StepGate_Nested));
+		if (bDoorFirst) { F.ClearBlock(TAG_StepGate_Nested); } else { F.WorldState->AddFact(TAG_StepGate_DoorOpen); }
+		TestTrue(*(Case + TEXT("Deep, inside Nested, went Live once both were out of the way")), F.IsLive(TAG_StepGate_Deep));
+	}
+
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FChapterFixture F;
+		if (!SetUp(F)) return false;
+		F.Register();
+		F.RequestActivation(TAG_StepGate_Nested);
+		F.Block(TAG_StepGate_Nested);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+	}
+	FChapterFixture F;
+	if (!SetUp(F)) return false;
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	TestFalse(TEXT("across a save: Nested started by loading while it was Blocked"), F.IsStarted(TAG_StepGate_Nested));
+	F.ClearBlock(TAG_StepGate_Nested);
+	TestTrue(TEXT("across a save: Deep, inside Nested, went Live once the block was cleared"), F.IsLive(TAG_StepGate_Deep));
 	return true;
 }
 

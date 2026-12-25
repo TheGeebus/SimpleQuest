@@ -23,8 +23,10 @@
 #include "Objectives/QuestObjective.h"
 #include "Quests/ActivationGroupListenerNode.h"
 #include "Quests/ActivationGroupSetterNode.h"
+#include "Quests/ClearBlockedNode.h"
 #include "Quests/PrereqGateNode.h"
 #include "Quests/QuestNodeBase.h"
+#include "Quests/SetBlockedNode.h"
 #include "Rewards/QuestRewardBase.h"
 #include "QuestStepGateTestTypes.generated.h"
 
@@ -155,6 +157,23 @@ class UQuestStepGateTestGroupListener : public UActivationGroupListenerNode
 	friend class FQuestStepGateTestAccess;
 };
 
+/** The shipped Set Blocked and Clear Blocked nodes, opened up the same way. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestSetBlocked : public USetBlockedNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestClearBlocked : public UClearBlockedNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
 /** A reward that only counts how often it is granted. */
 UCLASS(HideDropdown, NotBlueprintable)
 class UQuestStepGateTestReward : public UQuestRewardBase
@@ -225,6 +244,10 @@ public:
 	void OnNamedActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)     { Hear(NameOf(Channel) + TEXT(" Activated")); }
 	void OnNamedStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)         { Hear(NameOf(Channel) + TEXT(" Started")); }
 	void OnNamedDeactivated(FGameplayTag Channel, const FQuestDeactivatedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Deactivated")); }
+	void OnNamedBlocked(FGameplayTag Channel, const FQuestBlockedEvent& Event)         { Hear(NameOf(Channel) + TEXT(" Blocked")); }
+	void OnNamedUnblocked(FGameplayTag Channel, const FQuestUnblockedEvent& Event)     { Hear(NameOf(Channel) + TEXT(" Unblocked")); }
+	void OnNamedEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)         { Hear(NameOf(Channel) + TEXT(" Enabled")); }
+	void OnNamedDisabled(FGameplayTag Channel, const FQuestDisabledEvent& Event)       { Hear(NameOf(Channel) + TEXT(" Disabled")); }
 	void OnNamedEnded(FGameplayTag Channel, const FQuestEndedEvent& Event)
 	{
 		Completions.Add(Event);

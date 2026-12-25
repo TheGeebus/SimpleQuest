@@ -544,16 +544,30 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
         NewlyRegistered,
         SkippedAlreadyRegistered);
 
-    // Resolve Quest may have been given a linked questline's own tag before anything that places it was loaded. Now that tag has a placement to
-    // stand for. If it has several, the outcome is dropped, and ResolvePlacedQuestline says so.
+    // Resolve Quest or Set Quest Blocked may have been given a linked questline's own tag before anything that places it was loaded. Now that
+    // tag has a placement to stand for. If it has several, the outcome or the block is dropped, and ResolvePlacedQuestline says so.
     for (const auto& Pair : Graph->GetCompiledNodes())
     {
-        FQuestDeferredCompletion Completion;
         const FGameplayTag IdentityTag = Pair.Value ? Pair.Value->GetLinkedInnerIdentityTag() : FGameplayTag();
-        if (!StoredOutcomes.RemoveAndCopyValue(IdentityTag, Completion)) continue;
+        if (!IdentityTag.IsValid()) continue;
+
+        FQuestDeferredCompletion Completion;
+        const bool bStored = StoredOutcomes.RemoveAndCopyValue(IdentityTag, Completion);
+
+        // The questline's own tag also reads Blocked while one of its placements is. That block already has its placement.
+        const TArray<FGameplayTag>* Placements = QuestStateSubsystem ? QuestStateSubsystem->PlacementsByIdentity.Find(IdentityTag) : nullptr;
+        const auto IsPlacementBlocked = [this](const FGameplayTag& Placement) { return FQuestLifecycleQuery::IsBlocked(WorldState, Placement); };
+        const bool bBlocked = FQuestLifecycleQuery::IsBlocked(WorldState, IdentityTag)
+            && !(Placements && Placements->ContainsByPredicate(IsPlacementBlocked));
+        if (!bStored && !bBlocked) continue;
 
         const FGameplayTag PlacementTag = ResolvePlacedQuestline(IdentityTag);
-        if (PlacementTag.IsValid()) StoredOutcomes.Add(PlacementTag, Completion);
+        if (bStored && PlacementTag.IsValid()) StoredOutcomes.Add(PlacementTag, Completion);
+        if (bBlocked)
+        {
+            RemoveStateFactAcrossPerspectives(IdentityTag, EQuestStateLeaf::Blocked);
+            AddStateFactAcrossPerspectives(PlacementTag, EQuestStateLeaf::Blocked);
+        }
     }
 
     // Reachability walk: identify listener-graphs reachable from this graph's outward setters and async-load them.
@@ -901,6 +915,26 @@ TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherNodesInside(const FGamepla
     return Inside;
 }
 
+TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherEverythingInside(const FGameplayTag QuestTag) const
+{
+    return LoadedNodeInstances.Contains(QuestTag.GetTagName())
+        ? GatherNodesInside(QuestTag)
+        : GatherRegisteredNodes(LiveGraphsByIdentity.FindRef(QuestTag).Get());
+}
+
+TArray<FGameplayTag> UQuestManagerSubsystem::GatherBlockTargets(const FGameplayTag QuestTag, const bool bInnerGraphs) const
+{
+    TArray<FGameplayTag> Targets{ QuestTag };
+    if (!bInnerGraphs) return Targets;
+
+    // A utility node has no tag, so nothing can Block it. What it leads to is Blocked, and that is what refuses.
+    for (const UQuestNodeBase* Node : GatherEverythingInside(QuestTag))
+    {
+        if (const FGameplayTag NodeTag = Node->GetContextualTag(); NodeTag.IsValid()) Targets.AddUnique(NodeTag);
+    }
+    return Targets;
+}
+
 void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
 {
     if (!Graph) return;
@@ -1159,6 +1193,7 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
     }
     for (const FGameplayTag& IdentityTag : IdentityTags)
     {
+        DropDeferredCompletion(IdentityTag);
         UnfinishedRuns.Remove(IdentityTag);
         StoredOutcomes.Remove(IdentityTag);
     }
@@ -1367,6 +1402,26 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
             TEXT("ActivateQuestlineGraph: cycle detected - graph '%s' is already inside an activation cascade. ")
             TEXT("Skipping to break the loop. Likely a self-referencing Start Questline node or a multi-graph cycle (e.g., A→B→A)."),
             *Graph->GetName());
+        return;
+    }
+
+    // *** A BLOCKED QUESTLINE REFUSES ITS START, *** as a Blocked Quest refuses its activation, and clearing the block doesn't replay it.
+    // The questline can be Blocked before it is loaded, when nothing inside it exists to be Blocked, so its own tag is what is asked.
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, QuestlineTag))
+    {
+        UE_LOG(LogSimpleQuestActivation, Log,
+            TEXT("ActivateQuestlineGraph: '%s' refused - it is Blocked. Clear the block, then start it again."), *QuestlineTag.ToString());
+
+        FQuestEventPayload Payload;
+        Payload.NodeInfo.QuestTag = QuestlineTag;
+        Payload.Instigator = Params.Instigator;
+        Payload.CustomData = Params.CustomData;
+        if (QuestStateSubsystem) QuestStateSubsystem->RecordActivationRefusal(QuestlineTag, EQuestActivationBlocker::Blocked, QuestNow());
+        if (QuestSignalSubsystem)
+        {
+            QuestSignalSubsystem->PublishMessage<FQuestActivationFailedEvent>(QuestlineTag,
+                FQuestActivationFailedEvent(QuestlineTag, QuestlineTag.GetTagName(), EQuestActivationBlocker::Blocked, Payload));
+        }
         return;
     }
 
@@ -1867,14 +1922,14 @@ void UQuestManagerSubsystem::HandleOnNodeCompleted(UQuestNodeBase* Node, FGamepl
     // A held completion writes nothing yet: the Completed fact and the COMPLETED event both go out from ChainToNextNodes,
     // which runs when TryFireDeferredCompletion releases it - on a prerequisite leaf change, a released advancement hold,
     // or the block being cleared. Only a Step's objective brings a completion here. A Quest completes through its exits.
-    if (const TCHAR* HoldReason = GetCompletionHoldReason(Step))
+    if (const TCHAR* HoldReason = Step ? GetCompletionHoldReason(Step->GetContextualTag()) : nullptr)
     {
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleOnNodeCompleted: '%s' - %s, holding the completion (%s)"),
             *Node->GetContextualTag().ToString(), HoldReason, *UEnum::GetValueAsString(Step->GetPrerequisiteGateMode()));
         FQuestDeferredCompletion Completion;
         Completion.OutcomeTag = OutcomeTag;
         Completion.PathIdentity = PathIdentity;
-        DeferChainToNextNodes(Step, Completion);
+        DeferChainToNextNodes(Step->GetContextualTag(), Completion);
         return;
     }
 
@@ -2073,10 +2128,10 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
 
     // Resolve Quest was called before the quest was active, and nothing holds that outcome back now. The quest goes from ACTIVATED straight to
     // COMPLETED and never starts. If a Step's prerequisites are unmet, it starts as usual and the outcome waits for them.
-    const auto CompletesAtOnce = [this, Node, NodeTag]()
+    const auto CompletesAtOnce = [this, NodeTag]()
     {
         const FQuestDeferredCompletion* Stored = StoredOutcomes.Find(NodeTag);
-        return Stored && (Stored->bForced || !GetCompletionHoldReason(Node));
+        return Stored && (Stored->bForced || !GetCompletionHoldReason(NodeTag));
     };
 
     // Then this run was never offered, so ACTIVATED still has to go out below, even if a Giver gave the quest in an earlier one.
@@ -3418,7 +3473,8 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
     // Pass-through: no Live/PendingGiver lifecycle of our own to interrupt, but still relay the teardown to
     // wired-downstream nodes. No fact write, no FQuestDeactivatedEvent, no activate-on-deactivation - an inactive
     // node forwards the cascade without claiming a transition it never made.
-    if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag))
+    // A Blocked Quest whose exit was reached is still active, even with nothing left running inside it: it completes once it's unblocked.
+    if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag) && !DeferredCompletions.Contains(QuestTag))
     {
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("SetQuestDeactivated: '%s' not active - forwarding deactivate cascade only (pass-through)"), *QuestTag.ToString());
         // A run ending relays nothing: its teardown reaches every node of the run itself.
@@ -3845,29 +3901,36 @@ void UQuestManagerSubsystem::HandleBlockRequest(FGameplayTag Channel, const FQue
 {
     // Resolve input to canonical so the Blocked fact is written at the perspective queries alias-walk to find.
     // Without this, an alias-form input writes State.<alias>.Blocked which no query touches, and the quest
-    // appears unblocked everywhere despite the request succeeding.
-    const FGameplayTag QuestTag = ResolveSingleCanonicalForMutation(Event.GetQuestTag());
+    // appears unblocked everywhere despite the request succeeding. A linked questline's own tag stands for its placement.
+    const FGameplayTag QuestTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (!QuestTag.IsValid() || !WorldState) return;
 
-    // Block-side: idempotency guard at canonical perspective. Symmetric with the already-deactivated guard in
-    // SetQuestDeactivated. Spamming a block request on an already-blocked quest would otherwise bump the
-    // WorldState ref-count without reflecting a genuine state transition. Also gates FQuestBlockedEvent
-    // broadcast so already-blocked re-applications stay silent at the event layer.
-    if (FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag))
+    // *** EVERY BLOCK IS WRITTEN BEFORE ANY OF THEM IS PUBLISHED. *** A subscriber to the first BLOCKED then finds everything Blocked. One
+    // that is Blocked already is left alone: writing the fact twice would take two clears to undo, and BLOCKED says that something changed.
+    TArray<FGameplayTag> NewlyBlocked;
+    for (const FGameplayTag& Target : GatherBlockTargets(QuestTag, Event.bBlockInnerGraphs))
     {
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleBlockRequest: '%s' skipped - already blocked"), *QuestTag.ToString());
+        if (FQuestLifecycleQuery::IsBlocked(WorldState, Target))
+        {
+            UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleBlockRequest: '%s' skipped - already blocked"), *Target.ToString());
+            continue;
+        }
+        AddStateFactAcrossPerspectives(Target, EQuestStateLeaf::Blocked);
+        NewlyBlocked.Add(Target);
     }
-    else
+
+    for (const FGameplayTag& Target : NewlyBlocked)
     {
-        AddStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Blocked);
-        FQuestPublish::OnAllTagsForRequest(QuestSignalSubsystem, QuestTag, LoadedNodeInstances, FQuestBlockedEvent(QuestTag, Event.Source, Event.Context));
+        if (!FQuestLifecycleQuery::IsBlocked(WorldState, Target)) continue;   // a subscriber to an earlier BLOCKED has cleared this one
+
+        FQuestPublish::OnAllTagsForRequest(QuestSignalSubsystem, Target, LoadedNodeInstances, FQuestBlockedEvent(Target, Event.Source, Event.Context));
 
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleBlockRequest: '%s' - Blocked fact added, FQuestBlockedEvent published (source=%s)"),
-            *QuestTag.ToString(),
+            *Target.ToString(),
             Event.Source == EDeactivationSource::External ? TEXT("External") : TEXT("Internal"));
 
         // An offered quest can't be given while Blocked, so it stops being Enabled. Subscribers hear BLOCKED, then DISABLED.
-        ReevaluateEnablementWatch(QuestTag);
+        ReevaluateEnablementWatch(Target);
     }
 
     // Deactivate-side: independent of block-idempotency outcome. Matches USetBlockedNode's "publish both events;
@@ -3885,41 +3948,56 @@ void UQuestManagerSubsystem::HandleBlockRequest(FGameplayTag Channel, const FQue
 
 void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const FQuestClearBlockRequestEvent& Event)
 {
-    // Resolve input to canonical so the Blocked-fact clear lands at the perspective the write went to.
-    const FGameplayTag QuestTag = ResolveSingleCanonicalForMutation(Event.GetQuestTag());
+    // Resolve input to canonical so the Blocked-fact clear lands at the perspective the write went to. A linked questline's own tag
+    // stands for its placement.
+    const FGameplayTag QuestTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (!QuestTag.IsValid() || !WorldState) return;
 
-    // Symmetric with the already-blocked guard in HandleBlockRequest. Also gates FQuestUnblockedEvent broadcast
-    // so clear-on-already-unblocked stays silent at the event layer.
-    if (!FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag))
-    {
-        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleClearBlockRequest: '%s' skipped - not currently blocked"), *QuestTag.ToString());
-        return;
-    }
-
-    RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Blocked);
+    // *** EVERY BLOCK IS CLEARED BEFORE ANYTHING REACTS TO IT. *** Clearing one Step can complete it on the spot, and what comes next
+    // starts right then. If that were still Blocked, it would refuse for good, because Block never defers. One that isn't Blocked is
+    // left alone, but what is inside a Quest is cleared even if the Quest itself was open.
     // Deactivated intentionally not cleared: the target's Activate input clears it on re-entry.
+    TArray<FGameplayTag> NewlyCleared;
+    for (const FGameplayTag& Target : GatherBlockTargets(QuestTag, Event.bUnblockInnerGraphs))
+    {
+        if (!FQuestLifecycleQuery::IsBlocked(WorldState, Target))
+        {
+            UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("HandleClearBlockRequest: '%s' skipped - not currently blocked"), *Target.ToString());
+            continue;
+        }
+        RemoveStateFactAcrossPerspectives(Target, EQuestStateLeaf::Blocked);
+        NewlyCleared.Add(Target);
+    }
 
     // Multi-channel publish - mirrors HandleBlockRequest's OnAllTagsForRequest path so subscribers on any
     // perspective of this Step (ContextualTag or any AssetScopedAliasTag) receive one callback via the
     // bus's per-subscriber dedupe. Without this, an observer subscribed via one perspective misses unblock
     // events published on a sibling perspective's canonical.
-    FQuestPublish::OnAllTagsForRequest(QuestSignalSubsystem, QuestTag, LoadedNodeInstances, FQuestUnblockedEvent(QuestTag, Event.Source, Event.Context));
+    for (const FGameplayTag& Target : NewlyCleared)
+    {
+        if (FQuestLifecycleQuery::IsBlocked(WorldState, Target)) continue;   // a subscriber to an earlier UNBLOCKED has Blocked this one again
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleClearBlockRequest: '%s' - Blocked fact cleared, FQuestUnblockedEvent published (source=%s)"),
-        *QuestTag.ToString(),
-        Event.Source == EDeactivationSource::External ? TEXT("External") : TEXT("Internal"));
+        FQuestPublish::OnAllTagsForRequest(QuestSignalSubsystem, Target, LoadedNodeInstances, FQuestUnblockedEvent(Target, Event.Source, Event.Context));
 
-    // The block may have been the last thing between an offered quest and its give, and no leaf event is coming to say so.
-    // After the Unblocked publish above, so subscribers hear UNBLOCKED before ENABLED. Publishes nothing for a running Step: a
-    // block never changes whether prerequisites are met.
-    ReevaluateEnablementWatch(QuestTag);
+        UE_LOG(LogSimpleQuestActivation, Log, TEXT("HandleClearBlockRequest: '%s' - Blocked fact cleared, FQuestUnblockedEvent published (source=%s)"),
+            *Target.ToString(),
+            Event.Source == EDeactivationSource::External ? TEXT("External") : TEXT("Internal"));
+    }
 
-    // A completion that was waiting on prerequisites when the Step was Blocked waits out the block as well. Its prerequisites
-    // may have been met since, and no leaf event is coming to wake it. Try it now, after the Unblocked publish above, so
-    // subscribers hear UNBLOCKED before COMPLETED. QuestTag is canonical, the key the hold was stored under; it completes only
-    // if its prerequisites hold too, and returns at once if nothing is held.
-    TryFireDeferredCompletion(QuestTag);
+    // Now whatever the block was the last thing holding back, which nothing else is coming to wake. Each of these checks the block again
+    // for itself, so it doesn't matter if a subscriber above has Blocked something.
+    for (const FGameplayTag& Target : NewlyCleared)
+    {
+        // An offered quest can be given again: ENABLED. Publishes nothing for a running Step, whose prerequisites a block never changes.
+        ReevaluateEnablementWatch(Target);
+
+        // A Quest whose prerequisites were met while it was Blocked starts now.
+        UQuestNodeBase* Node = LoadedNodeInstances.FindRef(Target.GetTagName());
+        if (Node && Node->IsAwaitingPrerequisite()) Node->TryActivateDeferred();
+    }
+
+    // A completion that had already been accepted goes through, if its prerequisites hold too.
+    if (!NewlyCleared.IsEmpty()) TryFireAllDeferredCompletions();
 }
 
 void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQuestResolveRequestEvent& Event)
@@ -4074,7 +4152,7 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
     UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());   // null for a questline that was started on its own
     UQuestStep* Step = Cast<UQuestStep>(Node);
 
-    const TCHAR* HoldReason = Completion.bForced ? nullptr : GetCompletionHoldReason(Node);
+    const TCHAR* HoldReason = Completion.bForced ? nullptr : GetCompletionHoldReason(QuestTag);
     if (!HoldReason)
     {
         UE_LOG(LogSimpleQuestActivation, Log, TEXT("ResolveActiveQuest: '%s' completing now with outcome='%s' (forced=%d)"),
@@ -4088,8 +4166,8 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("ResolveActiveQuest: '%s' - %s, holding the completion with outcome='%s'"),
         *QuestTag.ToString(), HoldReason, *Completion.OutcomeTag.ToString());
 
-    // The completion is accepted, so a Step's objective has no more work to do, as when it finishes with prerequisites unmet. A Quest
-    // is only ever held here while it waits for its Giver, so nothing inside it is running.
+    // The completion is accepted, so a Step's objective has no more work to do, as when it finishes with prerequisites unmet. A Quest is
+    // held here while it waits for its Giver, when nothing inside it is running, or after a load, when it was Blocked at its exit.
     if (Step)
     {
         Step->InterruptObjective();
@@ -4098,7 +4176,7 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
 
     // Replaces any completion it already holds. Asked again straight away, because that cleanup can also be what meets the
     // prerequisites.
-    DeferChainToNextNodes(Node, Completion);
+    DeferChainToNextNodes(QuestTag, Completion);
     TryFireDeferredCompletion(QuestTag);
 }
 
@@ -4157,6 +4235,18 @@ void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, co
     // Gone before the quest ends, or a completion it was holding would complete it a second time once its prerequisites are met.
     DropDeferredCompletion(QuestTag);
 
+    FQuestDeferredCompletion Completion;
+    Completion.OutcomeTag = OutcomeTag;
+    Completion.Source = EQuestResolutionSource::External;
+    Completion.bForced = bForced;
+    Completion.CallerParams = CallerParams;
+    CompleteNow(QuestTag, Completion, Since);
+}
+
+void UQuestManagerSubsystem::CompleteNow(const FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion, const int32 Since)
+{
+    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+
     // The questline that a Linked Questline places completes with it, and first, as it does when one of that questline's own exits
     // is reached. A questline that was started on its own has no node, so this is all of its completion.
     const FGameplayTag IdentityTag = Node ? Node->GetLinkedInnerIdentityTag() : QuestTag;
@@ -4164,23 +4254,21 @@ void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, co
     {
         FQuestGraphResolution Resolution;
         Resolution.GraphTag = IdentityTag;
-        Resolution.OutcomeTag = OutcomeTag;
-        PublishGraphResolutions({ Resolution }, EQuestResolutionSource::External, CallerParams);
+        Resolution.OutcomeTag = Completion.OutcomeTag;
+        PublishGraphResolutions({ Resolution }, Completion.Source, Completion.CallerParams);
     }
 
     if (Node && !RunEndedSince(Since, Node))
     {
-        const TGuardValue<FName> HoldGuard(ForcedThroughHolds, bForced ? Node->GetContextualTag().GetTagName() : FName());
-        ChainToNextNodes(Node, OutcomeTag, NAME_None, MintCascadeEventID(Node), CallerParams, EQuestResolutionSource::External);
+        const TGuardValue<FName> HoldGuard(ForcedThroughHolds, Completion.bForced ? Node->GetContextualTag().GetTagName() : FName());
+        ChainToNextNodes(Node, Completion.OutcomeTag, Completion.PathIdentity, MintCascadeEventID(Node), Completion.CallerParams, Completion.Source);
     }
 }
 
 void UQuestManagerSubsystem::EndEverythingInside(const FGameplayTag QuestTag)
 {
     UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
-    const TArray<UQuestNodeBase*> Inside = Node
-        ? GatherNodesInside(QuestTag)
-        : GatherRegisteredNodes(LiveGraphsByIdentity.FindRef(QuestTag).Get());
+    const TArray<UQuestNodeBase*> Inside = GatherEverythingInside(QuestTag);
 
     // The Quest counts as being ended too, so nothing inside can complete it through an exit or start it again in the meantime.
     // EndLifecycles does the same for everything inside.
@@ -4485,23 +4573,25 @@ void UQuestManagerSubsystem::CheckClassObjectives(FGameplayTag Channel, const FI
     }
 }
 
-void UQuestManagerSubsystem::DeferChainToNextNodes(UQuestNodeBase* Node, const FQuestDeferredCompletion& Completion)
+void UQuestManagerSubsystem::DeferChainToNextNodes(const FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion)
 {
-    const FGameplayTag QuestTag = Node->GetContextualTag();
     DropDeferredCompletion(QuestTag);   // the newest completion wins, and the prerequisites are listened to once
     DeferredCompletions.Add(QuestTag, Completion);
 
     // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, and the one-way overload never hears it.
     // A completion held by the block alone has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
     TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(QuestTag);
-    FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
-        Node->PrerequisiteExpression,
-        this,
-        &UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded,
-        &UQuestManagerSubsystem::OnDeferredCompletionPrereqRemoved,
-        &UQuestManagerSubsystem::OnDeferredCompletionPrereqResolutionRecorded,
-        &UQuestManagerSubsystem::OnDeferredCompletionPrereqEntryRecorded,
-        Handles);
+    if (const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName()))
+    {
+        FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
+            Node->PrerequisiteExpression,
+            this,
+            &UQuestManagerSubsystem::OnDeferredCompletionPrereqAdded,
+            &UQuestManagerSubsystem::OnDeferredCompletionPrereqRemoved,
+            &UQuestManagerSubsystem::OnDeferredCompletionPrereqResolutionRecorded,
+            &UQuestManagerSubsystem::OnDeferredCompletionPrereqEntryRecorded,
+            Handles);
+    }
 
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("DeferChainToNextNodes: '%s' outcome='%s' path='%s' source=%s - subscribed to %d prereq channel(s)"),
         *QuestTag.ToString(),
@@ -4553,20 +4643,19 @@ void UQuestManagerSubsystem::TryFireAllDeferredCompletions()
     }
 }
 
-const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const UQuestNodeBase* Node) const
+const TCHAR* UQuestManagerSubsystem::GetCompletionHoldReason(const FGameplayTag QuestTag) const
 {
-    if (!Node) return nullptr;
-    const FGameplayTag QuestTag = Node->GetContextualTag();
-
     // *** BLOCKED MEANS NO PROGRESS, COMPLETION INCLUDED. *** A Blocked Step's objective is refused before it can complete
     // (AllowStepProgress), and so is Resolve Quest, so this is about a completion that was already accepted: one that was waiting
-    // on prerequisites when the quest was Blocked. Whatever asked for it won't ask again, so it waits out the block too. Checked
-    // first so the log names the block, which only ClearBlocked lifts, rather than a prerequisite that may already be met.
+    // on prerequisites when the quest was Blocked, or a Quest whose exit was reached. Whatever asked for it won't ask again, so it
+    // waits out the block too. Checked first so the log names the block, which only ClearBlocked lifts, rather than a prerequisite
+    // that may already be met.
     if (FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag)) return TEXT("it is Blocked");
 
     // A Step's prerequisites hold its completion for as long as it runs. A Quest's only decide whether it starts, so once it has
-    // started they hold nothing.
-    if (!Node->IsStepNode() && !FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag)) return nullptr;
+    // started they hold nothing. A questline that was started on its own has no node, and no prerequisites.
+    const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    if (!Node || (!Node->IsStepNode() && !FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag))) return nullptr;
 
     return GetPrerequisiteHoldReason(*Node);
 }
@@ -4593,12 +4682,9 @@ void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag QuestTag)
     // it, finds nothing to copy, and runs ChainToNextNodes with an empty outcome for a quest that already ended.
     if (!DeferredCompletions.Contains(QuestTag)) return;
 
-    UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
-    if (!Node) return;
-
-    // The same question that was asked when it was held. A leaf change or a released hold wakes every held completion, so most
-    // wakes end here with this one still held.
-    if (const TCHAR* HoldReason = GetCompletionHoldReason(Node))
+    // The same question that was asked when it was held. A leaf change, a released hold, or a cleared block wakes every held completion,
+    // so most wakes end here with this one still held.
+    if (const TCHAR* HoldReason = GetCompletionHoldReason(QuestTag))
     {
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("TryFireDeferredCompletion: '%s' - still holding: %s"), *QuestTag.ToString(), HoldReason);
         return;
@@ -4616,7 +4702,7 @@ void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag QuestTag)
     }
 
     // The event ID is minted now, not when the objective finished, because now is when the player sees the Step complete.
-    ChainToNextNodes(Node, Completion.OutcomeTag, Completion.PathIdentity, MintCascadeEventID(Node));
+    CompleteNow(QuestTag, Completion, EndingsSoFar);
 }
 
 void UQuestManagerSubsystem::HandleGiverRegisteredEvent(FGameplayTag Channel, const FQuestGiverRegisteredEvent& Event)
@@ -4639,8 +4725,9 @@ void UQuestManagerSubsystem::HandleNodeDeactivationRequest(FGameplayTag Channel,
 {
     // Resolve input to canonical so SetQuestDeactivated's IsActiveLifecycle / fact-write paths target the
     // perspective state facts were actually written under. BP callers (DeactivateQuest helper) may pass any
-    // perspective form; state lives at the canonical ContextualTag of the underlying instance.
-    const FGameplayTag CanonicalTag = ResolveSingleCanonicalForMutation(Event.GetQuestTag());
+    // perspective form; state lives at the canonical ContextualTag of the underlying instance. A linked questline's own tag stands for
+    // its placement.
+    const FGameplayTag CanonicalTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (CanonicalTag.IsValid()) SetQuestDeactivated(CanonicalTag, Event.Source, Event.Context);
 }
 
@@ -4968,13 +5055,41 @@ void UQuestManagerSubsystem::ReachExits(const UQuestNodeBase* Node, const int32 
     for (const FQuestGraphResolution& Exit : Questlines)
     {
         if (RunEndedSince(Since, Node)) return;
-        PublishGraphResolutions({ Exit }, EQuestResolutionSource::Graph, Forward);
+
+        // A linked questline completes together with the node that places it, so if that node is Blocked, they wait together. The loop
+        // below holds both. One that was started on its own has only its own tag to be Blocked.
+        const UQuestNodeBase* Placement = nullptr;
+        for (const FQuestBoundaryCompletion& Quest : Quests)
+        {
+            const UQuestNodeBase* QuestNode = LoadedNodeInstances.FindRef(Quest.WrapperTagName);
+            if (QuestNode && QuestNode->GetLinkedInnerIdentityTag() == Exit.GraphTag) Placement = QuestNode;
+        }
+        const bool bWaits = Placement
+            ? FQuestLifecycleQuery::IsBlocked(WorldState, Placement->GetContextualTag())
+            : HoldExitWhileBlocked(Exit.GraphTag, Exit.OutcomeTag, Forward);
+        if (!bWaits) PublishGraphResolutions({ Exit }, EQuestResolutionSource::Graph, Forward);
     }
     for (const FQuestBoundaryCompletion& Exit : Quests)
     {
         if (RunEndedSince(Since, Node)) return;
         FireWrapperBoundaryCompletion(Exit, OriginatingEventID, Forward);
     }
+}
+
+bool UQuestManagerSubsystem::HoldExitWhileBlocked(const FGameplayTag QuestTag, const FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& Forward)
+{
+    if (!FQuestLifecycleQuery::IsBlocked(WorldState, QuestTag)) return false;
+
+    UE_LOG(LogSimpleQuestActivation, Log,
+        TEXT("HoldExitWhileBlocked: '%s' reached an exit with outcome='%s' while Blocked - it completes once the block is cleared"),
+        *QuestTag.ToString(), *OutcomeTag.ToString());
+
+    FQuestDeferredCompletion Completion;
+    Completion.OutcomeTag = OutcomeTag;
+    Completion.PathIdentity = OutcomeTag.GetTagName();
+    Completion.CallerParams = Forward;
+    DeferChainToNextNodes(QuestTag, Completion);
+    return true;
 }
 
 void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(const FQuestBoundaryCompletion& BC, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward)
@@ -4993,6 +5108,7 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(const FQuestBoundaryC
                 *WrapperTag.ToString(), *BC.OutcomeTag.ToString());
             return;
         }
+        if (HoldExitWhileBlocked(WrapperNode->GetContextualTag(), BC.OutcomeTag, InheritedForward)) return;
 
         // Event-keyed dedupe gate: a single gameplay event (Step resolution → cascade → wrapper completion)
         // can reach the same wrapper through multiple paths under multi-tag fanout - e.g., both this

@@ -296,33 +296,87 @@ public:
     // optional via AutoCreateRefTerm; callers that don't supply one publish with an empty payload.
     // -------------------------------------------------------------------------------------------------------------
 
+    /**
+     * Ends a quest that is running or offered by a giver, without completing it. A running objective is told it was Interrupted,
+     * observers hear On Deactivated, and whatever the quest's Deactivated output is wired to happens. The quest can be activated
+     * again later. On a quest that isn't active, only the Deactivate inputs wired after it are followed.
+     *
+     * @param QuestTag   The quest to end. For a Linked Questline, the questline's own tag works too, if it is placed only once.
+     * @param Payload    Extra details for whoever hears that the quest was deactivated.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload"))
     static void DeactivateQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
         const FQuestEventPayload& Payload = FQuestEventPayload());
 
+    /**
+     * Accepts a quest that a giver is offering, and starts it. If the quest isn't being offered, is Blocked, or has prerequisites that
+     * aren't met, the give is refused: observers hear On Give Blocked with the reasons, and the offer stays open.
+     *
+     * @param QuestTag   The quest to give.
+     * @param Params     Extra details for the quest's objective, such as who gave it (Instigator).
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Params"))
     static void GiveQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
         const FQuestObjectiveActivationParams& Params = FQuestObjectiveActivationParams());
 
+    /**
+     * Activates a Step or a Quest directly, as if the graph had reached it. One that has a giver is offered instead of started. A Quest
+     * whose prerequisites aren't met starts once they are. If the quest is Blocked or already active, observers hear On Activation
+     * Failed. Its questline has to be loaded, so use Start Questline to begin one.
+     *
+     * @param QuestTag               The Step or Quest to activate.
+     * @param Params                 Extra details for the quest's objective, such as who caused this (Instigator).
+     * @param bBypassPrerequisites   Start a Quest even if its prerequisites aren't met. Makes no difference for a Step, which starts
+     *                               either way, because its prerequisites gate its progress instead.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Params"))
     static void ActivateQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
         const FQuestObjectiveActivationParams& Params = FQuestObjectiveActivationParams(),
         bool bBypassPrerequisites = false);
 
+    /**
+     * Locks a Step, a Quest, or a questline until Clear Quest Blocked unlocks it. While it is Blocked, nothing can start it or give it,
+     * and if it is running, it stays running but can't progress or complete. Whatever the block refuses isn't tried again when the block
+     * is cleared. To pause what comes next and then let it go on, use Hold Quest Advancement instead.
+     *
+     * @param QuestTag            The quest to block. For a Linked Questline, the questline's own tag works too, if it is placed only once.
+     * @param Payload             Extra details for whoever hears that the quest was blocked.
+     * @param bAlsoDeactivate     Also end the quest if it is running or offered, as Deactivate Quest does.
+     * @param bBlockInnerGraphs   Also block every Step and Quest inside this one, at any depth. When unchecked, what is already running
+     *                            inside goes on, but the Quest can't start again, and it doesn't complete until the block is cleared.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload"))
     static void SetQuestBlocked(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
         const FQuestEventPayload& Payload = FQuestEventPayload(),
-        bool bAlsoDeactivate = false);
+        bool bAlsoDeactivate = false,
+        bool bBlockInnerGraphs = true);
 
+    /**
+     * Unlocks a quest that was Blocked. A give that the block was refusing works again, and a completion that had already been accepted
+     * goes through. Nothing that was refused while the quest was Blocked is tried again.
+     *
+     * @param QuestTag              The quest to unblock. For a Linked Questline, the questline's own tag works too, if it is placed only once.
+     * @param Payload               Extra details for whoever hears that the quest was unblocked.
+     * @param bUnblockInnerGraphs   Also unblock every Step and Quest inside this one, at any depth, even one that was blocked on its own.
+     *                              To lock a Step in a way that survives this, give it a prerequisite instead.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload"))
     static void ClearQuestBlocked(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
-        const FQuestEventPayload& Payload = FQuestEventPayload());
+        const FQuestEventPayload& Payload = FQuestEventPayload(),
+        bool bUnblockInnerGraphs = true);
 
+    /**
+     * Makes prerequisites forget how a quest finished, so that content waiting on it is locked again until the quest finishes once more.
+     * Only prerequisites on content with Resettable Replay turned on are affected. The quest's history and completion count are kept, and
+     * nothing happens while the quest is running.
+     *
+     * @param QuestTag   The Step, Quest, or questline to forget. What is inside a Quest isn't touched.
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext"))
     static void ResetQuestRunState(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag);
@@ -353,6 +407,13 @@ public:
         bool bForceForwardActivation = false,
         const FQuestEventPayload& Payload = FQuestEventPayload());
 
+    /**
+     * Starts a questline from its Start node, loading it first if it isn't loaded. One that has already run starts again only if its
+     * Resettable Replay is on. A Blocked questline refuses to start, and observers hear On Activation Failed.
+     *
+     * @param QuestlineGraph   The questline to start.
+     * @param Params           Extra details for the objectives it starts with, such as who caused this (Instigator).
+     */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Params"))
     static void StartQuestline(const UObject* WorldContext, TSoftObjectPtr<UQuestlineGraph> QuestlineGraph,
         const FQuestObjectiveActivationParams& Params = FQuestObjectiveActivationParams());

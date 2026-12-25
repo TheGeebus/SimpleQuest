@@ -28,5 +28,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	bool bAlsoDeactivateTargets = false;
 
+	/** Also block every Step and Quest inside each target. Mirrors the editor node's bBlockInnerGraphs UPROPERTY. */
+	UPROPERTY(EditDefaultsOnly)
+	bool bBlockInnerGraphs = true;
+
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 };

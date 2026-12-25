@@ -861,6 +861,12 @@ private:
 	/** Every node inside a Quest or a Linked Questline, at any depth, utility nodes included. The Quest itself isn't one of them. */
 	TArray<UQuestNodeBase*> GatherNodesInside(FGameplayTag ContainerTag) const;
 
+	/** The same for any tag: a Quest's contents, everything in a questline that was started on its own, or nothing for a Step. */
+	TArray<UQuestNodeBase*> GatherEverythingInside(FGameplayTag QuestTag) const;
+
+	/** What a block or an unblock on this tag reaches: the tag itself, then every Step and Quest inside it if bInnerGraphs is set. */
+	TArray<FGameplayTag> GatherBlockTargets(FGameplayTag QuestTag, bool bInnerGraphs) const;
+
 	/**
 	 * Writes Deactivated, then publishes FQuestDeactivatedEvent (plus the trigger-side wrap for a Step). Shared by SetQuestDeactivated and
 	 * EndLifecycles.
@@ -1094,7 +1100,20 @@ private:
 	UPROPERTY(Transient)
 	TMap<FGameplayTag, FQuestDeferredCompletion> StoredOutcomes;
 
-	void DeferChainToNextNodes(UQuestNodeBase* Node, const FQuestDeferredCompletion& Completion);
+	/** Keeps a completion until nothing holds it back. QuestTag can also be a questline that was started on its own, which has no node. */
+	void DeferChainToNextNodes(FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion);
+
+	/**
+	 * For a Quest or a questline whose exit was just reached: if it is Blocked, keeps the completion until the block is cleared and
+	 * returns true. What reached the exit has finished and won't reach it again, so refusing here would leave the Quest stuck.
+	 */
+	bool HoldExitWhileBlocked(FGameplayTag QuestTag, FGameplayTag OutcomeTag, const FQuestObjectiveActivationParams& Forward);
+
+	/**
+	 * Completes a quest that nothing holds back any more, then runs what the outcome is wired to. The questline that a Linked Questline
+	 * places completes with it, and first. Since is the same as FollowWire's.
+	 */
+	void CompleteNow(FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion, int32 Since);
 
 	/** Forgets a held completion and stops listening for its prerequisites. Does nothing when the quest holds none. */
 	void DropDeferredCompletion(FGameplayTag StepTag);
@@ -1108,12 +1127,12 @@ private:
 	void TryFireAllDeferredCompletions();
 
 	/**
-	 * Why a completion has to wait right now, or nullptr if nothing holds it. A Step's waits while the Step is Blocked, or while
-	 * its prerequisites are unmet or held for advancement. A Quest's prerequisites count only until it starts. HandleOnNodeCompleted
-	 * and ResolveActiveQuest ask before anything is written, and TryFireDeferredCompletion asks again on every wake, so they can
-	 * never disagree about what holds a completion.
+	 * Why a completion has to wait right now, or nullptr if nothing holds it. Any quest's waits while the quest is Blocked. A Step's
+	 * also waits while its prerequisites are unmet or held for advancement. A Quest's prerequisites count only until it starts.
+	 * HandleOnNodeCompleted and ResolveActiveQuest ask before anything is written, and TryFireDeferredCompletion asks again on every
+	 * wake, so they can never disagree about what holds a completion.
 	 */
-	const TCHAR* GetCompletionHoldReason(const UQuestNodeBase* Node) const;
+	const TCHAR* GetCompletionHoldReason(FGameplayTag QuestTag) const;
 
 	/** The part of GetCompletionHoldReason that is about prerequisites, whether or not they matter to the quest right now. */
 	const TCHAR* GetPrerequisiteHoldReason(const UQuestNodeBase& Node) const;
@@ -1205,9 +1224,10 @@ private:
 	void FireWrapperBoundaryCompletion(const FQuestBoundaryCompletion& BC, const FOriginatingEventID& OriginatingEventID = FOriginatingEventID(), const FQuestObjectiveActivationParams& InheritedForward = FQuestObjectiveActivationParams());
 
 	/**
-	 * Completes every questline and every Quest whose exit one of this node's outputs is wired to, the questlines first. Completing
-	 * Steps and Quests use it, and so do utility nodes, so it makes no difference which of them reached the exit. Stops once the run the
-	 * node is in has ended, because whatever ended it decided how. Since is the same as FollowWire's.
+	 * Completes every questline and every Quest whose exit one of this node's outputs is wired to, the questlines first. One that is
+	 * Blocked completes once the block is cleared. Completing Steps and Quests use this, and so do utility nodes, so it makes no
+	 * difference which of them reached the exit. Stops once the run the node is in has ended, because whatever ended it decided how.
+	 * Since is the same as FollowWire's.
 	 */
 	void ReachExits(const UQuestNodeBase* Node, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& Forward);
 

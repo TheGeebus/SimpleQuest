@@ -12,6 +12,8 @@ Also see the [Diagram: Lifecycle of a Step](StepLifecycleDiagram.md), which show
 
 **Completed without Started.** A quest can publish `On Completed` when it never published `On Started`, because [Resolve Quest](BuildingYourFirstProgression.md#completing-a-quest-yourself) can complete a quest before it starts. If `On Activated` opens something in your UI, let `On Completed` close it, whether or not `On Started` came in between.
 
+**One block, several events.** [Blocking a Quest](BuildingYourFirstProgression.md#blocking-a-quest) blocks everything inside it too, so `On Blocked` fires for the Quest and again for each Step and Quest in it, and `On Unblocked` does the same. If you observe a Quest or a whole questline, read `Quest Tag` to see which one each event is about.
+
 **C++** — use the library template for direct handle-based subscriptions:
 
 ```c++

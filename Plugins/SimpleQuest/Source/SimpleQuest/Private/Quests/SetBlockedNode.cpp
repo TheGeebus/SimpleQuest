@@ -23,8 +23,7 @@ void USetBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
 			{
 				for (const FGameplayTag& Tag : TargetQuestTags)
 				{
-					Signals->PublishMessage(Tag_Channel_QuestBlockRequest,
-						FQuestBlockRequestEvent(Tag, EDeactivationSource::Internal));
+					Signals->PublishMessage(Tag_Channel_QuestBlockRequest, FQuestBlockRequestEvent(Tag, EDeactivationSource::Internal, FQuestEventPayload(), false, bBlockInnerGraphs));
 
 					// By default a running target stays running, and refuses all progress until the block clears. Designers opt into
 					// ending it via the bAlsoDeactivateTargets toggle.

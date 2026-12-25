@@ -1392,7 +1392,8 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 	    TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
 	        NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 	        NSLOCTEXT("SimpleQuestEditor", "AddSetBlocked", "Set Blocked"),
-	        NSLOCTEXT("SimpleQuestEditor", "AddSetBlockedTooltip", "Deactivate and block one or more quests"),
+	        NSLOCTEXT("SimpleQuestEditor", "AddSetBlockedTooltip",
+				"Lock one or more quests until Clear Blocked unlocks them. Nothing can start them, and what is running can't progress"),
 	        0));
 	    Action->NodeTemplate = NewObject<UQuestlineNode_SetBlocked>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
 	    ContextMenuBuilder.AddAction(Action);
@@ -1402,7 +1403,7 @@ void UQuestlineGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Con
 		TSharedPtr<FEdGraphSchemaAction_NewNode> Action(new FEdGraphSchemaAction_NewNode(
 			NSLOCTEXT("SimpleQuestEditor", "FlowControlCategory", "Flow Control"),
 			NSLOCTEXT("SimpleQuestEditor", "AddClearBlocked", "Clear Blocked"),
-			NSLOCTEXT("SimpleQuestEditor", "AddClearBlockedTooltip", "Remove the blocked state from one or more quests"),
+			NSLOCTEXT("SimpleQuestEditor", "AddClearBlockedTooltip", "Unlock one or more quests that were blocked"),
 			0));
 		Action->NodeTemplate = NewObject<UQuestlineNode_ClearBlocked>(const_cast<UEdGraph*>(ContextMenuBuilder.CurrentGraph));
 		ContextMenuBuilder.AddAction(Action);

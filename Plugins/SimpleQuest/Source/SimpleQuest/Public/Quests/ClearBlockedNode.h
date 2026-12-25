@@ -19,6 +19,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	FGameplayTagContainer TargetQuestTags;
 
+	/** Also unblock every Step and Quest inside each target. Mirrors the editor node's bUnblockInnerGraphs UPROPERTY. */
+	UPROPERTY(EditDefaultsOnly)
+	bool bUnblockInnerGraphs = true;
+
 	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
 
 public:

@@ -2,15 +2,15 @@
 
 *Eleven rooms, one node type, and the seven things they never showed you.*
 
-Every chapter closed with a section called *The Step so far*. This page is those eleven sections put together, in the order you configure a Step, plus an honest list of what the tutorial left out.
+Every chapter closed with a section called *The Step so far*. This page is those eleven sections put together, in the order you configure a Step, plus a supplemental list of what the tutorial left out.
 
-There is no twelfth room. This page summarizes the Step node and applies to all Questline graphs.
+This page summarizes the Step node and applies to all Questline graphs. See the [Diagram: Lifecycle of a Step](../StepLifecycleDiagram.md) for a visual representation of the flow of events throughout the life of a single Step node.
 
 ---
 
 ## What a Step is
 
-A Step is the only thing in SimpleQuest that completes. Containers derive their state from the Steps inside them, questlines derive theirs from their containers, and the whole framework is arranged around what one Step needs in order to start, to be fired at, to refuse, and to end.
+A Step is the only thing in SimpleQuest that completes. Quest nodes derive their state from the Steps inside them. Questlines derive theirs from their own Quests and Steps, and the whole framework is arranged around what one Step needs in order to start, to be fired at, to refuse, and to end.
 
 Everything below is a property of that one node, or a thing in the world that reaches it.
 

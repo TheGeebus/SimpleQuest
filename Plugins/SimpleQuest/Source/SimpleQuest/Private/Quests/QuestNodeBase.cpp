@@ -10,6 +10,7 @@
 #include "Events/QuestResolutionRecordedEvent.h"
 #include "Events/QuestEntryRecordedEvent.h"
 #include "Subsystems/QuestManagerSubsystem.h"
+#include "Utilities/QuestLifecycleQuery.h"
 
 
 UWorld* UQuestNodeBase::GetWorld() const
@@ -37,19 +38,24 @@ void UQuestNodeBase::Activate(FGameplayTag InContextualTag)
 
     UWorldStateSubsystem* WorldState = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UWorldStateSubsystem>() : nullptr;
     UQuestStateSubsystem* StateSubsystem = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestStateSubsystem>() : nullptr;
-    if (PrerequisiteExpression.IsAlways() || PrerequisiteExpression.Evaluate(WorldState, StateSubsystem))
+    const bool bSatisfied = PrerequisiteExpression.IsAlways() || PrerequisiteExpression.Evaluate(WorldState, StateSubsystem);
+
+    // The manager refuses to activate a Blocked quest before it gets here. One that comes back from a save was already waiting when it was
+    // Blocked, so it goes on waiting, as it does in TryActivateDeferred.
+    const bool bBlocked = FQuestLifecycleQuery::IsBlocked(WorldState, GetContextualTag());
+    if (bSatisfied && !bBlocked)
     {
         ActivateInternal(InContextualTag);
         return;
     }
     
-    // Reached ONLY when a non-Always PrerequisiteExpression currently evaluates false - the sole reason an
-    // activation defers rather than going Live. Named at Verbose so a "nothing happened on activate" symptom
-    // (with no authored prereq in view - e.g. a compiler-injected chapter-chain gate) surfaces the responsible node.
-    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::Activate : '%s' deferring - prerequisite unsatisfied (bBypassPrerequisites would force it Live)"),
-        *InContextualTag.ToString());
+    // Named at Verbose so a "nothing happened on activate" symptom (with no authored prereq in view - e.g. a compiler-injected
+    // chapter-chain gate) surfaces the responsible node.
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::Activate : '%s' deferring - %s"),
+        *InContextualTag.ToString(),
+        bSatisfied ? TEXT("it is Blocked") : TEXT("prerequisite unsatisfied (bBypassPrerequisites would force it Live)"));
     
-    OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
+    if (!bSatisfied) OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
     DeferActivation(InContextualTag);
 }
 
@@ -231,6 +237,15 @@ void UQuestNodeBase::TryActivateDeferred()
     if (!bSatisfied)
     {
         OnNodeActivationRefused.ExecuteIfBound(this, DeferredContextualTag);
+        return;
+    }
+
+    // Its activation was accepted before it was Blocked, and nothing will ask again, so it waits out the block. Clearing the block brings it
+    // back here.
+    if (FQuestLifecycleQuery::IsBlocked(WorldState, GetContextualTag()))
+    {
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("TryActivateDeferred: '%s' is Blocked, staying deferred until the block is cleared"),
+            *GetContextualTag().ToString());
         return;
     }
 

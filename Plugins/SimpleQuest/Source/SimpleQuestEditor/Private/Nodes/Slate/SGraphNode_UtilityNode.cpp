@@ -3,6 +3,7 @@
 
 #include "Nodes/Slate/SGraphNode_UtilityNode.h"
 #include "Nodes/Utility/QuestlineNode_UtilityBase.h"
+#include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
 #include "Nodes/Utility/QuestlineNode_SetBlocked.h"
 #include "Nodes/Utility/QuestlineNode_StartQuestline.h"
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
@@ -166,14 +167,13 @@ void SGraphNode_UtilityNode::UpdateGraphNode()
 				: (UsesGraphAssetPicker() ? CreateGraphAssetPickerWidget() : CreateTagPickerWidget())
 		]
 
-		// Optional toggles row - currently only SetBlocked surfaces a toggle here ("Also Deactivate Targets").
-		// CreateAlsoDeactivateToggleWidget returns SNullWidget for any other utility node type, so the slot
-		// collapses to zero size in those cases (padding lives inside the wrapper widget).
+		// Optional toggles row - SetBlocked and ClearBlocked have checkboxes here. CreateTogglesWidget returns SNullWidget for
+		// any other utility node type, so the slot collapses to zero size in those cases (padding lives inside the wrapper widget).
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		.Padding(0.f, 0.f, 0.f, 4.f)
 		[
-			CreateAlsoDeactivateToggleWidget()
+			CreateTogglesWidget()
 		];
 
 	// Enabled state widget
@@ -397,54 +397,86 @@ void SGraphNode_UtilityNode::OnTargetTagsChanged(const FGameplayTagContainer& Ne
 		});
 }
 
-TSharedRef<SWidget> SGraphNode_UtilityNode::CreateAlsoDeactivateToggleWidget()
+/** One checkbox with a label, showing and editing one setting of the node. */
+template <typename NodeType>
+static TSharedRef<SWidget> MakeToggle(NodeType* Node, bool NodeType::* Setting, const FText& Label, const FText& ToolTip, const FText& TransactionText)
 {
-	UQuestlineNode_SetBlocked* SetBlockedNode = Cast<UQuestlineNode_SetBlocked>(UtilityNode);
-	if (!SetBlockedNode) return SNullWidget::NullWidget;
+	const TWeakObjectPtr<NodeType> WeakNode = Node;
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([WeakNode, Setting]()
+			{
+				const NodeType* Shown = WeakNode.Get();
+				return Shown && Shown->*Setting ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([WeakNode, Setting, TransactionText](ECheckBoxState NewState)
+			{
+				const bool bNewValue = (NewState == ECheckBoxState::Checked);
+				FQuestNodeSlateHelpers::CommitNodeEditDeferred(WeakNode.Get(), TransactionText, [WeakNode, Setting, bNewValue]()
+				{
+					if (NodeType* Edited = WeakNode.Get()) Edited->*Setting = bNewValue;
+				});
+			})
+			.ToolTipText(ToolTip)
+		]
+		+ SHorizontalBox::Slot().Padding(4.f, 0.f, 0.f, 0.f).FillWidth(1.f).HAlign(HAlign_Left).VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(Label)
+			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+		];
+}
+
+TSharedRef<SWidget> SGraphNode_UtilityNode::CreateTogglesWidget()
+{
+	const TSharedRef<SVerticalBox> Toggles = SNew(SVerticalBox);
+	if (UQuestlineNode_SetBlocked* SetBlockedNode = Cast<UQuestlineNode_SetBlocked>(UtilityNode))
+	{
+		Toggles->AddSlot().AutoHeight()
+		[
+			MakeToggle(SetBlockedNode, &UQuestlineNode_SetBlocked::bAlsoDeactivateTargets,
+				LOCTEXT("AlsoDeactivateLabel", "Also Deactivate"),
+				LOCTEXT("AlsoDeactivateTooltip",
+					"When checked, also issues a deactivation request for each target quest in addition to blocking it. By "
+					"default, a target that is already running stays running, but it can't progress or complete until the "
+					"block is cleared."),
+				LOCTEXT("ChangeAlsoDeactivate", "Toggle Also Deactivate Targets"))
+		];
+		Toggles->AddSlot().AutoHeight().Padding(0.f, 4.f, 0.f, 0.f)
+		[
+			MakeToggle(SetBlockedNode, &UQuestlineNode_SetBlocked::bBlockInnerGraphs,
+				LOCTEXT("BlockInnerGraphsLabel", "Block Inner Graphs"),
+				LOCTEXT("BlockInnerGraphsTooltip",
+					"Also block every Step and Quest inside each target, at any depth. When unchecked, what is already running "
+					"inside goes on, but the target can't start again, and it doesn't complete until the block is cleared. "
+					"Makes no difference for a Step."),
+				LOCTEXT("ChangeBlockInnerGraphs", "Toggle Block Inner Graphs"))
+		];
+	}
+	else if (UQuestlineNode_ClearBlocked* ClearBlockedNode = Cast<UQuestlineNode_ClearBlocked>(UtilityNode))
+	{
+		Toggles->AddSlot().AutoHeight()
+		[
+			MakeToggle(ClearBlockedNode, &UQuestlineNode_ClearBlocked::bUnblockInnerGraphs,
+				LOCTEXT("UnblockInnerGraphsLabel", "Unblock Inner Graphs"),
+				LOCTEXT("UnblockInnerGraphsTooltip",
+					"Also unblock every Step and Quest inside each target, at any depth, even one that was blocked on its own. "
+					"To lock a Step in a way that survives this, give it a prerequisite instead. Makes no difference for a Step."),
+				LOCTEXT("ChangeUnblockInnerGraphs", "Toggle Unblock Inner Graphs"))
+		];
+	}
+	else
+	{
+		return SNullWidget::NullWidget;
+	}
 
 	return SNew(SBox)
 	.Padding(FMargin(18.f, 4.f, 10.f, 8.f))
 	[
-		SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth()
-			[
-				SNew(SCheckBox)
-				.IsChecked_Lambda([SetBlockedNode]()
-				{
-					return SetBlockedNode->bAlsoDeactivateTargets ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-				})
-				.OnCheckStateChanged(this, &SGraphNode_UtilityNode::OnAlsoDeactivateChanged)
-				.ToolTipText(LOCTEXT("AlsoDeactivateTooltip",
-					"When checked, also issues a deactivation request for each target quest in addition to blocking it. By "
-					"default, a target that is already running stays running, but it can't progress or complete until the "
-					"block is cleared."))
-			]
-			+ SHorizontalBox::Slot().Padding(4.f, 0.f, 0.f, 0.f).FillWidth(1.f).HAlign(HAlign_Left).VAlign(VAlign_Center)
-			[			
-				SNew(STextBlock)
-				.Text(LOCTEXT("AlsoDeactivateLabel", "Also Deactivate"))
-				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
-			]
+		Toggles
 	];
-}
-
-void SGraphNode_UtilityNode::OnAlsoDeactivateChanged(ECheckBoxState NewState)
-{
-	UQuestlineNode_SetBlocked* SetBlockedNode = Cast<UQuestlineNode_SetBlocked>(UtilityNode);
-	if (!SetBlockedNode) return;
-
-	TWeakObjectPtr<UQuestlineNode_SetBlocked> WeakSetBlocked = SetBlockedNode;
-	const bool bNewValue = (NewState == ECheckBoxState::Checked);
-
-	FQuestNodeSlateHelpers::CommitNodeEditDeferred(GraphNode,
-		LOCTEXT("ChangeAlsoDeactivate", "Toggle Also Deactivate Targets"),
-		[WeakSetBlocked, bNewValue]()
-		{
-			if (UQuestlineNode_SetBlocked* SetBlocked = WeakSetBlocked.Get())
-			{
-				SetBlocked->bAlsoDeactivateTargets = bNewValue;
-			}
-		});
 }
 
 bool SGraphNode_UtilityNode::UsesGraphAssetPicker() const

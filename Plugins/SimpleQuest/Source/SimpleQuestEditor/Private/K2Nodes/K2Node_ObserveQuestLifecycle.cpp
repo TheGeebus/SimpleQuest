@@ -543,7 +543,7 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
                 "Exec\n\n"
                 "Fires when the subscribed quest is interrupted before completing (abandon, faction shift, "
                 "external Deactivate request). Useful for cleanup - dismiss UI, deactivate markers, revert "
-                "music. For the specific Blocked-state case, also expose On Blocked if you need to distinguish.");
+                "music. Blocking a quest doesn't fire this unless Also Deactivate is on.");
             return;
         }
         if (PinName == TEXT("OnBlocked"))
@@ -551,10 +551,20 @@ void UK2Node_ObserveQuestLifecycle::GetPinHoverText(const UEdGraphPin& Pin, FStr
             HoverTextOut = TEXT(
                 "On Blocked\n"
                 "Exec\n\n"
-                "Fires when the quest enters Blocked state via a SetBlocked utility node. Co-fires with "
-                "On Deactivated when both pins are exposed (Blocked is a kind of deactivation). Read this when "
-                "the Blocked-vs-other-deactivation distinction matters - e.g. to surface a 'this quest is "
-                "locked out' UI distinct from 'this quest was abandoned'.");
+                "Fires when the quest is locked by a Set Blocked node or Set Quest Blocked. A running quest stays "
+                "running, but it can't progress until the block is cleared, so use this to show it as locked. "
+                "Blocking a Quest blocks everything inside it too, and this fires once for each of them. Read "
+                "Quest Tag to see which one.");
+            return;
+        }
+        if (PinName == TEXT("OnUnblocked"))
+        {
+            HoverTextOut = TEXT(
+                "On Unblocked\n"
+                "Exec\n\n"
+                "Fires when the block on the quest is cleared by a Clear Blocked node or Clear Quest Blocked. "
+                "Unblocking a Quest unblocks everything inside it too, and this fires once for each of them. "
+                "Read Quest Tag to see which one.");
             return;
         }
     }

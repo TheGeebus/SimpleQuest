@@ -308,5 +308,123 @@ bool FSignalDedupe_SubscriptionsSeparatedInTimeDeliverOnce::RunTest(const FStrin
 	return true;
 }
 
+// -------------------------------------------------------------------------------------------------
+// A type filter that turns an event away has not delivered it. One function bound for two payload types is
+// one handler with two subscriptions, and the subscription whose type doesn't match must not use up the
+// handler's one delivery. Only the two typed kinds can filter: Subscribe Message Of Type, and
+// SubscribeRawMessage<T> in C++. Each publish path keeps its own record of deliveries, so each has a test.
+// -------------------------------------------------------------------------------------------------
+namespace
+{
+	/** The listener's reflected handler as a delegate, which is how a Blueprint node binds one. */
+	FOnSignalReceived BindDedupeDynamicHandler(USignalDedupeTestListener* Listener)
+	{
+		FOnSignalReceived Delegate;
+		Delegate.BindUFunction(Listener, GET_FUNCTION_NAME_CHECKED(USignalDedupeTestListener, HandlerDynamic));
+		return Delegate;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_FilteredSubscriptionIsNotADelivery,
+	"SimpleCore.Signal.Dedupe.FilteredSubscriptionIsNotADelivery", DedupeTestFlags)
+bool FSignalDedupe_FilteredSubscriptionIsNotADelivery::RunTest(const FString& Parameters)
+{
+	FDedupeFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
+
+	// The walk starts at the child, so the subscription that turns the event away is always reached first.
+	Fixture.Signals->SubscribeMessageOfType(TAG_DedupeFixture_Child, FSignalDedupeUnrelatedTestEvent::StaticStruct(),
+		BindDedupeDynamicHandler(Fixture.Listener), FSignalRoutingDefaults::ExactOnly);
+	Fixture.Signals->SubscribeMessageOfType(TAG_DedupeFixture_Root, FSignalDedupeTestEvent::StaticStruct(),
+		BindDedupeDynamicHandler(Fixture.Listener), FSignalRoutingDefaults::HierarchicalSubscribe);
+
+	Fixture.Signals->SubscribeRawMessage<FSignalDedupeUnrelatedTestEvent>(TAG_DedupeFixture_Child, Fixture.Listener,
+		&USignalDedupeTestListener::HandlerRaw, FSignalRoutingDefaults::ExactOnly);
+	Fixture.Signals->SubscribeRawMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Root, Fixture.Listener,
+		&USignalDedupeTestListener::HandlerRaw, FSignalRoutingDefaults::HierarchicalSubscribe);
+
+	Fixture.Signals->PublishMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, FSignalDedupeTestEvent());
+
+	TestEqual(TEXT("calls to the Subscribe Message Of Type handler"), Fixture.Listener->CallsDynamic, 1);
+	TestEqual(TEXT("calls to the SubscribeRawMessage handler"), Fixture.Listener->CallsRaw, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_FilteredSubscriptionIsNotADeliveryMultiChannel,
+	"SimpleCore.Signal.Dedupe.FilteredSubscriptionIsNotADeliveryMultiChannel", DedupeTestFlags)
+bool FSignalDedupe_FilteredSubscriptionIsNotADeliveryMultiChannel::RunTest(const FString& Parameters)
+{
+	FDedupeFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
+
+	// Both on ONE tag, which is how a Blueprint watching a single quest for two of its events is wired. Subscribers on
+	// a tag are called in the order they subscribed, so the one that turns the event away goes in first.
+	Fixture.Signals->SubscribeMessageOfType(TAG_DedupeFixture_Child, FSignalDedupeUnrelatedTestEvent::StaticStruct(),
+		BindDedupeDynamicHandler(Fixture.Listener));
+	Fixture.Signals->SubscribeMessageOfType(TAG_DedupeFixture_Child, FSignalDedupeTestEvent::StaticStruct(),
+		BindDedupeDynamicHandler(Fixture.Listener));
+
+	Fixture.Signals->SubscribeRawMessage<FSignalDedupeUnrelatedTestEvent>(TAG_DedupeFixture_Child, Fixture.Listener,
+		&USignalDedupeTestListener::HandlerRaw);
+	Fixture.Signals->SubscribeRawMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, Fixture.Listener,
+		&USignalDedupeTestListener::HandlerRaw);
+
+	const TArray<FGameplayTag> Channels = { TAG_DedupeFixture_Child, TAG_DedupeFixture_Other };
+	Fixture.Signals->PublishMessageOnChannels<FSignalDedupeTestEvent>(Channels, FSignalDedupeTestEvent());
+
+	TestEqual(TEXT("calls to the Subscribe Message Of Type handler"), Fixture.Listener->CallsDynamic, 1);
+	TestEqual(TEXT("calls to the SubscribeRawMessage handler"), Fixture.Listener->CallsRaw, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The other direction. Each kind of subscription reports for itself whether it called its handler, and one
+// that forgot to say so would be called again at the next level. The tests at the top of this file cover
+// SubscribeMessage<T>; this one covers the other three kinds, on both publish paths.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalDedupe_EveryKindOfSubscriptionDeliversOnce,
+	"SimpleCore.Signal.Dedupe.EveryKindOfSubscriptionDeliversOnce", DedupeTestFlags)
+bool FSignalDedupe_EveryKindOfSubscriptionDeliversOnce::RunTest(const FString& Parameters)
+{
+	FDedupeFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	FGCObjectScopeGuard InstanceGuard(Fixture.GameInstance);
+	FGCObjectScopeGuard ListenerGuard(Fixture.Listener);
+
+	// Subscribe Message and Subscribe Message Of Type share a handler function here, so they need separate listeners.
+	USignalDedupeTestListener* TypedListener = NewObject<USignalDedupeTestListener>(Fixture.GameInstance);
+	FGCObjectScopeGuard TypedListenerGuard(TypedListener);
+
+	// Every kind subscribes twice, and a publish on the child reaches both subscriptions.
+	const FGameplayTag OverlappingTags[] = { TAG_DedupeFixture_Child, TAG_DedupeFixture_Root };
+	for (const FGameplayTag& Tag : OverlappingTags)
+	{
+		Fixture.Signals->SubscribeMessageDynamic(Tag, BindDedupeDynamicHandler(Fixture.Listener));
+		Fixture.Signals->SubscribeMessageOfType(Tag, FSignalDedupeTestEvent::StaticStruct(), BindDedupeDynamicHandler(TypedListener));
+		Fixture.Signals->SubscribeRawMessage<FSignalDedupeTestEvent>(Tag, Fixture.Listener, &USignalDedupeTestListener::HandlerRaw);
+	}
+
+	Fixture.Signals->PublishMessage<FSignalDedupeTestEvent>(TAG_DedupeFixture_Child, FSignalDedupeTestEvent());
+
+	const int32 DynamicCalls = Fixture.Listener->CallsDynamic;
+	const int32 TypedCalls = TypedListener->CallsDynamic;
+	const int32 RawCalls = Fixture.Listener->CallsRaw;
+	TestEqual(TEXT("one channel: calls to the Subscribe Message handler"), DynamicCalls, 1);
+	TestEqual(TEXT("one channel: calls to the Subscribe Message Of Type handler"), TypedCalls, 1);
+	TestEqual(TEXT("one channel: calls to the SubscribeRawMessage handler"), RawCalls, 1);
+
+	const TArray<FGameplayTag> Channels = { TAG_DedupeFixture_Child, TAG_DedupeFixture_Other };
+	Fixture.Signals->PublishMessageOnChannels<FSignalDedupeTestEvent>(Channels, FSignalDedupeTestEvent());
+
+	TestEqual(TEXT("two channels: calls to the Subscribe Message handler"), Fixture.Listener->CallsDynamic - DynamicCalls, 1);
+	TestEqual(TEXT("two channels: calls to the Subscribe Message Of Type handler"), TypedListener->CallsDynamic - TypedCalls, 1);
+	TestEqual(TEXT("two channels: calls to the SubscribeRawMessage handler"), Fixture.Listener->CallsRaw - RawCalls, 1);
+	return true;
+}
+
 #endif
 

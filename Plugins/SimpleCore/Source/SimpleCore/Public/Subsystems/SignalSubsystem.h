@@ -29,7 +29,13 @@ struct FSignalSubscriberRecord
 
     /** (listener, bound function) identity. Zero means "fall back to Handle" - see MakeHandlerKey. */
     uint64 HandlerKey = 0;
-    TFunction<void(FGameplayTag, const FInstancedStruct&)> Dispatcher;
+    
+    /**
+     * Calls the handler, and returns whether it did. False means this subscription's type filter turned the payload away (or
+     * its listener is gone), and the publish then doesn't count the handler as having heard the event.
+     */
+    TFunction<bool(FGameplayTag, const FInstancedStruct&)> Dispatcher;
+    
     /**
      * Per-subscription routing mode. Picks which directional walks this subscription participates in. Defaults
      * to Descendants - receive on the exact channel OR any descendant (the bus's hierarchical-delivery default).
@@ -264,11 +270,11 @@ FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, L
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {
-            if (!WeakListener.IsValid()) return;
-            if (const T* Typed = Struct.GetPtr<T>())
-            {
-                (WeakListener.Get()->*Function)(ActualChannel, *Typed);
-            }
+            if (!WeakListener.IsValid()) return false;
+            const T* Typed = Struct.GetPtr<T>();
+            if (!Typed) return false;
+            (WeakListener.Get()->*Function)(ActualChannel, *Typed);
+            return true;
         };
 
     const FDelegateHandle Handle = Record.Handle;
@@ -294,11 +300,10 @@ FDelegateHandle USignalSubsystem::SubscribeRawMessage(const FGameplayTag Channel
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
         {
-            if (!WeakListener.IsValid()) return;
-            if (Struct.GetPtr<T>())
-            {
-                (WeakListener.Get()->*Function)(ActualChannel, Struct);
-            }
+            if (!WeakListener.IsValid()) return false;
+            if (!Struct.GetPtr<T>()) return false;
+            (WeakListener.Get()->*Function)(ActualChannel, Struct);
+            return true;
         };
 
     const FDelegateHandle Handle = Record.Handle;

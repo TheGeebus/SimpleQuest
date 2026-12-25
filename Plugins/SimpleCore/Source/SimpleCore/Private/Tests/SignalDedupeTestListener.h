@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Events/SignalEventBase.h"
+#include "StructUtils/InstancedStruct.h"
 #include "SignalDedupeTestListener.generated.h"
 
 /**
@@ -25,6 +26,13 @@ struct FSignalDedupeTestEvent : public FSignalEventBase
 	int32 Value = 0;
 };
 
+/** A second payload type that is not a kind of the first, so a subscription filtered to one turns the other away. */
+USTRUCT()
+struct FSignalDedupeUnrelatedTestEvent : public FSignalEventBase
+{
+	GENERATED_BODY()
+};
+
 UCLASS()
 class USignalDedupeTestListener : public UObject
 {
@@ -36,8 +44,17 @@ public:
 	void HandlerA(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsA; LastChannelA = MatchedChannel; }
 	void HandlerB(FGameplayTag MatchedChannel, const FSignalDedupeTestEvent& Event) { ++CallsB; }
 
+	/** The two handler shapes that can be bound for more than one payload type: SubscribeRawMessage's, and the Blueprint
+	 *  nodes', which bind by name and so need a UFUNCTION. */
+	void HandlerRaw(FGameplayTag MatchedChannel, const FInstancedStruct& Payload) { ++CallsRaw; }
+
+	UFUNCTION()
+	void HandlerDynamic(FGameplayTag MatchedChannel, FInstancedStruct Payload) { ++CallsDynamic; }
+
 	int32 CallsA = 0;
 	int32 CallsB = 0;
+	int32 CallsRaw = 0;
+	int32 CallsDynamic = 0;
 	FGameplayTag LastChannelA;
 };
 

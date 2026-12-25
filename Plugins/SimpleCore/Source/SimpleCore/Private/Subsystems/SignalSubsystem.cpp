@@ -27,9 +27,8 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
     // calling one SUBSCRIBER twice, which is a different thing: a component watching a questline with Descendants and
     // a Step inside it is matched at two levels of this one walk.
     //
-    // Inline and only touched above the first level. A duplicate needs a subscriber matched at two different levels, so
-    // nothing is recorded while the walk is still on the published channel - the common publish does no extra work.
-    // Linear scan over a handful of keys beats a TSet's hashing at these counts.
+    // Recorded at every level, but only checked above the first: a duplicate needs a handler matched at two different
+    // levels. Inline storage and a linear scan, which beats a TSet's hashing at these counts.
     TArray<uint64, TInlineAllocator<8>> DeliveredKeys;
     bool bAboveExactChannel = false;
 
@@ -52,13 +51,11 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
                 if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
 
                 const uint64 Key = Record.HandlerKey;
-                if (Key != 0)
-                {
-                    if (bAboveExactChannel && DeliveredKeys.Contains(Key)) continue;
-                    DeliveredKeys.Add(Key);
-                }
+                if (Key != 0 && bAboveExactChannel && DeliveredKeys.Contains(Key)) continue;
 
-                Record.Dispatcher(Channel, Payload);
+                // Recorded only when the handler was called. A subscription whose type filter turned the event away must
+                // not stop the same handler from hearing it through another subscription further up.
+                if (Record.Dispatcher(Channel, Payload) && Key != 0) { DeliveredKeys.Add(Key); }
             }
             ++LevelsFired;
         }
@@ -117,11 +114,10 @@ FDelegateHandle USignalSubsystem::SubscribeMessageDynamic(FGameplayTag Channel, 
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<UObject>(Listener), Delegate]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
     {
-        if (!WeakListener.IsValid()) return;
-        if (Delegate.IsBound())
-        {
-            Delegate.Execute(ActualChannel, Struct);
-        }
+        if (!WeakListener.IsValid()) return false;
+        if (!Delegate.IsBound()) return false;
+        Delegate.Execute(ActualChannel, Struct);
+        return true;
     };
 
     const FDelegateHandle Handle = Record.Handle;
@@ -156,14 +152,13 @@ FDelegateHandle USignalSubsystem::SubscribeMessageOfType(FGameplayTag Channel, U
     Record.Dispatcher = [WeakListener = TWeakObjectPtr<UObject>(Listener), PayloadType, Delegate]
         (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
     {
-        if (!WeakListener.IsValid()) return;
-        if (!PayloadType) return;
+        if (!WeakListener.IsValid()) return false;
+        if (!PayloadType) return false;
         const UScriptStruct* ActualType = Struct.GetScriptStruct();
-        if (!ActualType || !ActualType->IsChildOf(PayloadType)) return;
-        if (Delegate.IsBound())
-        {
-            Delegate.Execute(ActualChannel, Struct);
-        }
+        if (!ActualType || !ActualType->IsChildOf(PayloadType)) return false;
+        if (!Delegate.IsBound()) return false;
+        Delegate.Execute(ActualChannel, Struct);
+        return true;
     };
 
     const FDelegateHandle Handle = Record.Handle;
@@ -324,7 +319,7 @@ void USignalSubsystem::DispatchOnChannels(const TArray<FGameplayTag>& Channels, 
                         if (!bAtExactChannel && !FSignalRoutingDefaults::IncludesDescendants(Record.Routing)) continue;
 
                         const FGameplayTag MatchedChannel = FSignalChannelUtils::PickBestMatchChannel(Channels, CurrentTag);
-                        Record.Dispatcher(MatchedChannel, Payload);
+                        if (!Record.Dispatcher(MatchedChannel, Payload)) continue;  // wrong payload type: not a delivery
                         if (Record.HandlerKey != 0) { Delivered.Add(Record.HandlerKey); }
                         else                        { DeliveredUnkeyed.Add(Record.Handle); }
                         bAnyFiredAtThisLevel = true;

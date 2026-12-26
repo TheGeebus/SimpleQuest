@@ -50,7 +50,7 @@ That is the part I intend to charge for, and I'd rather say so before you write 
 
 **Build it.** Development Editor target, on 5.6 at least. Say in the description which engine versions you built against.
 
-**Test it.** The tests are under `SimpleCore` in **Window > Developer Tools > Session Frontend**, on the Automation tab, and in `Source/*/Private/Tests/`. Run the whole group, not only your own test.
+**Test it.** The tests are under `SimpleCore` in **Tools > Session Frontend**, on the Automation tab, and in `Source/*/Private/Tests/`. Run the whole group, not only your own test.
 
 **Watch your test fail.** Break the thing it covers, see the test catch it, and put it back. A test that has never been red may not be testing anything.
 

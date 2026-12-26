@@ -152,6 +152,14 @@ event pins had fired since 0.8.1.
   on a counting objective now asks the same question before it counts. A C++
   objective that keeps its own count can ask with `PassesProgressGate`.
 
+- **SimpleCore: Clear All Facts, and saving facts from Blueprint.** Clear All
+  Facts removes every World State fact in one call. Get All Facts and Restore
+  Facts copy the facts out and put them back, and Add Readiness Hold, Release
+  Readiness Hold, and Is State Ready are nodes too. All of these took C++
+  before. In a SimpleQuest project, start a new game with Reset Quest State
+  instead of Clear All Facts: it clears the facts and ends every questline's
+  run as well.
+
 ### Changed
 
 - **Saving no longer releases holds.** *Capture Quest State* used to release
@@ -349,6 +357,15 @@ event pins had fired since 0.8.1.
 
 - **Up to eight Facts Panels can be open at once.** There was no limit before.
   Opening one more brings the first panel forward.
+
+- **SimpleCore's Subscribe To Fact Added and Subscribe To Fact Removed hand
+  your event the fact's tag.** Subscribe To Fact Added's event also gets Catch
+  Up. Before, both handed over a payload to unpack with Get Instanced Struct
+  Value. **This is a breaking change for a Blueprint that binds an event to
+  either node:** change the event's inputs to Fact Tag, plus Catch Up for
+  Subscribe To Fact Added. In C++, `SubscribeToFactAddedDynamic` takes the new
+  `FOnWorldStateFactAdded`. Nothing in SimpleQuest's content used either
+  node.
 
 ### Fixes
 
@@ -606,6 +623,19 @@ event pins had fired since 0.8.1.
 
 - **SimpleCore can be packaged on its own.** Unreal's plugin packaging stopped
   on properties without a category and on two missing includes.
+
+- **A SimpleCore node that can't reach a game says so.** Called from an
+  object that isn't part of a running game, or in a game instance's Init
+  event, a SimpleCore node did nothing and logged nothing. It now logs a
+  Warning that names the node and the object. The two unsubscribe nodes stay
+  quiet, because they run while things are being torn down, and so does every
+  node in the editor outside play.
+
+- **SimpleCore's Restore Facts keeps only facts.** A map entry with no tag,
+  or with a count below one, went into the store as it was. Clear Fact and
+  Clear All Facts then announced it as removed when it had never been true,
+  and a negative count absorbed the Add Fact calls that followed. Those
+  entries are now left out, and a Warning names them.
 
 - **ACTIVATED no longer says a Step's prerequisites are met when they
   aren't.** A Step with no Giver starts whatever its prerequisites say, and

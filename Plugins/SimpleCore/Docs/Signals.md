@@ -73,7 +73,7 @@ The nodes are under **SimpleCore > Signals**.
 - **Subscribe Message** calls your event for everything on the tag. The event receives **Matched Channel**, the published tag, and **Payload**. Read the payload with **Get Instanced Struct Value**, which also tells you whether it was the type you asked for.
 - **Subscribe Message Of Type** calls your event only for the payload type you pick. It lists C++ structs derived from `FSignalEventBase`. A struct made in Blueprint can be a payload, but it can't derive from a C++ struct, so it isn't in the list. Use Subscribe Message for those.
 
-The nodes find the bus through the world of the object you call them from. In an object that has no world, they do nothing.
+The nodes find the bus through the world of the object you call them from. In an object that has no world, they do nothing and log a Warning that names the node. The same goes for a game instance's **Init** event, which runs before the bus exists. In the editor, outside play, they do nothing and stay quiet.
 
 ---
 

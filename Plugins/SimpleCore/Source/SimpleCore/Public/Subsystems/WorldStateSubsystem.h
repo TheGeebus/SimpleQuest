@@ -67,6 +67,13 @@ struct SIMPLECORE_API FWorldStateFactRemovedEvent : public FSignalEventBase
 DECLARE_MULTICAST_DELEGATE(FOnAnyFactChanged);
 
 /**
+ * The events Blueprint's Subscribe To Fact Added and Subscribe To Fact Removed nodes call. They carry what the Observer
+ * component's On Fact Added and On Fact Removed carry, so a graph reads the fact's tag and Catch Up from the event's pins.
+ */
+DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnWorldStateFactAdded, FGameplayTag, FactTag, bool, bCatchUp);
+DECLARE_DYNAMIC_DELEGATE_OneParam(FOnWorldStateFactRemoved, FGameplayTag, FactTag);
+
+/**
  * Makes several fact changes as one. While one of these is in scope, AddFact, RemoveFact, and ClearFact change the facts right away and
  * publish nothing. When the outermost one goes out of scope, every event that is due is published, in the order the changes were made.
  * So nobody hears about the first change before the last one has been made.
@@ -113,6 +120,19 @@ public:
      * Public C++ surface only - BP code reaches this via USimpleCoreBlueprintLibrary::ClearFact.
      */
     void ClearFact(FGameplayTag Tag, bool bSuppressBroadcast = false);
+
+    /**
+     * Removes every fact, whatever its count. For a new game, or a return to the main menu: the store belongs to the game
+     * instance, so its facts outlive a level change and stay until something removes them.
+     *
+     * Publishes FWorldStateFactRemovedEvent for each fact that was present, in tag order, once all of them are gone, so no
+     * subscriber is told about one while the rest are still true. Pass bSuppressBroadcast to publish nothing.
+     *
+     * The store doesn't record who added a fact, so this removes every system's facts, not only the caller's.
+     *
+     * Public C++ surface only - BP code reaches this via USimpleCoreBlueprintLibrary::ClearAllFacts.
+     */
+    void ClearAllFacts(bool bSuppressBroadcast = false);
     
     /**
      * Returns true if the fact's count is greater than zero.
@@ -133,6 +153,8 @@ public:
      * Read-only view of all current facts. Intended for debug / inspection surfaces (editor panels during PIE, save-game
      * serializers). Returns a const reference to the internal map - no copy, no allocation. Callers must not mutate;
      * fact mutation always goes through AddFact / RemoveFact / ClearFact to keep broadcast semantics intact.
+     *
+     * BP code gets a copy via USimpleCoreBlueprintLibrary::GetAllFacts.
      */
     const TMap<FGameplayTag, int32>& GetAllFacts() const { return WorldFacts; }
 
@@ -175,12 +197,13 @@ public:
         FDelegateHandle* OutHandle = nullptr);
     
     /**
-     * SubscribeToFactAdded for a Blueprint event, with the same catch-up. Blueprint reaches this via
-     * USimpleCoreBlueprintLibrary::SubscribeToFactAdded. Prefer the templated form in C++.
+     * SubscribeToFactAdded for a Blueprint event, with the same catch-up. The event is handed the fact's tag and whether
+     * this is a catch-up. Blueprint reaches this via USimpleCoreBlueprintLibrary::SubscribeToFactAdded. Prefer the
+     * templated form in C++.
      */
     FDelegateHandle SubscribeToFactAddedDynamic(
         FGameplayTag Channel,
-        const FOnSignalReceived& Delegate,
+        FOnWorldStateFactAdded Delegate,
         ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
 
     /**
@@ -207,10 +230,23 @@ public:
         ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
 
     /**
+     * SubscribeToFactRemoved for a Blueprint event, which is handed the fact's tag. Blueprint reaches this via
+     * USimpleCoreBlueprintLibrary::SubscribeToFactRemoved. Prefer the templated form in C++.
+     */
+    FDelegateHandle SubscribeToFactRemovedDynamic(
+        FGameplayTag Channel,
+        FOnWorldStateFactRemoved Delegate,
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+
+    /**
      * Bulk-overwrites the entire fact map - the save-restore counterpart to GetAllFacts. Replaces all current
      * facts in one shot and fires OnAnyFactChanged once; per-tag FWorldStateFactAdded/RemovedEvents are NOT
      * published, since restore is a bulk state swap, not a sequence of gameplay transitions (post-load
      * subscribers re-read via the late-registration catch-up).
+     *
+     * An entry with no tag, or a count below one, is not a fact. It is left out, and a Warning names it.
+     *
+     * BP code reaches this via USimpleCoreBlueprintLibrary::RestoreFacts.
      */
     void RestoreFacts(const TMap<FGameplayTag, int32>& InFacts);
 
@@ -230,6 +266,8 @@ public:
     // early replays nothing and then hears only what changes next. A hold says "not complete yet": surfaces that catch
     // up when they register wait for the last hold to be released, then register against the complete store. Nothing
     // in SimpleCore takes a hold, so a store nobody fills from elsewhere is ready from the start.
+    //
+    // BP code reaches AddReadinessHold, ReleaseReadinessHold, and IsStateReady via USimpleCoreBlueprintLibrary.
 
     /**
      * Marks the store as still being filled. Holder names who is filling it, for the log and for the release: one name
@@ -312,6 +350,14 @@ private:
      */
     FDelegateHandle SubscribeWithCatchUp(FGameplayTag Channel, ESignalRoutingMode Routing, const UObject* Listener, uint64 HandlerKey,
         TFunctionRef<FDelegateHandle(USignalSubsystem&)> Subscribe, TFunctionRef<void(FGameplayTag)> Tell, FDelegateHandle* OutHandle);
+
+    /**
+     * Subscribes a Blueprint fact event. Call unpacks the payload and runs the event, and returns false when the payload isn't
+     * the kind of event it is for. The handler is the listener and its function's name, as for the bus's own Blueprint
+     * subscriptions, so an event bound twice is still told once.
+     */
+    FDelegateHandle SubscribeFactDelegate(USignalSubsystem& Signals, FGameplayTag Channel, ESignalRoutingMode Routing, UObject* Listener,
+        FName FunctionName, TFunction<bool(const FInstancedStruct&)> Call);
 };
 
 

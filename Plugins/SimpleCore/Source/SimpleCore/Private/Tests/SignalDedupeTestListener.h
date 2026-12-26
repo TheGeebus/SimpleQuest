@@ -79,20 +79,16 @@ public:
 	/** A second function, so one object can hold two handlers. */
 	void HandleFactToo(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event) { ++CallsToo; }
 
-	/** For Blueprint's Subscribe To Fact Added, which binds by name. */
-	UFUNCTION()
-	void HandleFactDynamic(FGameplayTag MatchedChannel, FInstancedStruct Payload)
-	{
-		if (const FWorldStateFactAddedEvent* Event = Payload.GetPtr<FWorldStateFactAddedEvent>()) { Record(Event->StateTag, Event->bCatchUp); }
-	}
+	/** For SubscribeToFactRemoved. */
+	void HandleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event) { RecordRemoved(Event.StateTag); }
 
-	/** For the Observer component's On Fact Added. */
+	/** For the Observer component's On Fact Added, and for Blueprint's Subscribe To Fact Added, which binds by name. */
 	UFUNCTION()
 	void HandleObservedFact(FGameplayTag FactTag, bool bCatchUp) { Record(FactTag, bCatchUp); }
 
-	/** For the Observer component's On Fact Removed. */
+	/** For the Observer component's On Fact Removed, and for Blueprint's Subscribe To Fact Removed. */
 	UFUNCTION()
-	void HandleObservedFactRemoved(FGameplayTag FactTag) { ToldRemoved.Add(FactTag); }
+	void HandleObservedFactRemoved(FGameplayTag FactTag) { RecordRemoved(FactTag); }
 
 	int32 TimesTold(const FGameplayTag& FactTag) const
 	{
@@ -107,12 +103,21 @@ public:
 	/** Runs inside each delivery, for a handler that changes something while it is being caught up. */
 	TFunction<void(FGameplayTag)> OnTold;
 
+	/** Runs inside each removal, for a handler that looks at the store while it is being told. */
+	TFunction<void(FGameplayTag)> OnToldRemoved;
+
 private:
 	void Record(const FGameplayTag& FactTag, const bool bCatchUp)
 	{
 		Told.Add(FactTag);
 		if (bCatchUp) { ++CatchUps; }
 		if (OnTold) { OnTold(FactTag); }
+	}
+
+	void RecordRemoved(const FGameplayTag& FactTag)
+	{
+		ToldRemoved.Add(FactTag);
+		if (OnToldRemoved) { OnToldRemoved(FactTag); }
 	}
 };
 

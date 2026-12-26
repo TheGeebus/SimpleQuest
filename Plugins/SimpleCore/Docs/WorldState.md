@@ -2,7 +2,7 @@
 
 *Part of the [SimpleCore documentation](../README.md#documentation).*
 
-World state is a list of facts. A fact is a gameplay tag with a count, and it is true while the count is above zero. Any system can add one, and any system can ask. The store is `UWorldStateSubsystem`, a game instance subsystem, so facts survive a level change. SimpleCore never clears them for you.
+World state is a list of facts. A fact is a gameplay tag with a count, and it is true while the count is above zero. Any system can add one, and any system can ask. The store is `UWorldStateSubsystem`, a game instance subsystem, so facts survive a level change. SimpleCore never clears them for you: see [Starting over](#starting-over).
 
 ---
 
@@ -13,6 +13,7 @@ World state is a list of facts. A fact is a gameplay tag with a count, and it is
 | **Add Fact**         | Raises the count by one                                                          |
 | **Remove Fact**      | Lowers the count by one. Does nothing if the fact isn't there                    |
 | **Clear Fact**       | Removes the fact whatever its count                                              |
+| **Clear All Facts**  | Removes every fact                                                               |
 | **Has Fact**         | True while the count is above zero                                               |
 | **Get Fact Value**   | The count, or 0                                                                  |
 
@@ -42,6 +43,14 @@ Sometimes several facts change together, and nobody should hear about one before
 
 A handler for either one then finds the door open, and not closed.
 
+### Starting over
+
+Facts outlive a level change, so a new game started from the main menu begins with the last game's facts unless something removes them. **Clear All Facts** removes every fact in one call.
+
+Subscribers are told about each fact that was removed, after all of them are gone, so a handler never finds some of the old facts still true. Tick **Suppress Broadcast** to tell no one.
+
+It removes every fact in the store, whichever plugin added it. If another system keeps state of its own in step with its facts, start over through that system's own nodes instead.
+
 ---
 
 ## Reacting to facts
@@ -62,13 +71,13 @@ The component starts watching one tick after Begin Play, which gives the actor's
 
 ### With a subscription
 
-**Subscribe To Fact Added** and **Subscribe To Fact Removed** do the same job without a component, which is what a widget needs. In C++, both are functions on `UWorldStateSubsystem`; [Getting started](GettingStarted.md#in-c) shows them. They are ordinary subscriptions on the [signal bus](Signals.md), so clean them up with **Unsubscribe Listener**.
+**Subscribe To Fact Added** and **Subscribe To Fact Removed** do the same job without a component, which is what a widget needs. Your event receives **Fact Tag**, and Subscribe To Fact Added's also receives **Catch Up**, the same as the component's events. In C++, both are functions on `UWorldStateSubsystem`; [Getting started](GettingStarted.md#in-c) shows them. They are ordinary subscriptions on the [signal bus](Signals.md), so clean them up with **Unsubscribe Listener**.
 
 ---
 
 ## Catching up
 
-Subscribe To Fact Added calls you for every matching fact that is already true, and then for each one that becomes true later. The Observer component does the same. The first kind has `bCatchUp` set, which appears as **Catch Up** on the component's event:
+Subscribe To Fact Added calls you for every matching fact that is already true, and then for each one that becomes true later. The Observer component does the same. The first kind has `bCatchUp` set, which appears as **Catch Up** on your event:
 
 - **False** means the fact just became true.
 - **True** means it was already true when you subscribed.
@@ -87,7 +96,11 @@ A few details:
 
 ## Saving and loading
 
-Saving is in C++ only. Copy the facts into your save game:
+**Get All Facts** gives you a copy of every fact and its count, and **Restore Facts** puts a copy back.
+
+In Blueprint, give your Save Game class a Map variable from **Gameplay Tag** to **Integer**. Set it from Get All Facts before you save the game, and pass it to Restore Facts after you load one.
+
+In C++, copy the facts into your save game:
 
 ```cpp
 UPROPERTY()
@@ -102,13 +115,25 @@ And put them back when you load:
 WorldState->RestoreFacts(SaveGame->Facts);
 ```
 
-`RestoreFacts` replaces every fact at once and publishes nothing, because loading a save isn't a series of things happening. So anything already subscribed isn't told. Restore first and let your actors subscribe afterward, and the catch-up tells them what they need.
+Restore Facts replaces every fact at once and publishes nothing, because loading a save isn't a series of things happening. So anything already subscribed isn't told. Restore first and let your actors subscribe afterward, and the catch-up tells them what they need.
+
+An entry with no tag, or with a count below one, isn't a fact. Restore Facts leaves it out and logs a Warning that names it.
+
+How early is early enough:
+
+- Observer components start watching one tick after Begin Play, so a restore in any Begin Play that runs as the level starts is in time for all of them.
+- An event you subscribe yourself in a Begin Play may run before or after another actor's Begin Play. Subscribe after the restore in the same graph, or use the component.
+- A game instance's **Init** event is too early. SimpleCore's subsystems don't exist until it has finished, so the nodes do nothing there and log a Warning. In C++, an override of `UGameInstance::Init` can restore once `Super::Init()` has returned.
 
 Decide what each fact means before you save it. *The bridge was repaired* belongs in a save. *The game is paused* doesn't, and would load a game that looks stuck.
 
 ### When the facts arrive late
 
-Sometimes the facts can't be ready before your actors are, for example when a save loads in the background or a client gets its facts from the server. A **readiness hold** tells Observer components to wait:
+Sometimes the facts can't be ready before your actors are, for example when a save loads in the background or a client gets its facts from the server. A **readiness hold** tells Observer components to wait.
+
+In Blueprint, call **Add Readiness Hold** with a name of your choosing when you start loading. A Begin Play that runs as the level starts is early enough. Call **Release Readiness Hold** with the same name once the facts are in. **Is State Ready** is true while no hold is in place.
+
+In C++:
 
 ```cpp
 WorldState->AddReadinessHold(TEXT("SaveLoad"));       // before the actors begin play
@@ -120,10 +145,12 @@ WorldState->ReleaseReadinessHold(TEXT("SaveLoad"));   // waiting components star
 
 Several systems can hold at once, each under its own name. The components start when the last hold is released. Those that had started before the hold was taken aren't affected.
 
-Only the Observer component waits by itself. If you subscribe directly, use `CallWhenStateReady`, which runs your code now if nothing is held, or when the last hold is released:
+Only the Observer component waits by itself. If you subscribe directly in C++, use `CallWhenStateReady`, which runs your code now if nothing is held, or when the last hold is released:
 
 ```cpp
 ReadyHandle = WorldState->CallWhenStateReady(this, [this]() { SubscribeToPower(); });
 ```
 
 Pass the returned handle to `CancelWhenStateReady` in End Play.
+
+Blueprint has no node for that. Subscribe To Fact Added subscribes at once, whatever is held, so in Blueprint use the component for anything that has to wait.

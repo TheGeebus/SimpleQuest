@@ -1,26 +1,58 @@
 # SimpleCore
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) ![Unreal Engine](https://img.shields.io/badge/Unreal-5.6%20%7C%205.7%20%7C%205.8-dea309?style=flat&logo=unrealengine)
 
-**Events and facts, addressed by gameplay tag, for Unreal Engine.** Free and MIT licensed.
+**Let any part of your game say what happened, and ask what is true, without a reference to anything else.**
 
-A generator starts, and the lamps should come on. The generator shouldn't need a reference to every lamp, and a lamp that streams in a minute later should still know the power is on. SimpleCore handles both with two shared services that any system can reach:
+SimpleCore is an event bus and a fact store for Unreal Engine, both addressed by gameplay tags. Free and MIT licensed.
+
+<!-- IMAGE: lead gif. The generator starts, the placed lamp lights, a second lamp spawns and is already lit. -->
+
+---
+
+## The problem it solves
+
+A generator starts, and the lamps should come on. Each of Unreal's own tools needs one side to hold the other:
+
+| Unreal gives you                 | What it asks for                                                              |
+|----------------------------------|-------------------------------------------------------------------------------|
+| Cast To, or a direct reference   | The generator has to know about every lamp                                    |
+| An Event Dispatcher              | Each lamp has to get a reference to the generator before it can bind          |
+| A boolean on the Game Instance   | Anything can read it, but nothing is told when it changes                     |
+
+The first two also leave out a lamp that spawns or streams in a minute later. The event has already gone by.
+
+SimpleCore puts two shared services between them, which any actor, component, or widget can reach:
 
 - a **signal bus** for what just happened, and
 - a **fact store** for what is true right now.
 
-Both are addressed by gameplay tags, so the systems on either side only have to agree on a tag. Everything works from Blueprint and from C++.
+The generator adds the fact `Power.On`. Each lamp watches `Power.On`. Neither knows the other exists, and a lamp that arrives late is told the power is already on.
+
+---
+
+## Signal or fact?
+
+This is the one choice you make each time you use it.
+
+| In your game                    | Use        | Why                                                                                      |
+|---------------------------------|------------|------------------------------------------------------------------------------------------|
+| Lightning strikes               | **Signal** | It happens and it's over. Whatever is subscribed at that moment hears it                 |
+| An item is picked up            | **Signal** | The same, with the item attached as data                                                 |
+| The power is on                 | **Fact**   | It stays true. Anything can ask, and anything that arrives late is told                  |
+| The boss has been defeated      | **Fact**   | Add it once and never remove it                                                          |
+| The player is in combat         | **Fact**   | Facts are counted. Each enemy that joins adds one, and it's true until the last leaves   |
 
 ---
 
 ## What you get
 
-- **Publish without references.** One system publishes a struct on a tag, and any other system subscribes to that tag. Neither has to know the other exists, or be created first.
-- **Listen to a whole branch.** A subscription to `Weather` hears `Weather.Storm` and `Weather.Storm.Lightning` too, and is told which one was published. Any subscription can be narrowed to its exact tag.
-- **One event on several tags, heard once.** A storm in the north can be both `Weather.Storm` and `Region.North.Weather`. Publish it on both in one call, and something listening to both is still called only once.
+- **Publish without references.** One Blueprint publishes a signal on a tag, with a struct of data attached if you want one. Anything subscribed to that tag hears it. Neither side holds the other.
 - **Facts you can ask about.** Add a fact, check it, and remove it. Facts are counted, so two generators can both hold `Power.On`, and it stays true until the second one stops.
-- **Late arrivals catch up.** An actor that spawns or streams in after the power came on is told so when it subscribes to the fact. The message is marked as a catch-up, so the lamp can light without playing its switch-on sound.
+- **Late arrivals catch up.** An actor that spawns or streams in after the power came on is told so when it starts watching the fact. The message is marked as a catch-up, so the lamp can light without playing its switch-on sound.
 - **A component for the common case.** Put **Simple Core Observer** on an actor, list the facts it cares about, and bind two events. It subscribes, catches up, and cleans up after itself.
 - **See it while it runs.** The Facts Panel lists every fact and its count during Play In Editor.
+- **Listen to a whole branch.** A subscription to `Weather` hears `Weather.Storm` and `Weather.Storm.Lightning` too, and is told which one was published. Any subscription can be narrowed to its exact tag.
+- **One event on several tags, heard once.** A storm in the north can be both `Weather.Storm` and `Region.North.Weather`. Publish it on both in one call, and a handler listening to both is still called only once.
 
 SimpleCore is two subsystems, one component, a Blueprint library, and an editor module. It depends only on the engine, has no content, and adds no tags to your project.
 
@@ -41,19 +73,25 @@ Weather                          hears it
 
 A signal is gone once it's delivered. A fact stays: the store keeps a count for each tag, and the fact is true while its count is above zero. When a fact becomes true or stops being true, the store publishes that on the fact's own tag through the same bus.
 
-So use a signal for something that happens, like a lightning strike, and a fact for something that is so, like the power being on.
+Three names differ between these pages and the editor:
+
+| These pages say | The editor and the code say                                |
+|-----------------|------------------------------------------------------------|
+| signal          | **message**, as in the **Publish Message** node            |
+| tag             | **channel**, for the tag a signal is published on          |
+| fact store      | **World State**, in the Facts Panel and the class names    |
 
 ---
 
 ## Get started
 
-You need Unreal Engine 5.6, 5.7, or 5.8, and Visual Studio 2022 or Xcode with C++20 support.
+You need Unreal Engine 5.6, 5.7, or 5.8, and Visual Studio 2022 with C++20 support. SimpleCore is built and tested on Windows.
 
 > **Already using SimpleQuest?** It comes with SimpleCore, so there is nothing to install. Don't add a second copy.
 
 1. Clone or download this repository into your project's `Plugins/SimpleCore` folder.
 2. Generate project files and build the **Development Editor** target.
-3. Follow [Getting started](Docs/GettingStarted.md): a generator, a lamp, and one fact between them, first in Blueprint and then in C++.
+3. Follow [Getting started](Docs/GettingStarted.md): a generator, a lamp, and one fact between them, built from an empty level in Blueprint, and then in C++.
 
 ---
 
@@ -74,6 +112,7 @@ You need Unreal Engine 5.6, 5.7, or 5.8, and Visual Studio 2022 or Xcode with C+
 - **No networking.** The server and each client have their own bus and their own facts. Replicating either is up to your project.
 - **No values, only counts.** A fact answers *is this true* and *how many times over*. Fuel levels, names, and positions belong in your own code.
 - **No queue.** A handler runs inside the publish call, on the game thread, so it has finished by the time the call returns.
+- **Not everything has a Blueprint node.** Publishing, subscribing, facts, and saving them all do. Making several fact changes as one, and running your own code when a readiness hold ends, take C++. Each page says which.
 
 ---
 
@@ -85,7 +124,9 @@ The GameplayMessageRouter plugin from Epic's Lyra sample also sends typed messag
 
 ## Status
 
-SimpleCore is pre-1.0. The API can still change between minor versions, and the [CHANGELOG](CHANGELOG.md) says what changed. It was built as the foundation of [SimpleQuest](https://github.com/TheGeebus/SimpleQuest), a game progression framework that sends its events and stores its state through it. Nothing in SimpleCore depends on SimpleQuest.
+SimpleCore is pre-1.0. The API can still change between minor versions, and the [CHANGELOG](CHANGELOG.md) says what changed.
+
+It was built as the foundation of [SimpleQuest](https://github.com/TheGeebus/SimpleQuest), a game progression framework that sends its events and stores its state through it. Nothing in SimpleCore depends on SimpleQuest. Its automated tests run on Unreal Engine 5.6, 5.7, and 5.8.
 
 ---
 

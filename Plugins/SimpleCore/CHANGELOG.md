@@ -10,7 +10,11 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 ### Added
 
-- **Readiness holds.** Code that fills the world state after play begins can hold Observer components back until it's done, so they catch up on all the facts. See [When the facts arrive late](Docs/WorldState.md#when-the-facts-arrive-late).
+- **Readiness holds.** Code that fills the world state after play begins can hold Observer components back until it's done, so they catch up on all the facts. Blueprint has **Add Readiness Hold**, **Release Readiness Hold**, and **Is State Ready**. See [When the facts arrive late](Docs/WorldState.md#when-the-facts-arrive-late).
+
+- **Clear All Facts.** Removes every fact in one call, for a new game or a return to the main menu. Facts outlive a level change, and removing them all took C++ before. See [Starting over](Docs/WorldState.md#starting-over).
+
+- **Facts can be saved and loaded from Blueprint.** **Get All Facts** and **Restore Facts** are nodes now. See [Saving and loading](Docs/WorldState.md#saving-and-loading).
 
 - **Several facts can change as one.** In C++, `FScopedFactChanges` holds back the events of every fact change made inside it until the last one is done. See [When others are told](Docs/WorldState.md#when-others-are-told).
 
@@ -20,9 +24,15 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 - **Signal routing has two choices now, Exact Match and Descendants.** Ancestors and Bidirectional are gone. They were never finished: Ancestors acted like Exact Match, and Bidirectional like Descendants. Saved Blueprints that used them switch to the one they already acted like. **This is a breaking change if your C++ names `ESignalRoutingMode::Ancestors`, `ESignalRoutingMode::Bidirectional`, `IncludesAncestors`, or `ESignalSubscriberRouting`,** an enum nothing used, which is gone as well.
 
+- **Subscribe To Fact Added and Subscribe To Fact Removed hand your event the fact's tag.** Subscribe To Fact Added's event also gets **Catch Up**. Before, both handed over a payload to unpack with Get Instanced Struct Value. **This is a breaking change for a Blueprint that binds an event to either node:** change the event's inputs to **Fact Tag**, plus **Catch Up** for Subscribe To Fact Added. In C++, `SubscribeToFactAddedDynamic` takes the new `FOnWorldStateFactAdded`.
+
 - **Up to eight Facts Panels can be open at once.** There was no limit before.
 
 ### Fixes
+
+- **A node that can't reach a game says so.** Called from an object that isn't part of a running game, or in a game instance's Init event, a SimpleCore node did nothing and logged nothing. It now logs a Warning that names the node and the object. Unsubscribe Listener and Unsubscribe From Channel stay quiet, because they run while things are being torn down, and so does every node in the editor outside play.
+
+- **Restore Facts keeps only facts.** A map entry with no tag, or with a count below one, went into the store as it was. Clear Fact and Clear All Facts then announced it as removed when it had never been true, and a negative count absorbed the Add Fact calls that followed. Those entries are now left out, and a Warning names them.
 
 - **An event could be lost when one function listened for two event types.** If the first subscription skipped an event because it was the wrong type, the bus still counted the function as called, and skipped the subscription that wanted it.
 

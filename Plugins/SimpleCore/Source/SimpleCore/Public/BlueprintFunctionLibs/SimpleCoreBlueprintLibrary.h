@@ -18,6 +18,10 @@ class FOnSignalReceived;
  * SimpleCore's Blueprint nodes. Each one finds the right subsystem for you and forwards the call, so a graph never
  * has to go through Get Game Instance and Get Subsystem first. The subsystems themselves have no Blueprint functions.
  *
+ * A node called from something that isn't part of a running game has nothing to act on. It does nothing and logs a
+ * Warning that names the node and the object. The same goes for a game instance's Init event, which runs before the
+ * game instance has made its subsystems.
+ *
  * C++ has typed versions of the publish and subscribe calls on USignalSubsystem. Those are templates, which Blueprint
  * can't call, so the nodes here carry the payload as an FInstancedStruct instead.
  */
@@ -159,6 +163,19 @@ public:
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
     static void ClearFact(UObject* WorldContextObject, FGameplayTag Tag, bool bSuppressBroadcast = false);
 
+    /**
+     * Removes every fact. Use it when a new game starts or the player goes back to the main menu: facts belong to the
+     * game instance, so they are still there after a level change.
+     *
+     * Events bound with Subscribe To Fact Removed, and the Observer component's On Fact Removed, fire for each fact that
+     * was removed, once all of them are gone. Tick Suppress Broadcast to remove them without telling anyone.
+     *
+     * This removes every fact in the store, whichever plugin or graph added it.
+     */
+    UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static void ClearAllFacts(UObject* WorldContextObject, bool bSuppressBroadcast = false);
+
     /** Returns true if the fact's count is greater than zero. */
     UFUNCTION(BlueprintCallable, BlueprintPure, Category = "SimpleCore|World State",
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
@@ -182,10 +199,9 @@ public:
      * Your event is told once about each fact. If it already watches Power, subscribing it to Power.On as well doesn't
      * tell it again that Power.On is true.
      *
-     * A replayed delivery carries bCatchUp = true on the payload. Read it as "this is already true", not "this just
-     * happened" - skip one-shots like a sound or a popup on those, and run state-setting logic either way. The
-     * MatchedChannel pin is the specific fact's tag, so a graph bound to a parent tag reads the same value it would on
-     * a live hit.
+     * Your event has two pins. Fact Tag is the fact that is true - the specific one, even when you subscribed to a parent
+     * tag. Catch Up is true when the fact was already true as you subscribed. Read that as "this is already true", not
+     * "this just happened": skip one-shots like a sound or a popup, and run state-setting logic either way.
      *
      * Removals are not replayed. See Subscribe To Fact Removed, which is where that rule and its reasoning live.
      *
@@ -197,12 +213,13 @@ public:
     static void SubscribeToFactAdded(
         UObject* WorldContextObject,
         FGameplayTag Channel,
-        const FOnSignalReceived& OnFactAdded,
+        const FOnWorldStateFactAdded& OnFactAdded,
         ESignalRoutingMode Routing = ESignalRoutingMode::Descendants);
     
     /**
-     * Subscribe to a fact becoming false. The counterpart to Subscribe To Fact Added, and simpler: facts already
-     * removed are not replayed, and that is deliberate rather than missing.
+     * Subscribe to a fact becoming false. Your event's Fact Tag pin is the fact that was removed. The counterpart to
+     * Subscribe To Fact Added, and simpler: facts already removed are not replayed, and that is deliberate rather than
+     * missing.
      *
      * A fact store answers one question - is this true NOW. Nearly every tag that could exist is absent, so
      * "already removed" is not a state you can be caught up on; it is the default. And a removal that already
@@ -219,8 +236,56 @@ public:
     static void SubscribeToFactRemoved(
         UObject* WorldContextObject,
         FGameplayTag Channel,
-        const FOnSignalReceived& OnFactRemoved,
+        const FOnWorldStateFactRemoved& OnFactRemoved,
         ESignalRoutingMode Routing = ESignalRoutingMode::Descendants);
+
+    /**
+     * Returns a copy of every fact and its count, for saving. Keep the map in your Save Game object and hand it to
+     * Restore Facts after loading. The copy doesn't change when the facts do.
+     */
+    UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static TMap<FGameplayTag, int32> GetAllFacts(UObject* WorldContextObject);
+
+    /**
+     * Replaces every fact with the ones in Facts, for loading a save made with Get All Facts.
+     *
+     * No fact events fire: loading swaps the whole store, and nothing in the game just happened. Anything that subscribes
+     * afterward is told what is true as it subscribes. Anything already subscribed is not told, so restore before the
+     * things that watch facts start watching. Observer components register on the tick after Begin Play, so a restore
+     * done in a Begin Play as the level starts is in time for them.
+     *
+     * An entry with no tag, or a count below one, is left out, and a Warning in the log names it.
+     *
+     * A game instance's Init event is too early: there this node does nothing and logs a Warning.
+     */
+    UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static void RestoreFacts(UObject* WorldContextObject, const TMap<FGameplayTag, int32>& Facts);
+
+    /**
+     * Says the facts are still being filled in - by a save that loads over several frames, say, or from a server. While
+     * any hold is in place, Observer components wait to register, so none of them catches up on a store that is half full.
+     *
+     * Holder is a name of your choosing, and the same name releases the hold. Taking a name that is already held does
+     * nothing. Only registration waits: Subscribe To Fact Added subscribes at once and catches up on whatever is there.
+     */
+    UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static void AddReadinessHold(UObject* WorldContextObject, FName Holder);
+
+    /**
+     * Releases the hold taken with this name. When the last hold is released, everything that was waiting registers and
+     * catches up, in the order it asked. Releasing a name that isn't held does nothing.
+     */
+    UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static void ReleaseReadinessHold(UObject* WorldContextObject, FName Holder);
+
+    /** True when no readiness hold is in place. Also true when there is no running game to ask. */
+    UFUNCTION(BlueprintCallable, BlueprintPure, Category = "SimpleCore|World State",
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+    static bool IsStateReady(UObject* WorldContextObject);
 
     // ── Gameplay Tags ──────────────────────────────────────────────────────────────────────────────
 
@@ -231,17 +296,5 @@ public:
      */
     UFUNCTION(BlueprintCallable, BlueprintPure, Category = "SimpleCore|Tags")
     static FGameplayTag GetDirectParentTag(FGameplayTag Tag);
-
-private:
-    /**
-     * Resolves the SignalSubsystem from a WorldContext via World → GameInstance → Subsystem. Returns null
-     * on any resolution failure, and callers then do nothing.
-     */
-    static USignalSubsystem* GetSignalSubsystem(const UObject* WorldContextObject);
-
-    /**
-     * Resolves the WorldStateSubsystem from a WorldContext via the same chain. Same null-on-failure
-     * contract as GetSignalSubsystem.
-     */
-    static UWorldStateSubsystem* GetWorldStateSubsystem(const UObject* WorldContextObject);
 };
+

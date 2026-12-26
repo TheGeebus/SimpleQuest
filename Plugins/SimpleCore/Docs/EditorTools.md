@@ -4,7 +4,7 @@
 
 ## The Facts Panel
 
-Open **Window > Developer Tools > Debug > Facts Panel**. The **World State** view lists every fact and its count, and updates while you play.
+Open **Tools > Debug > Facts Panel**. The **World State** view lists every fact and its count, and updates while you play.
 
 - Filter by tag with the search box, and click a column to sort.
 - Right-click selected rows to copy them as a list of tags, as a tag container you can paste into a property, or as rows for a spreadsheet.
@@ -46,8 +46,8 @@ SimpleCore logs to `LogSimpleCore`. Set its level in **Project Settings > Plugin
 
 | Level            | What it adds                                                                     |
 |------------------|----------------------------------------------------------------------------------|
-| **Verbose**      | Each subscribe and unsubscribe, each C++ publish, and each change to a fact      |
-| **Very Verbose** | Every publish, including those from Blueprint                                    |
+| **Verbose**      | Each subscribe and unsubscribe, each change to a fact, and each typed C++ publish |
+| **Very Verbose** | Every publish, including those from Blueprint and `PublishRawMessage`             |
 
 If a handler isn't being called, set Verbose and check that the tag you subscribed to is the published tag or one above it.
 
@@ -67,6 +67,6 @@ Every time something marks a package with that text in its path as changed, the 
 
 ## Tests
 
-SimpleCore's automation tests are in **Window > Developer Tools > Session Frontend**, on the Automation tab, under `SimpleCore`.
+SimpleCore's automation tests are in **Tools > Session Frontend**, on the Automation tab, under `SimpleCore`.
 
 If you write tests that need gameplay tags of their own, `FScopedFixtureGameplayTags` registers them for one test and removes them when it ends, so they don't show up in your project's tag pickers. Its header, `ScopedFixtureGameplayTags.h`, explains how to use it.

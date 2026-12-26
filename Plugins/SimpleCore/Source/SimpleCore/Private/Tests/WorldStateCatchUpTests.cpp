@@ -352,8 +352,8 @@ bool FWorldStateCatchUp_OverlappingSubscriptionsCatchUpOnce::RunTest(const FStri
 
 	// The Blueprint node, which binds by name and so identifies its handler a different way.
 	TStrongObjectPtr<UFactCatchUpTestListener> Dynamic(NewObject<UFactCatchUpTestListener>(Fixture.GameInstance.Get()));
-	FOnSignalReceived Delegate;
-	Delegate.BindUFunction(Dynamic.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleFactDynamic));
+	FOnWorldStateFactAdded Delegate;
+	Delegate.BindUFunction(Dynamic.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFact));
 	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Dynamic.Get(), TAG_CatchUpFixture_Root, Delegate);
 	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Dynamic.Get(), TAG_CatchUpFixture_Bravo, Delegate);
 	TestEqual(TEXT("Blueprint node: times told about the fact both match"), Dynamic->TimesTold(TAG_CatchUpFixture_Deep), 1);
@@ -835,6 +835,223 @@ bool FWorldStateReadiness_GoneOwnerIsSkipped::RunTest(const FString& Parameters)
 
 	Fixture.WorldState->ReleaseReadinessHold(Hold);
 	TestEqual(TEXT("runs of a callback whose owner was collected"), Runs, 0);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Clearing every fact is one change. A subscriber told that one fact is gone must not find the others
+// still there, and the events go out in tag order, so the same game tells them the same way every run.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateChanges_ClearAllFactsIsOneChange,
+	"SimpleCore.WorldState.Changes.ClearAllFactsIsOneChange", CatchUpTestFlags)
+bool FWorldStateChanges_ClearAllFactsIsOneChange::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	// Added out of tag order, and one of them twice.
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+
+	Fixture.WorldState->SubscribeToFactRemoved(TAG_CatchUpFixture_Root, Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleFactRemoved);
+	int32 FactsLeftWhileTold = 0;
+	Fixture.Listener->OnToldRemoved = [&Fixture, &FactsLeftWhileTold](const FGameplayTag)
+	{
+		FactsLeftWhileTold += Fixture.WorldState->GetAllFacts().Num();
+	};
+	int32 Refreshes = 0;
+	const FDelegateHandle Refresh = Fixture.WorldState->OnAnyFactChanged.AddLambda([&Refreshes]() { ++Refreshes; });
+
+	Fixture.WorldState->ClearAllFacts();
+	const TArray<FGameplayTag> InTagOrder = { TAG_CatchUpFixture_Alpha, TAG_CatchUpFixture_Deep };
+	TestTrue(TEXT("removals told in tag order, for the facts under the subscribed tag"), Fixture.Listener->ToldRemoved == InTagOrder);
+	TestEqual(TEXT("facts still in the store while a subscriber was being told"), FactsLeftWhileTold, 0);
+	TestEqual(TEXT("facts in the store afterward"), Fixture.WorldState->GetAllFacts().Num(), 0);
+	TestEqual(TEXT("refreshes"), Refreshes, 1);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->ClearAllFacts(true);
+	TestEqual(TEXT("removals told once a suppressed clear had run as well"), Fixture.Listener->ToldRemoved.Num(), 2);
+	TestFalse(TEXT("the fact is true after a suppressed clear"), Fixture.WorldState->HasFact(TAG_CatchUpFixture_Alpha));
+	TestEqual(TEXT("refreshes after one more add and the suppressed clear"), Refreshes, 3);
+
+	Fixture.WorldState->OnAnyFactChanged.Remove(Refresh);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A map handed to RestoreFacts can be built by hand, so it can carry entries that are not facts: no tag,
+// or a count below one. They are left out. Kept, one would be listed with the facts and announced as
+// removed without ever having been true, and a negative count would swallow the adds that follow it.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateChanges_RestoreKeepsOnlyFacts,
+	"SimpleCore.WorldState.Changes.RestoreKeepsOnlyFacts", CatchUpTestFlags)
+bool FWorldStateChanges_RestoreKeepsOnlyFacts::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	Fixture.WorldState->SubscribeToFactRemoved(TAG_CatchUpFixture_Root, Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleFactRemoved);
+
+	TMap<FGameplayTag, int32> Saved;
+	Saved.Add(TAG_CatchUpFixture_Alpha, 2);
+	Saved.Add(TAG_CatchUpFixture_Deep, 0);
+	Saved.Add(TAG_CatchUpFixture_Bravo, -1);
+	Saved.Add(FGameplayTag(), 3);
+
+	AddExpectedMessagePlain(TEXT("WorldState::RestoreFacts: left out 3 of 4"), ELogVerbosity::Warning);
+	Fixture.WorldState->RestoreFacts(Saved);
+	TestEqual(TEXT("entries in the store after restoring one fact and three entries that are not facts"),
+		Fixture.WorldState->GetAllFacts().Num(), 1);
+	TestEqual(TEXT("count of the fact that was restored"), Fixture.WorldState->GetFactValue(TAG_CatchUpFixture_Alpha), 2);
+
+	Fixture.WorldState->ClearFact(TAG_CatchUpFixture_Deep);
+	TestEqual(TEXT("removal events for a tag restored with a count of zero"), Fixture.Listener->ToldRemoved.Num(), 0);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	TestTrue(TEXT("a fact added once is true, where the restored map had a count of -1 for it"),
+		Fixture.WorldState->HasFact(TAG_CatchUpFixture_Bravo));
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The Blueprint nodes, called the way a graph calls them: a static function handed the object the
+// graph belongs to.
+// -------------------------------------------------------------------------------------------------
+namespace
+{
+	/** Stands in for a graph's self: an object that belongs to the fixture's running game. */
+	TStrongObjectPtr<UFactCatchUpTestListener> MakeGraphOwner(const FLiveCatchUpFixture& Fixture)
+	{
+		return TStrongObjectPtr<UFactCatchUpTestListener>(NewObject<UFactCatchUpTestListener>(Fixture.GameInstance.Get()));
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleCoreNodes_FactsSurviveASaveAndLoad,
+	"SimpleCore.BlueprintNodes.FactsSurviveASaveAndLoad", CatchUpTestFlags)
+bool FSimpleCoreNodes_FactsSurviveASaveAndLoad::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	const TStrongObjectPtr<UFactCatchUpTestListener> Graph = MakeGraphOwner(Fixture);
+
+	USimpleCoreBlueprintLibrary::AddFact(Graph.Get(), TAG_CatchUpFixture_Alpha);
+	USimpleCoreBlueprintLibrary::AddFact(Graph.Get(), TAG_CatchUpFixture_Alpha);
+	USimpleCoreBlueprintLibrary::AddFact(Graph.Get(), TAG_CatchUpFixture_Deep);
+
+	const TMap<FGameplayTag, int32> Saved = USimpleCoreBlueprintLibrary::GetAllFacts(Graph.Get());
+	USimpleCoreBlueprintLibrary::ClearAllFacts(Graph.Get());
+	TestEqual(TEXT("facts in the store after Clear All Facts"), Fixture.WorldState->GetAllFacts().Num(), 0);
+	TestEqual(TEXT("facts in the saved copy after the store was cleared"), Saved.Num(), 2);
+
+	USimpleCoreBlueprintLibrary::RestoreFacts(Graph.Get(), Saved);
+	TestEqual(TEXT("count of the fact added twice, after Restore Facts"),
+		USimpleCoreBlueprintLibrary::GetFactValue(Graph.Get(), TAG_CatchUpFixture_Alpha), 2);
+	TestTrue(TEXT("the fact added once is true after Restore Facts"), USimpleCoreBlueprintLibrary::HasFact(Graph.Get(), TAG_CatchUpFixture_Deep));
+
+	// Restoring tells nobody. Whoever subscribes afterward is caught up on what came back.
+	Fixture.Watch(TAG_CatchUpFixture_Root);
+	TestEqual(TEXT("restored facts a new subscriber was caught up on"), Fixture.Listener->CatchUps, 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleCoreNodes_FactEventsCarryTheTagAndCatchUp,
+	"SimpleCore.BlueprintNodes.FactEventsCarryTheTagAndCatchUp", CatchUpTestFlags)
+bool FSimpleCoreNodes_FactEventsCarryTheTagAndCatchUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	const TStrongObjectPtr<UFactCatchUpTestListener> Graph = MakeGraphOwner(Fixture);
+
+	FOnWorldStateFactAdded OnAdded;
+	OnAdded.BindUFunction(Graph.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFact));
+	FOnWorldStateFactRemoved OnRemoved;
+	OnRemoved.BindUFunction(Graph.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFactRemoved));
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Graph.Get(), TAG_CatchUpFixture_Root, OnAdded);
+	USimpleCoreBlueprintLibrary::SubscribeToFactRemoved(Graph.Get(), TAG_CatchUpFixture_Root, OnRemoved);
+	TestEqual(TEXT("times told about the fact that was already true"), Graph->TimesTold(TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("events with Catch Up set, after subscribing"), Graph->CatchUps, 1);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	TestEqual(TEXT("times told about a fact added afterward"), Graph->TimesTold(TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("events with Catch Up set, after a live add"), Graph->CatchUps, 1);
+	TestEqual(TEXT("removal events while facts were only being added"), Graph->ToldRemoved.Num(), 0);
+
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	const TArray<FGameplayTag> OneRemoval = { TAG_CatchUpFixture_Alpha };
+	TestTrue(TEXT("one removal event, carrying the removed fact's tag"), Graph->ToldRemoved == OneRemoval);
+	TestEqual(TEXT("added events after a removal"), Graph->Told.Num(), 2);
+
+	// Some other message on a watched tag is not a fact changing.
+	Fixture.Signals->PublishMessage(TAG_CatchUpFixture_Deep, FSignalDedupeTestEvent());
+	TestEqual(TEXT("added events after another kind of message on a watched tag"), Graph->Told.Num(), 2);
+	TestEqual(TEXT("removal events after another kind of message on a watched tag"), Graph->ToldRemoved.Num(), 1);
+
+	USimpleCoreBlueprintLibrary::UnsubscribeListener(Graph.Get());
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Deep);
+	TestEqual(TEXT("added events after Unsubscribe Listener"), Graph->Told.Num(), 2);
+	TestEqual(TEXT("removal events after Unsubscribe Listener"), Graph->ToldRemoved.Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleCoreNodes_ReadinessHolds,
+	"SimpleCore.BlueprintNodes.ReadinessHolds", CatchUpTestFlags)
+bool FSimpleCoreNodes_ReadinessHolds::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	const TStrongObjectPtr<UFactCatchUpTestListener> Graph = MakeGraphOwner(Fixture);
+
+	const FName Hold(TEXT("ReadinessNodeTestHold"));
+	TestTrue(TEXT("Is State Ready, before any hold"), USimpleCoreBlueprintLibrary::IsStateReady(Graph.Get()));
+	USimpleCoreBlueprintLibrary::AddReadinessHold(Graph.Get(), Hold);
+	TestFalse(TEXT("Is State Ready, while a hold is in place"), USimpleCoreBlueprintLibrary::IsStateReady(Graph.Get()));
+	USimpleCoreBlueprintLibrary::ReleaseReadinessHold(Graph.Get(), Hold);
+	TestTrue(TEXT("Is State Ready, once the hold is released"), USimpleCoreBlueprintLibrary::IsStateReady(Graph.Get()));
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A node called from something that isn't part of a running game has nothing to act on, and says so by
+// name. Two callers are left quiet on purpose: the unsubscribe nodes, which run during teardown, and
+// anything in an editor world, where a Construction Script can run every frame.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleCoreNodes_SayWhenThereIsNoGame,
+	"SimpleCore.BlueprintNodes.SayWhenThereIsNoGame", CatchUpTestFlags)
+bool FSimpleCoreNodes_SayWhenThereIsNoGame::RunTest(const FString& Parameters)
+{
+	const FCatchUpFixtureTags Tags;
+	const UWorld::InitializationValues Bare = UWorld::InitializationValues().InitializeScenes(false).CreatePhysicsScene(false).CreateFXSystem(false)
+		.AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false).RequiresHitProxies(false);
+
+	// In no world at all.
+	const TStrongObjectPtr<UFactCatchUpTestListener> Stray(NewObject<UFactCatchUpTestListener>());
+	AddExpectedMessagePlain(TEXT("Add Fact was called from"), ELogVerbosity::Warning);
+	USimpleCoreBlueprintLibrary::AddFact(Stray.Get(), TAG_CatchUpFixture_Alpha);
+
+	const int32 WarningsBeforeUnsubscribing = ExecutionInfo.GetWarningTotal();
+	USimpleCoreBlueprintLibrary::UnsubscribeListener(Stray.Get());
+	USimpleCoreBlueprintLibrary::UnsubscribeFromChannel(TAG_CatchUpFixture_Alpha, Stray.Get());
+	TestEqual(TEXT("Warnings from the two unsubscribe nodes"), ExecutionInfo.GetWarningTotal() - WarningsBeforeUnsubscribing, 0);
+
+	// In a game whose game instance has no subsystems yet, as during its Init event.
+	UWorld* GameWorld = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Bare);
+	GameWorld->SetGameInstance(NewObject<UGameInstance>(GEngine));
+	AddExpectedMessagePlain(TEXT("Restore Facts was called while the game instance"), ELogVerbosity::Warning);
+	USimpleCoreBlueprintLibrary::RestoreFacts(NewObject<UFactCatchUpTestListener>(GameWorld), TMap<FGameplayTag, int32>());
+	GameWorld->SetGameInstance(nullptr);
+	GameWorld->DestroyWorld(false);
+
+	// In an editor world. A different node from the one above, whose Warning the test expects: an expected message isn't counted.
+	UWorld* PreviewWorld = UWorld::CreateWorld(EWorldType::EditorPreview, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Bare);
+	const int32 WarningsBeforeTheEditorWorld = ExecutionInfo.GetWarningTotal();
+	USimpleCoreBlueprintLibrary::RemoveFact(NewObject<UFactCatchUpTestListener>(PreviewWorld), TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("Warnings from a node called in an editor world"), ExecutionInfo.GetWarningTotal() - WarningsBeforeTheEditorWorld, 0);
+	PreviewWorld->DestroyWorld(false);
 	return true;
 }
 

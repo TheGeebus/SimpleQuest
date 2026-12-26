@@ -65,6 +65,22 @@ void UWorldStateSubsystem::ClearFact(const FGameplayTag Tag, const bool bSuppres
 	NoteChange(Tag, false, !bSuppressBroadcast);
 }
 
+void UWorldStateSubsystem::ClearAllFacts(const bool bSuppressBroadcast)
+{
+	// In tag order, as catch-up is, so the same game tells its subscribers the same way every run.
+	TArray<FGameplayTag> Tags;
+	WorldFacts.GenerateKeyArray(Tags);
+	Tags.Sort([](const FGameplayTag& A, const FGameplayTag& B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+
+	UE_LOG(LogSimpleCore, Log, TEXT("WorldState::ClearAllFacts: removing %d fact(s) broadcast=%s"),
+		Tags.Num(),
+		bSuppressBroadcast ? TEXT("no") : TEXT("yes"));
+
+	// One change. Every event goes out after the last fact is gone, so no subscriber is told about one while the rest are still true.
+	const FScopedFactChanges Together(this);
+	for (const FGameplayTag& Tag : Tags) { ClearFact(Tag, bSuppressBroadcast); }
+}
+
 FScopedFactChanges::FScopedFactChanges(UWorldStateSubsystem* InWorldState) : WorldState(InWorldState)
 {
 	if (WorldState) { ++WorldState->OpenChangeScopes; }
@@ -147,21 +163,65 @@ void UWorldStateSubsystem::GetFactsMatching(const FGameplayTag Channel, const ES
 		OutFacts.Num());
 }
 
-FDelegateHandle UWorldStateSubsystem::SubscribeToFactAddedDynamic(const FGameplayTag Channel, const FOnSignalReceived& Delegate, const ESignalRoutingMode Routing)
+FDelegateHandle UWorldStateSubsystem::SubscribeToFactAddedDynamic(const FGameplayTag Channel, FOnWorldStateFactAdded Delegate, const ESignalRoutingMode Routing)
 {
-	const UObject* Listener = Delegate.GetUObject();
+	UObject* Listener = Delegate.GetUObject();
 	if (!Listener || !Delegate.IsBound()) return FDelegateHandle();
 
 	return SubscribeWithCatchUp(Channel, Routing, Listener, USignalSubsystem::MakeDynamicHandlerKey(Listener, Delegate.GetFunctionName()),
 		[&](USignalSubsystem& Signals)
 		{
-			return Signals.SubscribeMessageOfType(Channel, FWorldStateFactAddedEvent::StaticStruct(), Delegate, Routing);
+			return SubscribeFactDelegate(Signals, Channel, Routing, Listener, Delegate.GetFunctionName(), [Delegate](const FInstancedStruct& Payload)
+			{
+				const FWorldStateFactAddedEvent* Event = Payload.GetPtr<FWorldStateFactAddedEvent>();
+				if (!Event || !Delegate.IsBound()) return false;
+				Delegate.Execute(Event->StateTag, Event->bCatchUp);
+				return true;
+			});
 		},
 		[&](const FGameplayTag FactTag)
 		{
-			Delegate.ExecuteIfBound(FactTag, FInstancedStruct::Make<FWorldStateFactAddedEvent>(FWorldStateFactAddedEvent(FactTag, true)));
+			Delegate.ExecuteIfBound(FactTag, true);
 		},
 		nullptr);
+}
+
+FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemovedDynamic(const FGameplayTag Channel, FOnWorldStateFactRemoved Delegate, const ESignalRoutingMode Routing)
+{
+	USignalSubsystem* Signals = GetSignalSubsystem();
+	UObject* Listener = Delegate.GetUObject();
+	if (!Signals || !Listener || !Channel.IsValid() || !Delegate.IsBound()) return FDelegateHandle();
+
+	// No store lookup here, unlike the Added form: with nothing to replay there is no snapshot to take.
+	return SubscribeFactDelegate(*Signals, Channel, Routing, Listener, Delegate.GetFunctionName(), [Delegate](const FInstancedStruct& Payload)
+	{
+		const FWorldStateFactRemovedEvent* Event = Payload.GetPtr<FWorldStateFactRemovedEvent>();
+		if (!Event || !Delegate.IsBound()) return false;
+		Delegate.Execute(Event->StateTag);
+		return true;
+	});
+}
+
+FDelegateHandle UWorldStateSubsystem::SubscribeFactDelegate(USignalSubsystem& Signals, const FGameplayTag Channel, const ESignalRoutingMode Routing,
+	UObject* Listener, const FName FunctionName, TFunction<bool(const FInstancedStruct&)> Call)
+{
+	check(IsInGameThread());
+
+	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::SubscribeFactDelegate: channel='%s' listener='%s' function='%s'"),
+		*Channel.ToString(),
+		*Listener->GetName(),
+		*FunctionName.ToString());
+
+	FSignalSubscriberRecord Record;
+	Record.Listener = Listener;
+	Record.Handle = FDelegateHandle(FDelegateHandle::GenerateNewHandle);
+	Record.Routing = Routing;
+	Record.HandlerKey = USignalSubsystem::MakeDynamicHandlerKey(Listener, FunctionName);
+	Record.Dispatcher = [WeakListener = TWeakObjectPtr<UObject>(Listener), Call = MoveTemp(Call)](const FGameplayTag, const FInstancedStruct& Payload)
+	{
+		return WeakListener.IsValid() && Call(Payload);
+	};
+	return Signals.AddSubscription(Channel, MoveTemp(Record));
 }
 
 FDelegateHandle UWorldStateSubsystem::SubscribeWithCatchUp(const FGameplayTag Channel, const ESignalRoutingMode Routing, const UObject* Listener,
@@ -204,8 +264,26 @@ FDelegateHandle UWorldStateSubsystem::SubscribeWithCatchUp(const FGameplayTag Ch
 
 void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts)
 {
+	// The store holds only what is true: a tag with a count of one or more. A map built by hand can carry other entries, and
+	// they are left out. Kept, one would be listed with the facts and announced as removed by ClearFact without ever having been
+	// true, and a negative count would swallow the adds that follow it.
+	TMap<FGameplayTag, int32> Restored;
+	Restored.Reserve(InFacts.Num());
+	TArray<FString> LeftOut;
+	for (const TPair<FGameplayTag, int32>& Fact : InFacts)
+	{
+		if (Fact.Key.IsValid() && Fact.Value > 0) { Restored.Add(Fact.Key, Fact.Value); }
+		else if (Fact.Key.IsValid()) { LeftOut.Add(FString::Printf(TEXT("'%s' with a count of %d"), *Fact.Key.ToString(), Fact.Value)); }
+		else { LeftOut.Add(TEXT("an entry with no tag")); }
+	}
+	if (LeftOut.Num() > 0)
+	{
+		UE_LOG(LogSimpleCore, Warning, TEXT("WorldState::RestoreFacts: left out %d of %d entries that can't be facts: %s. A fact has a tag "
+			"and a count of one or more."), LeftOut.Num(), InFacts.Num(), *FString::Join(LeftOut, TEXT(", ")));
+	}
+
 	const TMap<FGameplayTag, int32> Before = WorldFacts;
-	WorldFacts = InFacts;
+	WorldFacts = MoveTemp(Restored);
 
 	// Nothing is published here, so whoever is subscribed hasn't been told about the facts that just became true. Nor about one
 	// added a moment ago, if its event was still waiting to go out: that event is dropped below.
@@ -221,6 +299,8 @@ void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts
 		}
 	}
 	UnpublishedChanges.Reset();
+
+	UE_LOG(LogSimpleCore, Log, TEXT("WorldState::RestoreFacts: %d fact(s) restored, replacing %d"), WorldFacts.Num(), Before.Num());
 	OnAnyFactChanged.Broadcast();
 }
 

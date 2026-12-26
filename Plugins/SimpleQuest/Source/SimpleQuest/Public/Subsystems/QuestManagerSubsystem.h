@@ -636,7 +636,8 @@ private:
 	 * Add/Remove must stay symmetric - each Add bumps the ref-count by N (1 + alias count); the paired
 	 * Remove decrements by N. The boolean idempotency guards in SetQuest* check canonical to prevent
 	 * double-bumps under cascade convergence - they don't need per-perspective awareness because canonical
-	 * is the source-of-truth for "is this state already set".
+	 * is the source-of-truth for "is this state already set". Remove checks canonical itself: a placement
+	 * that doesn't have the fact leaves the shared tags alone, because what they count is another's.
 	 */
 	void AddStateFactAcrossPerspectives(FGameplayTag InputTag, EQuestStateLeaf Leaf);
 	void RemoveStateFactAcrossPerspectives(FGameplayTag InputTag, EQuestStateLeaf Leaf);

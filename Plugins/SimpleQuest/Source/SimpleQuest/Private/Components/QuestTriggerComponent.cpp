@@ -320,7 +320,7 @@ void UQuestTriggerComponent::AddTagsToTrigger(const FGameplayTagContainer& Tags)
 
 void UQuestTriggerComponent::RemoveTagsFromTrigger(const FGameplayTagContainer& Tags)
 {
-    for (const FGameplayTag& Tag : Tags)
+    for (const FGameplayTag& Tag : FGameplayTagContainer(Tags))   // a copy, because Tags may be this trigger's own list
     {
         if (!StepTagsToTrigger.HasTagExact(Tag)) continue;
         StepTagsToTrigger.RemoveTag(Tag);

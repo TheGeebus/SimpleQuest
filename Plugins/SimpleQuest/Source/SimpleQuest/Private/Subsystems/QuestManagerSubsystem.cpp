@@ -652,10 +652,13 @@ void UQuestManagerSubsystem::RemoveStateFactAcrossPerspectives(FGameplayTag Inpu
     const FGameplayTag CanonicalTag = ResolveToCanonicalTag(InputTag);
     if (!CanonicalTag.IsValid()) return;
 
+    // *** A PLACEMENT TAKES BACK ONLY WHAT IT PUT THERE. *** The tags it shares count every placement that has this fact, so one that doesn't
+    // have it would take away another's.
+    const FGameplayTag CanonicalFact = FQuestTagComposer::ResolveStateFactTag(CanonicalTag, Leaf);
+    if (CanonicalFact.IsValid() && !WorldState->HasFact(CanonicalFact)) return;
+
     // Written under every one of the quest's tags before anyone hears of it under the first.
     const FScopedFactChanges Together(WorldState);
-
-    const FGameplayTag CanonicalFact = FQuestTagComposer::ResolveStateFactTag(CanonicalTag, Leaf);
     if (CanonicalFact.IsValid()) WorldState->RemoveFact(CanonicalFact);
 
     if (UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(CanonicalTag.GetTagName()))

@@ -59,7 +59,7 @@ void UQuestGiverComponent::DeclareGiverQuests()
 {
 	// Declaration only - no owner/world state read, so it's safe before BeginPlay. For placed actors this runs during
 	// level load, ahead of every BeginPlay (where consumers fire questline-start), so the gate decision sees the giver.
-	// The deferred catch-up (GiverCatchUpForQuest) still waits a tick for the owner to finish initializing.
+	// The deferred catch-up (SyncOfferWithFacts) still waits a tick for the owner to finish initializing.
 	for (const FGameplayTag& QuestTag : QuestTagsToGive)
 	{
 		PublishGiverRegistration(QuestTag);
@@ -98,7 +98,7 @@ void UQuestGiverComponent::RegisterQuestGiver()
 	for (const FGameplayTag& QuestTag : QuestTagsToGive)
 	{
 		SubscribeGiverQuest(QuestTag);
-		GiverCatchUpForQuest(QuestTag);
+		SyncOfferWithFacts(QuestTag);
 	}
 
 	if (ActivatedQuestTags.Num() > PriorActivated.Num() || EnabledQuestTags.Num() > PriorEnabled.Num())
@@ -139,19 +139,18 @@ void UQuestGiverComponent::SubscribeGiverQuest(FGameplayTag QuestTag)
 	}
 }
 
-void UQuestGiverComponent::GiverCatchUpForQuest(FGameplayTag QuestTag)
+void UQuestGiverComponent::SyncOfferWithFacts(FGameplayTag QuestTag)
 {
-	UWorldStateSubsystem* WorldState = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UWorldStateSubsystem>() : nullptr;
-	if (!IsValid(WorldState)) return;
+	const UWorldStateSubsystem* WorldState = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UWorldStateSubsystem>() : nullptr;
 
-	const FGameplayTag PendingFact = UGameplayTagsManager::Get().RequestGameplayTag(FQuestTagComposer::MakeStateFact(QuestTag, EQuestStateLeaf::PendingGiver), false);
-	if (!PendingFact.IsValid() || !WorldState->HasFact(PendingFact)) return;
-
-	ActivatedQuestTags.AddTag(QuestTag);
-	if (FQuestLifecycleQuery::IsEnabled(WorldState, ResolveQuestStateSubsystem(), QuestTag))
+	const auto PutOn = [&QuestTag](FGameplayTagContainer& List, const bool bBelongs)
 	{
-		EnabledQuestTags.AddTag(QuestTag);
-	}
+		if (bBelongs) List.AddTag(QuestTag);
+		else List.RemoveTag(QuestTag);
+	};
+	const bool bGivesIt = QuestTagsToGive.HasTagExact(QuestTag);
+	PutOn(ActivatedQuestTags, bGivesIt && FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag));
+	PutOn(EnabledQuestTags, bGivesIt && FQuestLifecycleQuery::IsEnabled(WorldState, ResolveQuestStateSubsystem(), QuestTag));
 }
 
 void UQuestGiverComponent::OnQuestActivatedEventReceived(FGameplayTag Channel, const FQuestActivatedEvent& Event)
@@ -188,7 +187,7 @@ void UQuestGiverComponent::OnQuestDisabledEventReceived(FGameplayTag Channel, co
 	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
 	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
 
-	EnabledQuestTags.RemoveTag(Channel);
+	SyncOfferWithFacts(Channel);
 
 	BroadcastAvailabilityChange(PriorActivated, PriorEnabled, EGiveAvailabilityChangeReason::Disabled);
 }
@@ -198,8 +197,7 @@ void UQuestGiverComponent::OnQuestStartedEventReceived(FGameplayTag Channel, con
 	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
 	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
 
-	ActivatedQuestTags.RemoveTag(Channel);
-	EnabledQuestTags.RemoveTag(Channel);
+	SyncOfferWithFacts(Channel);
 
 	// PendingGiveBlockedHandles holds an entry only between this giver's GiveQuest call and its outcome, so its
 	// presence is what distinguishes "this giver gave it" from "something else started the same quest." Either
@@ -232,20 +230,8 @@ void UQuestGiverComponent::OnQuestDeactivatedEventReceived(FGameplayTag Channel,
 
 void UQuestGiverComponent::OnQuestEndedEventReceived(FGameplayTag Channel, const FQuestEndedEvent& Event)
 {
-	// Cleanup runs only while the quest is still in this Giver's tracked state - i.e. it left without going
-	// through the usual Started path (Resolve Quest completed it before it was given, or a save rehydrating an already-
-	// resolved quest). A started quest cleared its state in OnQuestStartedEventReceived; repeating it here
-	// would be a no-op on state but would double-fire OnGiveAvailabilityChanged.
-	if (!ActivatedQuestTags.HasTag(Channel) && !EnabledQuestTags.HasTag(Channel)) return;
-
-	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
-	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
-
-	ActivatedQuestTags.RemoveTag(Channel);
-	EnabledQuestTags.RemoveTag(Channel);
-	UnsubscribePendingGiveBlocked(Channel);
-
-	BroadcastAvailabilityChange(PriorActivated, PriorEnabled, EGiveAvailabilityChangeReason::Deactivated);
+	// For a quest that ended while it was on offer, as when Resolve Quest completes it. One that was given left the lists when it started.
+	HandleQuestLeftGiverSurface(Channel);
 }
 
 void UQuestGiverComponent::HandleQuestLeftGiverSurface(FGameplayTag Channel)
@@ -253,8 +239,7 @@ void UQuestGiverComponent::HandleQuestLeftGiverSurface(FGameplayTag Channel)
 	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
 	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
 
-	ActivatedQuestTags.RemoveTag(Channel);
-	EnabledQuestTags.RemoveTag(Channel);
+	SyncOfferWithFacts(Channel);
 
 	UnsubscribePendingGiveBlocked(Channel);
 
@@ -296,8 +281,7 @@ void UQuestGiverComponent::GiveQuest(const FGameplayTag& QuestTag, const FQuestO
 	// Blocked or Started - closes the cycle and clears the subscription. Replace any prior pending
 	// subscription on this quest tag (most-recent attempt wins). PendingGiveBlockedHandles' presence
 	// also marks "this giver has an in-flight give attempt for this tag" - read by
-	// HandleQuestStarted to attribute the give to this giver (sets GiverActor = GetOwner() on the
-	// inherited OnQuestStarted broadcast payload).
+	// OnQuestStartedEventReceived, which fires OnQuestGiven only for a quest this giver gave.
 	UnsubscribePendingGiveBlocked(QuestTag);
 	FDelegateHandle BlockedHandle = SignalSubsystem->SubscribeMessage<FQuestGiveBlockedEvent>(
 		QuestTag, this, &UQuestGiverComponent::OnQuestGiveBlockedEventReceived);
@@ -329,10 +313,10 @@ void UQuestGiverComponent::GiveAllQuests(const FQuestObjectiveActivationParams& 
 
 	// Iterate QuestTagsToGive in authored order; give those that are currently enabled. Authoring
 	// order gives designers control over the order of give calls (alphabetical / numeric /
-	// by-importance - whatever they author).
-	for (const FGameplayTag& QuestTag : QuestTagsToGive)
+	// by-importance - whatever they author). A copy of the list, because a handler of On Quest Given may change it.
+	for (const FGameplayTag& QuestTag : FGameplayTagContainer(QuestTagsToGive))
 	{
-		if (EnabledQuestTags.HasTag(QuestTag))
+		if (EnabledQuestTags.HasTagExact(QuestTag))
 		{
 			GiveQuest(QuestTag, Context);
 		}
@@ -355,7 +339,7 @@ void UQuestGiverComponent::AddTagsToGive(const FGameplayTagContainer& Tags)
 			// installs the giver's own subscriptions and leaves the Observer delegates reporting exactly what
 			// ObservedTags lists - the same contract an authored tag gets.
 			SubscribeGiverQuest(Tag);
-			GiverCatchUpForQuest(Tag);
+			SyncOfferWithFacts(Tag);
 
 			if (ActivatedQuestTags.Num() > PriorActivated.Num() || EnabledQuestTags.Num() > PriorEnabled.Num())
 			{
@@ -367,7 +351,7 @@ void UQuestGiverComponent::AddTagsToGive(const FGameplayTagContainer& Tags)
 
 void UQuestGiverComponent::RemoveTagsFromGive(const FGameplayTagContainer& Tags)
 {
-	for (const FGameplayTag& Tag : Tags)
+	for (const FGameplayTag& Tag : FGameplayTagContainer(Tags))   // a copy, because Tags may be this giver's own list
 	{
 		if (!QuestTagsToGive.HasTagExact(Tag)) continue;
 		QuestTagsToGive.RemoveTag(Tag);

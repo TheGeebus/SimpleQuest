@@ -56,7 +56,7 @@ enum class EGiveAvailabilityChangeReason : uint8
 	 */
 	Disabled,
 
-	/** A quest was successfully given by this giver. Tag appears in NewlyUnavailable and NewlyDeactivated. */
+	/** A quest this giver offered has started. Tag appears in NewlyUnavailable and NewlyDeactivated. */
 	Started,
 
 	/**
@@ -145,6 +145,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGiveRefused, FGameplayTag, Quest
  * OnGiveAvailabilityChanged plus the state queries (GetEnabledQuests / CanGiveAnyQuests / etc.)
  * and triggers gives via GiveQuest / GiveAllQuests.
  *
+ * A questline that is placed more than once has a copy of each quest per placement, and the copies can share a tag. A giver
+ * that lists such a tag offers it for as long as any copy is on offer, whatever happens to the others.
+ *
  * Per-give success and refusal come from this component's OWN delegates - OnQuestGiven and
  * OnGiveRefused - and they fire only for gives this giver made, so there is nothing to filter
  * by actor. Both replaced an inherited route that reported every start and every refusal on the
@@ -182,11 +185,9 @@ public:
 	// ── Action API ───────────────────────────────────────────────
 
 	/**
-	 * Give a specific quest. Publishes a request to the manager, which clears any PendingGiver
-	 * state, stamps Context onto the target step, and routes into the normal activation pipeline.
-	 * The outcome surfaces asynchronously via the inherited OnQuestStarted (success) or
-	 * OnQuestGiveBlocked (refusal) delegates; filter by GiverActor == GetOwner() to scope to this
-	 * giver's attempts. If Context.Instigator is unset, it defaults to this giver's owning actor.
+	 * Give a specific quest. It starts right away if it is on offer and nothing stands in its way, and
+	 * OnQuestGiven fires. Otherwise OnGiveRefused fires, with the reasons. Both are only about gives this
+	 * giver made. If Context.Instigator is unset, it defaults to this giver's owning actor.
 	 *
 	 * @param QuestTag   The quest to give. Must be registered in the runtime tag manager.
 	 * @param Context    Per-call activation context. Empty default carries no extra data.
@@ -231,7 +232,7 @@ public:
 	bool HasAnyActivatedQuests() const { return !ActivatedQuestTags.IsEmpty(); }
 
 	UFUNCTION(BlueprintCallable, Category = "QuestGiver")
-	bool IsQuestActivated(FGameplayTag QuestTag) const { return ActivatedQuestTags.HasTag(QuestTag); }
+	bool IsQuestActivated(FGameplayTag QuestTag) const { return ActivatedQuestTags.HasTagExact(QuestTag); }
 
 	/**
 	 * Enabled set: activated AND prereqs satisfied AND not blocked. The quests this giver can
@@ -241,7 +242,7 @@ public:
 	const FGameplayTagContainer& GetEnabledQuests() const { return EnabledQuestTags; }
 
 	UFUNCTION(BlueprintCallable, Category = "QuestGiver")
-	bool IsQuestEnabled(FGameplayTag QuestTag) const { return EnabledQuestTags.HasTag(QuestTag); }
+	bool IsQuestEnabled(FGameplayTag QuestTag) const { return EnabledQuestTags.HasTagExact(QuestTag); }
 
 	UFUNCTION(BlueprintCallable, Category = "QuestGiver")
 	bool CanGiveAnyQuests() const { return !EnabledQuestTags.IsEmpty(); }
@@ -337,10 +338,11 @@ private:
 	void SubscribeGiverQuest(FGameplayTag QuestTag);
 
 	/**
-	 * Reconstructs Activated/Enabled state for a quest already pending-giver. Caller snapshots prior state and
-	 * broadcasts. Shared by registration and AddTagsToGive.
+	 * Puts a quest on the Activated and Enabled lists, or takes it off them, by what its facts say now. An event that ends an
+	 * offer isn't enough to go by, because several copies of a quest can share the tag and the event is about one of them.
+	 * Caller snapshots prior state and broadcasts.
 	 */
-	void GiverCatchUpForQuest(FGameplayTag QuestTag);
+	void SyncOfferWithFacts(FGameplayTag QuestTag);
 
 	/** Shared cleanup body for the deactivation and end-event paths. */
 	void HandleQuestLeftGiverSurface(FGameplayTag Channel);

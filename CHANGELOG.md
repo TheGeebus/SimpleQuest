@@ -371,6 +371,28 @@ event pins had fired since 0.8.1.
 
 ### Fixes
 
+- **A Giver keeps offering a quest while any copy of it is on offer.** When a
+  questline is placed more than once, the copies of a quest inside it share a
+  tag. As soon as one copy started, ended, or was Blocked, a Quest Giver
+  Component with that tag stopped listing it, even if another copy was still on
+  offer. Give All Quests then skipped it, Can Give Any Quests could say no, and
+  On Give Availability Changed reported it gone. The Giver now drops a quest
+  only when no copy is left to give.
+
+- **One copy completing no longer changes what another copy's tag says.** With
+  two copies of a quest, the tag they share could stop reading as Live, or as
+  waiting for a giver, when one copy completed and the other was still running
+  or on offer.
+
+- **Changing a Giver's or a Trigger's list while it is in use no longer
+  crashes.** Give All Quests could crash if an On Quest Given handler removed
+  the quest from the Giver. Remove Tags From Give and Remove Tags From Trigger
+  could crash when you passed them the component's own list.
+
+- **A Giver with both a Quest and a Step inside it tells them apart.** When only
+  the Step was on offer, Is Quest Activated and Is Quest Enabled said yes for
+  the Quest too, and Give All Quests tried to give it.
+
 - **A give starts only the quests that are on offer.** When a questline is
   placed more than once, the copies of a quest inside it share a tag, and a
   give that named that tag started all of them, even ones the player hadn't

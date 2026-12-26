@@ -16,6 +16,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "SimpleQuestLog.h"
 #include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
+#include "Components/QuestGiverComponent.h"
 #include "Components/QuestTriggerComponent.h"
 #include "Events/QuestActivationRequestEvent.h"
 #include "Events/QuestBlockRequestEvent.h"
@@ -703,6 +704,24 @@ namespace QuestStepGateTest
 			Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(Tag, EDeactivationSource::External));
 		}
 
+		/**
+		 * Puts an actor in the world with a Quest Giver Component that gives these. It registers as one does in a game, on the tick after
+		 * its actor begins play. Once per fixture, because a timer manager ticks once a frame.
+		 */
+		UQuestGiverComponent* PlaceGiver(const TArray<FGameplayTag>& Gives)
+		{
+			AActor* Owner = World.GetTestWorld()->SpawnActor<AActor>();
+			UQuestGiverComponent* Giver = NewObject<UQuestGiverComponent>(Owner);
+			Giver->OnQuestGiven.AddDynamic(Listener.Get(), &UQuestStepGateTestListener::OnGiven);
+			Giver->OnGiveRefused.AddDynamic(Listener.Get(), &UQuestStepGateTestListener::OnGiveRefused);
+			Giver->OnGiveAvailabilityChanged.AddDynamic(Listener.Get(), &UQuestStepGateTestListener::OnGiveAvailabilityChanged);
+			Giver->AddTagsToGive(FGameplayTagContainer::CreateFromArray(Gives));
+			Giver->RegisterComponent();
+			Owner->DispatchBeginPlay();
+			World.GetTestWorld()->GetTimerManager().Tick(0.1f);
+			return Giver;
+		}
+
 		/** What the Resolve Quest node publishes. Details is what its caller passes along with the outcome. */
 		void Resolve(const FGameplayTag Tag, const FGameplayTag Outcome, const bool bForce = false,
 			const FQuestEventPayload& Details = FQuestEventPayload())
@@ -1357,6 +1376,201 @@ bool FQuestStepGate_GiveStartsOnlyWhatIsOnOffer::RunTest(const FString& Paramete
 		F.Give(TAG_StepGate_Source);
 		TestTrue(TEXT("the other copy is the original: this copy started"), F.IsLive(TAG_StepGate_Gated));
 		TestNull(TEXT("the other copy is the original: the objective it is running"), F.Source->GetLiveObjective());
+	}
+	return true;
+}
+
+/** The tag two copies share says what either of them is. A copy that completes takes back only its own part of that. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_CompletingLeavesTheOtherCopysState,
+	"SimpleQuest.StepGate.ACopyThatCompletesLeavesTheOtherCopysState", QuestStepGateTest::Flags)
+bool FQuestStepGate_CompletingLeavesTheOtherCopysState::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bRunningOneCompletes : { true, false })
+	{
+		const auto Label = [bRunningOneCompletes](const TCHAR* Claim)
+		{
+			return FString::Printf(TEXT("%s: %s"), bRunningOneCompletes ? TEXT("the running copy completes") : TEXT("the offered copy is resolved"), Claim);
+		};
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FQuestStepGateTestAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Linked));
+		F.RequestActivation(TAG_StepGate_Source);
+		F.Give(TAG_StepGate_Linked);
+		F.RequestActivation(TAG_StepGate_Gated);
+		const bool bAsPlanned = F.IsLive(TAG_StepGate_Source) && F.IsPendingGiver(TAG_StepGate_Gated);
+		const bool bSharedSaysBoth = F.IsLive(TAG_StepGate_Linked) && F.IsPendingGiver(TAG_StepGate_Linked);
+		if (!TestTrue(*Label(TEXT("one runs, the other is on offer, and the shared tag says both")), bAsPlanned && bSharedSaysBoth)) return false;
+
+		if (bRunningOneCompletes) F.ObjectiveOf(F.Source)->CompleteNow(TAG_StepGate_Done);
+		else F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		TestEqual(*Label(TEXT("the shared tag says one is on offer")), F.IsPendingGiver(TAG_StepGate_Linked), bRunningOneCompletes);
+		TestEqual(*Label(TEXT("the shared tag says one is running")), F.IsLive(TAG_StepGate_Linked), !bRunningOneCompletes);
+
+		// The other one ends as well, and nothing is left behind.
+		if (bRunningOneCompletes) F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+		else F.ObjectiveOf(F.Source)->CompleteNow(TAG_StepGate_Done);
+		TestFalse(*Label(TEXT("the shared tag says one is on offer, with both completed")), F.IsPendingGiver(TAG_StepGate_Linked));
+		TestFalse(*Label(TEXT("the shared tag says one is running, with both completed")), F.IsLive(TAG_StepGate_Linked));
+	}
+	return true;
+}
+
+/**
+ * A Quest Giver Component that gives the tag two copies share goes on offering it for as long as either copy is on offer. What its owner
+ * hears, and what Give All Quests does, follow from that.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GiverKeepsWhatAnotherCopyOffers,
+	"SimpleQuest.StepGate.AGiverStillOffersWhatAnotherCopyHasOnOffer", QuestStepGateTest::Flags)
+bool FQuestStepGate_GiverKeepsWhatAnotherCopyOffers::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	struct FOtherCopy
+	{
+		const TCHAR* Fate;
+		TFunction<void(FChapterFixture&)> BeforeTheOffer;
+		TFunction<void(FChapterFixture&)> AfterTheOffer;
+	};
+	const auto Nothing = [](FChapterFixture&) {};
+	const FOtherCopy OtherCopies[] = {
+		{ TEXT("deactivated"), Nothing, [](FChapterFixture& F) { F.Deactivate(TAG_StepGate_Source); } },
+		{ TEXT("Blocked"),     Nothing, [](FChapterFixture& F) { F.Block(TAG_StepGate_Source); } },
+		{ TEXT("resolved"),    Nothing, [](FChapterFixture& F) { F.Resolve(TAG_StepGate_Source, TAG_StepGate_Done); } },
+		{ TEXT("given earlier, and now completed"), [](FChapterFixture& F) { F.Give(TAG_StepGate_Linked); },
+			[](FChapterFixture& F) { F.ObjectiveOf(F.Source)->CompleteNow(TAG_StepGate_Done); } },
+	};
+	for (const FOtherCopy& Other : OtherCopies)
+	{
+		const auto Label = [&Other](const TCHAR* Claim) { return FString::Printf(TEXT("the other copy %s: %s"), Other.Fate, Claim); };
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FQuestStepGateTestAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Linked });
+		F.RequestActivation(TAG_StepGate_Source);
+		Other.BeforeTheOffer(F);
+		F.RequestActivation(TAG_StepGate_Gated);
+		if (!TestTrue(*Label(TEXT("the Giver can give the quest at first")), Giver->IsQuestEnabled(TAG_StepGate_Linked))) return false;
+		const int32 LossesBefore = F.Listener->Count(TEXT("StepGateLinked Unavailable"));
+
+		Other.AfterTheOffer(F);
+		TestTrue(*Label(TEXT("the Giver still offers the quest")), Giver->IsQuestActivated(TAG_StepGate_Linked));
+		TestTrue(*Label(TEXT("Can Give Any Quests")), Giver->CanGiveAnyQuests());
+		TestEqual(*Label(TEXT("times the Giver's owner heard it can't be given any more")), F.Listener->Count(TEXT("StepGateLinked Unavailable")) - LossesBefore, 0);
+
+		Giver->GiveAllQuests();
+		TestTrue(*Label(TEXT("Give All Quests started this copy")), F.IsLive(TAG_StepGate_Gated));
+		TestFalse(*Label(TEXT("Can Give Any Quests, with nothing left to give")), Giver->CanGiveAnyQuests());
+		TestEqual(*Label(TEXT("the Giver still offers it only if the other copy waits")), Giver->IsQuestActivated(TAG_StepGate_Linked), F.IsPendingGiver(TAG_StepGate_Source));
+	}
+	{
+		// One give starts the ready copy, and the Blocked one stays on offer. It can be given once its block is cleared.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FQuestStepGateTestAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Linked });
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { F.RequestActivation(Copy); }
+		F.Block(TAG_StepGate_Source);
+		Giver->GiveAllQuests();
+		if (!TestTrue(TEXT("one Blocked: the ready copy started"), F.IsLive(TAG_StepGate_Gated))) return false;
+		TestTrue(TEXT("one Blocked: the Giver still offers the quest"), Giver->IsQuestActivated(TAG_StepGate_Linked));
+		TestFalse(TEXT("one Blocked: Can Give Any Quests"), Giver->CanGiveAnyQuests());
+
+		F.ClearBlock(TAG_StepGate_Source);
+		TestTrue(TEXT("block cleared: Can Give Any Quests"), Giver->CanGiveAnyQuests());
+		Giver->GiveAllQuests();
+		TestTrue(TEXT("block cleared: the other copy started"), F.IsLive(TAG_StepGate_Source));
+		TestEqual(TEXT("block cleared: gives the Giver's owner heard about"), F.Listener->Count(TEXT("StepGateLinked Given")), 2);
+		TestFalse(TEXT("both given: the Giver still offers the quest"), Giver->IsQuestActivated(TAG_StepGate_Linked));
+	}
+	{
+		// Both ready. They start on one give, which the owner hears about once.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { FQuestStepGateTestAccess::ShareTag(F.Graph.Get(), Copy, TAG_StepGate_Linked); }
+		F.Register();
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Linked });
+		for (const FGameplayTag& Copy : { TAG_StepGate_Gated, TAG_StepGate_Source }) { F.RequestActivation(Copy); }
+		Giver->GiveAllQuests();
+		TestTrue(TEXT("both ready: both started"), F.IsLive(TAG_StepGate_Gated) && F.IsLive(TAG_StepGate_Source));
+		TestEqual(TEXT("both ready: gives the Giver's owner heard about"), F.Listener->Count(TEXT("StepGateLinked Given")), 1);
+		TestFalse(TEXT("both ready: the Giver still offers the quest"), Giver->IsQuestActivated(TAG_StepGate_Linked));
+	}
+	return true;
+}
+
+/** A Giver that gives both a Quest and a Step inside it doesn't take one for the other. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GiverTellsAQuestFromAStepInside,
+	"SimpleQuest.StepGate.AGiverTellsAQuestFromAStepInsideIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_GiverTellsAQuestFromAStepInside::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	F.Register();
+	UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter waits for the Giver"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+	Giver->GiveQuest(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Inner waits for the Giver, once Chapter is given"), F.IsPendingGiver(TAG_StepGate_Inner))) return false;
+
+	TestTrue(TEXT("Is Quest Enabled for Inner"), Giver->IsQuestEnabled(TAG_StepGate_Inner));
+	TestFalse(TEXT("Is Quest Enabled for Chapter, which has been given"), Giver->IsQuestEnabled(TAG_StepGate_Chapter));
+	TestFalse(TEXT("Is Quest Activated for Chapter, which has been given"), Giver->IsQuestActivated(TAG_StepGate_Chapter));
+	Giver->GiveAllQuests();
+	TestTrue(TEXT("Give All Quests started Inner"), F.IsLive(TAG_StepGate_Inner));
+	TestEqual(TEXT("gives of Chapter that were refused"), F.Listener->Count(TEXT("Chapter Refused")), 0);
+	return true;
+}
+
+/**
+ * A Giver's list can change while it is being worked through: a handler of On Quest Given takes the quest off it, or the list itself is
+ * handed to Remove Tags From Give. The same goes for a Trigger component's list.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ComponentListsMayChangeMeanwhile,
+	"SimpleQuest.StepGate.AComponentsListMayChangeWhileItIsWorkedThrough", QuestStepGateTest::Flags)
+bool FQuestStepGate_ComponentListsMayChangeMeanwhile::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		const TArray<FGameplayTag> Both = { TAG_StepGate_Gated, TAG_StepGate_Source };
+		UQuestGiverComponent* Giver = F.PlaceGiver(Both);
+		for (const FGameplayTag& Step : Both) { F.RequestActivation(Step); }
+		for (const FGameplayTag& Step : Both)
+		{
+			F.Listener->Answers.Add(UQuestStepGateTestListener::NameOf(Step) + TEXT(" Given"), [Giver, Step]() { Giver->RemoveTagsFromGive(FGameplayTagContainer(Step)); });
+		}
+		Giver->GiveAllQuests();
+		TestTrue(TEXT("each quest leaves the list as it is given: both started"), F.IsLive(TAG_StepGate_Gated) && F.IsLive(TAG_StepGate_Source));
+		TestEqual(TEXT("each quest leaves the list as it is given: quests left on it"), Giver->GetQuestTagsToGive().Num(), 0);
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		const TArray<FGameplayTag> Both = { TAG_StepGate_Gated, TAG_StepGate_Source };
+		UQuestGiverComponent* Giver = F.PlaceGiver(Both);
+		for (const FGameplayTag& Step : Both) { F.RequestActivation(Step); }
+		if (!TestEqual(TEXT("quests the Giver can give"), Giver->GetEnabledQuests().Num(), 2)) return false;
+		Giver->RemoveTagsFromGive(Giver->GetQuestTagsToGive());
+		TestEqual(TEXT("a Giver told to stop giving its own list: quests left on it"), Giver->GetQuestTagsToGive().Num(), 0);
+		TestFalse(TEXT("a Giver told to stop giving its own list: Can Give Any Quests"), Giver->CanGiveAnyQuests());
+
+		UQuestTriggerComponent* Trigger = NewObject<UQuestTriggerComponent>(Giver->GetOwner());
+		Trigger->AddTagsToTrigger(FGameplayTagContainer::CreateFromArray(Both));
+		Trigger->RemoveTagsFromTrigger(Trigger->GetStepTagsToTrigger());
+		TestEqual(TEXT("a Trigger told to stop watching its own list: Steps left on it"), Trigger->GetStepTagsToTrigger().Num(), 0);
 	}
 	return true;
 }

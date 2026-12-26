@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Components/QuestGiverComponent.h"
 #include "Events/QuestActivatedEvent.h"
 #include "Events/QuestActivationFailedEvent.h"
 #include "Events/QuestBlockedEvent.h"
@@ -30,6 +31,7 @@
 #include "Quests/QuestNodeBase.h"
 #include "Quests/QuestRewardNode.h"
 #include "Quests/SetBlockedNode.h"
+#include "Quests/Types/QuestActivationBlocker.h"
 #include "Rewards/QuestRewardBase.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "QuestStepGateTestTypes.generated.h"
@@ -313,6 +315,18 @@ public:
 	void OnNamedPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
 	{
 		Hear(NameOf(Channel) + (Event.PrereqStatus.bSatisfied ? TEXT(" PrereqsMet") : TEXT(" PrereqsUnmet")));
+	}
+
+	/** What a Quest Giver Component tells its owner. Its delegates are dynamic, so these do need to be UFUNCTIONs. */
+	UFUNCTION()
+	void OnGiven(FGameplayTag QuestTag, FQuestEventPayload Payload) { Hear(NameOf(QuestTag) + TEXT(" Given")); }
+	UFUNCTION()
+	void OnGiveRefused(FGameplayTag QuestTag, const TArray<FQuestActivationBlocker>& Blockers) { Hear(NameOf(QuestTag) + TEXT(" Refused")); }
+	UFUNCTION()
+	void OnGiveAvailabilityChanged(FGiveAvailabilityChange Change)
+	{
+		for (const FGameplayTag& Quest : Change.NewlyEnabled)     { Hear(NameOf(Quest) + TEXT(" Available")); }
+		for (const FGameplayTag& Quest : Change.NewlyUnavailable) { Hear(NameOf(Quest) + TEXT(" Unavailable")); }
 	}
 
 	/** Facts aren't put in Sequence. They only run WhateverHappens, for a test that has to act at every one of them. */

@@ -86,7 +86,7 @@ Set state either way, and skip sounds and effects when it's true.
 
 A few details:
 
-- The catch-up runs inside the subscribe call. If you subscribe in Begin Play, anything your handler uses has to be ready before that.
+- The catch-up runs inside the subscribe call. If you subscribe in Begin Play, anything your handler uses has to be ready before that. The one exception is a [readiness hold](#when-the-facts-arrive-late): a Blueprint event subscribed during one is caught up when the hold is released.
 - A handler is told about each fact once, as with live events. If one handler watches both `Power` and `Power.On`, it is told once that `Power.On` is true. To be told again, unsubscribe and subscribe again. On the component, **Register Fact Observer** does that for every entry.
 - A handler can stop watching while it is being caught up, with **Remove Observed Fact** on the component or **Unsubscribe From Channel** for a subscription. It gets nothing more, not even the rest of the catch-up. In C++, `SubscribeToFactAdded` can also give you the handle before the first call: pass a pointer to it as the last argument.
 - Removals aren't replayed. Nearly every tag is absent at any moment, so there would be nothing useful to report. If you need to know that something *was* true once, give that its own fact, and never remove it.
@@ -129,7 +129,7 @@ Decide what each fact means before you save it. *The bridge was repaired* belong
 
 ### When the facts arrive late
 
-Sometimes the facts can't be ready before your actors are, for example when a save loads in the background or a client gets its facts from the server. A **readiness hold** tells Observer components to wait.
+Sometimes the facts can't be ready before your actors are, for example when a save loads in the background or a client gets its facts from the server. A **readiness hold** tells whatever starts watching facts to wait: Observer components, and events bound with Subscribe To Fact Added or Subscribe To Fact Removed.
 
 In Blueprint, call **Add Readiness Hold** with a name of your choosing when you start loading. A Begin Play that runs as the level starts is early enough. Call **Release Readiness Hold** with the same name once the facts are in. **Is State Ready** is true while no hold is in place.
 
@@ -140,17 +140,21 @@ WorldState->AddReadinessHold(TEXT("SaveLoad"));       // before the actors begin
 
 // ... later, when the save has loaded:
 WorldState->RestoreFacts(SaveGame->Facts);
-WorldState->ReleaseReadinessHold(TEXT("SaveLoad"));   // waiting components start watching, and catch up
+WorldState->ReleaseReadinessHold(TEXT("SaveLoad"));   // whatever was waiting starts watching, and catches up
 ```
 
-Several systems can hold at once, each under its own name. The components start when the last hold is released. Those that had started before the hold was taken aren't affected.
+Several systems can hold at once, each under its own name. The waiting ends when the last hold is released. Whatever was already watching before the hold was taken isn't affected.
 
-Only the Observer component waits by itself. If you subscribe directly in C++, use `CallWhenStateReady`, which runs your code now if nothing is held, or when the last hold is released:
+What waiting means for each:
+
+- **An Observer component** doesn't register until the release. Then it registers and catches up.
+- **An event bound with Subscribe To Fact Added** is subscribed straight away and hears nothing during the hold. At the release it is told every matching fact that is true, with **Catch Up** set, and from then on it hears changes as they happen. Unsubscribing during the hold ends it like any other subscription.
+- **An event bound with Subscribe To Fact Removed** also hears nothing during the hold, and starts at the release.
+
+The C++ functions `SubscribeToFactAdded` and `SubscribeToFactRemoved` don't wait. If you call them while a hold may be in place, use `CallWhenStateReady`, which runs your code now if nothing is held, or when the last hold is released:
 
 ```cpp
 ReadyHandle = WorldState->CallWhenStateReady(this, [this]() { SubscribeToPower(); });
 ```
 
 Pass the returned handle to `CancelWhenStateReady` in End Play.
-
-Blueprint has no node for that. Subscribe To Fact Added subscribes at once, whatever is held, so in Blueprint use the component for anything that has to wait.

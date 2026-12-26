@@ -205,6 +205,9 @@ public:
      *
      * Removals are not replayed. See Subscribe To Fact Removed, which is where that rule and its reasoning live.
      *
+     * While a readiness hold is in place the facts are still being filled in, so your event waits. It hears nothing until
+     * the last hold is released, and is then told every matching fact that is true, with Catch Up set.
+     *
      * Clean up with Unsubscribe From Channel for this one fact, or Unsubscribe Listener for everything at teardown.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
@@ -227,6 +230,8 @@ public:
      *
      * If "this was true once" is what your graph needs, that is a different question and it needs its own fact.
      * Write one when the thing happens and subscribe to that with Subscribe To Fact Added, which does replay.
+     *
+     * While a readiness hold is in place, a newly bound event hears nothing. It starts when the last hold is released.
      *
      * Clean up with Unsubscribe From Channel for this one fact, or Unsubscribe Listener for everything at teardown.
      */
@@ -265,18 +270,19 @@ public:
 
     /**
      * Says the facts are still being filled in - by a save that loads over several frames, say, or from a server. While
-     * any hold is in place, Observer components wait to register, so none of them catches up on a store that is half full.
+     * any hold is in place, nothing that starts watching facts catches up on a store that is half full: Observer components
+     * wait to register, and an event bound with Subscribe To Fact Added or Subscribe To Fact Removed hears nothing.
      *
      * Holder is a name of your choosing, and the same name releases the hold. Taking a name that is already held does
-     * nothing. Only registration waits: Subscribe To Fact Added subscribes at once and catches up on whatever is there.
+     * nothing. What was already watching before the hold was taken carries on as it was.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
     static void AddReadinessHold(UObject* WorldContextObject, FName Holder);
 
     /**
-     * Releases the hold taken with this name. When the last hold is released, everything that was waiting registers and
-     * catches up, in the order it asked. Releasing a name that isn't held does nothing.
+     * Releases the hold taken with this name. When the last hold is released, every component and event that was waiting
+     * catches up on the facts that are true, in the order it asked. Releasing a name that isn't held does nothing.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|World State",
         meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))

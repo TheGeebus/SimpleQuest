@@ -165,25 +165,49 @@ void UWorldStateSubsystem::GetFactsMatching(const FGameplayTag Channel, const ES
 
 FDelegateHandle UWorldStateSubsystem::SubscribeToFactAddedDynamic(const FGameplayTag Channel, FOnWorldStateFactAdded Delegate, const ESignalRoutingMode Routing)
 {
+	USignalSubsystem* Signals = GetSignalSubsystem();
 	UObject* Listener = Delegate.GetUObject();
-	if (!Listener || !Delegate.IsBound()) return FDelegateHandle();
+	if (!Signals || !Listener || !Channel.IsValid() || !Delegate.IsBound()) return FDelegateHandle();
 
-	return SubscribeWithCatchUp(Channel, Routing, Listener, USignalSubsystem::MakeDynamicHandlerKey(Listener, Delegate.GetFunctionName()),
-		[&](USignalSubsystem& Signals)
+	// Subscribed while a hold is in place, the event hears nothing until the last hold is released, and is caught up then. The
+	// store is still being filled: a catch-up now would be on part of it, and what changes meanwhile hasn't just happened.
+	const TSharedRef<bool> Waiting = MakeShared<bool>(!IsStateReady());
+	const FName FunctionName = Delegate.GetFunctionName();
+	const uint64 HandlerKey = USignalSubsystem::MakeDynamicHandlerKey(Listener, FunctionName);
+
+	const auto Subscribe = [&](USignalSubsystem& Bus)
+	{
+		return SubscribeFactDelegate(Bus, Channel, Routing, Listener, FunctionName, [Delegate, Waiting](const FInstancedStruct& Payload)
 		{
-			return SubscribeFactDelegate(Signals, Channel, Routing, Listener, Delegate.GetFunctionName(), [Delegate](const FInstancedStruct& Payload)
+			const FWorldStateFactAddedEvent* Event = Payload.GetPtr<FWorldStateFactAddedEvent>();
+			if (*Waiting || !Event || !Delegate.IsBound()) return false;
+			Delegate.Execute(Event->StateTag, Event->bCatchUp);
+			return true;
+		});
+	};
+	const auto Tell = [Delegate](const FGameplayTag FactTag) { Delegate.ExecuteIfBound(FactTag, true); };
+
+	if (!*Waiting) return SubscribeWithCatchUp(Channel, Routing, Listener, HandlerKey, Subscribe, Tell, nullptr);
+
+	// The subscription is made now, so it is in place when this returns and anything that unsubscribes the listener ends it.
+	// Only the catch-up waits.
+	const FDelegateHandle Handle = Subscribe(*Signals);
+	UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::SubscribeToFactAdded: channel='%s' listener='%s' subscribed during a readiness hold - "
+		"quiet until the last hold is released, then caught up"), *Channel.ToString(), *Listener->GetName());
+
+	CallWhenStateReady(Listener, [this, Channel, Routing, WeakListener = TWeakObjectPtr<UObject>(Listener), HandlerKey, Handle, Waiting, Tell]()
+	{
+		const USignalSubsystem* Bus = GetSignalSubsystem();
+		if (!Bus || !WeakListener.IsValid() || !Bus->IsSubscribed(Channel, Handle)) return;   // unsubscribed while it waited
+		SubscribeWithCatchUp(Channel, Routing, WeakListener.Get(), HandlerKey,
+			[&](USignalSubsystem&)
 			{
-				const FWorldStateFactAddedEvent* Event = Payload.GetPtr<FWorldStateFactAddedEvent>();
-				if (!Event || !Delegate.IsBound()) return false;
-				Delegate.Execute(Event->StateTag, Event->bCatchUp);
-				return true;
-			});
-		},
-		[&](const FGameplayTag FactTag)
-		{
-			Delegate.ExecuteIfBound(FactTag, true);
-		},
-		nullptr);
+				*Waiting = false;
+				return Handle;
+			},
+			Tell, nullptr);
+	});
+	return Handle;
 }
 
 FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemovedDynamic(const FGameplayTag Channel, FOnWorldStateFactRemoved Delegate, const ESignalRoutingMode Routing)
@@ -192,11 +216,20 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemovedDynamic(const FGamep
 	UObject* Listener = Delegate.GetUObject();
 	if (!Signals || !Listener || !Channel.IsValid() || !Delegate.IsBound()) return FDelegateHandle();
 
+	// Quiet while a hold is in place, as the Added form is: a removal made while the store is being filled isn't one the game made.
+	const TSharedRef<bool> Waiting = MakeShared<bool>(!IsStateReady());
+	if (*Waiting)
+	{
+		UE_LOG(LogSimpleCore, Verbose, TEXT("WorldState::SubscribeToFactRemoved: channel='%s' listener='%s' subscribed during a readiness hold - "
+			"quiet until the last hold is released"), *Channel.ToString(), *Listener->GetName());
+		CallWhenStateReady(Listener, [Waiting]() { *Waiting = false; });
+	}
+
 	// No store lookup here, unlike the Added form: with nothing to replay there is no snapshot to take.
-	return SubscribeFactDelegate(*Signals, Channel, Routing, Listener, Delegate.GetFunctionName(), [Delegate](const FInstancedStruct& Payload)
+	return SubscribeFactDelegate(*Signals, Channel, Routing, Listener, Delegate.GetFunctionName(), [Delegate, Waiting](const FInstancedStruct& Payload)
 	{
 		const FWorldStateFactRemovedEvent* Event = Payload.GetPtr<FWorldStateFactRemovedEvent>();
-		if (!Event || !Delegate.IsBound()) return false;
+		if (*Waiting || !Event || !Delegate.IsBound()) return false;
 		Delegate.Execute(Event->StateTag);
 		return true;
 	});

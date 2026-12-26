@@ -200,6 +200,9 @@ public:
      * SubscribeToFactAdded for a Blueprint event, with the same catch-up. The event is handed the fact's tag and whether
      * this is a catch-up. Blueprint reaches this via USimpleCoreBlueprintLibrary::SubscribeToFactAdded. Prefer the
      * templated form in C++.
+     *
+     * Subscribed while a readiness hold is in place, the event is subscribed when this returns, hears nothing until the
+     * last hold is released, and is caught up then, in the order the waiting subscriptions were made.
      */
     FDelegateHandle SubscribeToFactAddedDynamic(
         FGameplayTag Channel,
@@ -232,6 +235,8 @@ public:
     /**
      * SubscribeToFactRemoved for a Blueprint event, which is handed the fact's tag. Blueprint reaches this via
      * USimpleCoreBlueprintLibrary::SubscribeToFactRemoved. Prefer the templated form in C++.
+     *
+     * Subscribed while a readiness hold is in place, the event hears nothing until the last hold is released.
      */
     FDelegateHandle SubscribeToFactRemovedDynamic(
         FGameplayTag Channel,
@@ -266,6 +271,10 @@ public:
     // early replays nothing and then hears only what changes next. A hold says "not complete yet": surfaces that catch
     // up when they register wait for the last hold to be released, then register against the complete store. Nothing
     // in SimpleCore takes a hold, so a store nobody fills from elsewhere is ready from the start.
+    //
+    // Who waits: the Observer component, and a Blueprint event bound with SubscribeToFactAddedDynamic or
+    // SubscribeToFactRemovedDynamic. The templated SubscribeToFactAdded and SubscribeToFactRemoved don't, so C++ that
+    // subscribes while a hold may be in place does it inside CallWhenStateReady.
     //
     // BP code reaches AddReadinessHold, ReleaseReadinessHold, and IsStateReady via USimpleCoreBlueprintLibrary.
 

@@ -10,7 +10,7 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 ### Added
 
-- **Readiness holds.** Code that fills the world state after play begins can hold Observer components back until it's done, so they catch up on all the facts. Blueprint has **Add Readiness Hold**, **Release Readiness Hold**, and **Is State Ready**. See [When the facts arrive late](Docs/WorldState.md#when-the-facts-arrive-late).
+- **Readiness holds.** Code that fills the world state after play begins can hold back whatever starts watching facts until it's done, so it catches up on all of them. Observer components wait, and so do events bound with **Subscribe To Fact Added** or **Subscribe To Fact Removed**. Blueprint has **Add Readiness Hold**, **Release Readiness Hold**, and **Is State Ready**. See [When the facts arrive late](Docs/WorldState.md#when-the-facts-arrive-late).
 
 - **Clear All Facts.** Removes every fact in one call, for a new game or a return to the main menu. Facts outlive a level change, and removing them all took C++ before. See [Starting over](Docs/WorldState.md#starting-over).
 

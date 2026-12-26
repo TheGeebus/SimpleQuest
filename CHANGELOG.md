@@ -156,7 +156,9 @@ event pins had fired since 0.8.1.
   Facts removes every World State fact in one call. Get All Facts and Restore
   Facts copy the facts out and put them back, and Add Readiness Hold, Release
   Readiness Hold, and Is State Ready are nodes too. All of these took C++
-  before. In a SimpleQuest project, start a new game with Reset Quest State
+  before. While a hold is in place, an event bound with Subscribe To Fact
+  Added or Subscribe To Fact Removed waits for the release, as Observer
+  components do. In a SimpleQuest project, start a new game with Reset Quest State
   instead of Clear All Facts: it clears the facts and ends every questline's
   run as well.
 

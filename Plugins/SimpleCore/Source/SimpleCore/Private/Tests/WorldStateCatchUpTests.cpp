@@ -1016,6 +1016,72 @@ bool FSimpleCoreNodes_ReadinessHolds::RunTest(const FString& Parameters)
 }
 
 // -------------------------------------------------------------------------------------------------
+// An event bound with Subscribe To Fact Added or Subscribe To Fact Removed while a readiness hold is in
+// place hears nothing until the last hold is released: the store is still being filled, so what changes
+// meanwhile hasn't just happened. On release it is caught up on the whole store, once for each fact.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimpleCoreNodes_FactEventsWaitForAHold,
+	"SimpleCore.BlueprintNodes.FactEventsWaitForAHold", CatchUpTestFlags)
+bool FSimpleCoreNodes_FactEventsWaitForAHold::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	const TStrongObjectPtr<UFactCatchUpTestListener> Graph = MakeGraphOwner(Fixture);
+	const TStrongObjectPtr<UFactCatchUpTestListener> Leaver = MakeGraphOwner(Fixture);
+
+	FOnWorldStateFactAdded OnAdded;
+	OnAdded.BindUFunction(Graph.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFact));
+	FOnWorldStateFactRemoved OnRemoved;
+	OnRemoved.BindUFunction(Graph.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFactRemoved));
+	FOnWorldStateFactAdded LeaverOnAdded;
+	LeaverOnAdded.BindUFunction(Leaver.Get(), GET_FUNCTION_NAME_CHECKED(UFactCatchUpTestListener, HandleObservedFact));
+
+	// One fact is true before the hold. The loading below removes it.
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	const FName Hold(TEXT("FactEventHoldTest"));
+	USimpleCoreBlueprintLibrary::AddReadinessHold(Graph.Get(), Hold);
+
+	// One event subscribed to a tag and to a tag beneath it, so the release has a fact it could tell twice.
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Graph.Get(), TAG_CatchUpFixture_Root, OnAdded);
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Graph.Get(), TAG_CatchUpFixture_Bravo, OnAdded);
+	USimpleCoreBlueprintLibrary::SubscribeToFactRemoved(Graph.Get(), TAG_CatchUpFixture_Root, OnRemoved);
+	USimpleCoreBlueprintLibrary::SubscribeToFactAdded(Leaver.Get(), TAG_CatchUpFixture_Root, LeaverOnAdded);
+	TestEqual(TEXT("added events as an event subscribes during a hold"), Graph->Told.Num(), 0);
+
+	// The store is filled three ways: a fact added, a fact removed, and a map restored.
+	Graph->Told.Reset();
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TMap<FGameplayTag, int32> Loaded = Fixture.WorldState->GetAllFacts();
+	Loaded.Add(TAG_CatchUpFixture_Bravo, 1);
+	Fixture.WorldState->RestoreFacts(Loaded);
+	TestEqual(TEXT("added events while the store is filled during the hold"), Graph->Told.Num(), 0);
+	TestEqual(TEXT("removal events while the store is filled during the hold"), Graph->ToldRemoved.Num(), 0);
+
+	Graph->Told.Reset();
+	Graph->ToldRemoved.Reset();
+	Graph->CatchUps = 0;
+	Leaver->Told.Reset();
+	USimpleCoreBlueprintLibrary::UnsubscribeListener(Leaver.Get());
+	USimpleCoreBlueprintLibrary::ReleaseReadinessHold(Graph.Get(), Hold);
+	const TArray<FGameplayTag> InTagOrder = { TAG_CatchUpFixture_Bravo, TAG_CatchUpFixture_Deep };
+	TestTrue(TEXT("facts told as the hold is released: each one once, in tag order"), Graph->Told == InTagOrder);
+	TestEqual(TEXT("events with Catch Up set, as the hold is released"), Graph->CatchUps, 2);
+	TestEqual(TEXT("removal events as the hold is released"), Graph->ToldRemoved.Num(), 0);
+	TestEqual(TEXT("added events for an event that unsubscribed while it waited"), Leaver->Told.Num(), 0);
+
+	// From here on it is an ordinary subscription.
+	Graph->Told.Reset();
+	Graph->CatchUps = 0;
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("added events for one fact added after the release"), Graph->Told.Num(), 1);
+	TestEqual(TEXT("events with Catch Up set, for one fact added after the release"), Graph->CatchUps, 0);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("removal events for one fact removed after the release"), Graph->ToldRemoved.Num(), 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
 // A node called from something that isn't part of a running game has nothing to act on, and says so by
 // name. Two callers are left quiet on purpose: the unsubscribe nodes, which run during teardown, and
 // anything in an editor world, where a Construction Script can run every frame.

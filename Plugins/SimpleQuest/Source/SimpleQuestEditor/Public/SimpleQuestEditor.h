@@ -93,6 +93,7 @@ private:
 	 * lists cannot fall out of step.
 	 */
 	TArray<TSharedRef<class IAssetTypeActions>> QuestAssetTypeActions;
+	FDelegateHandle AssetDuplicateHandle;
 	TSharedPtr<FQuestlineGraphNodeFactory> QuestlineGraphNodeFactory;
 	TSharedPtr<FGraphPanelPinConnectionFactory> QuestlineConnectionFactory;
 	

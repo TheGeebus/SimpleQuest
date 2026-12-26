@@ -258,13 +258,13 @@ bool FSimpleQuestEditorUtilities::IsGraphReachableFromRoot(const UEdGraph* Graph
 {
 	// Walk all the way up, not one level: a Quest node still in its parent graph is unreachable all the same when that
 	// parent graph belongs to a Quest node that was deleted.
-	while (Graph)
+	while (IsValid(Graph))
 	{
 		if (Graph == RootGraph) return true;
 
 		UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Graph->GetOuter());
 		const UEdGraph* ParentGraph = QuestNode ? Cast<UEdGraph>(QuestNode->GetOuter()) : nullptr;
-		if (!ParentGraph || !ParentGraph->Nodes.Contains(QuestNode)) return false;
+		if (!IsValid(ParentGraph) || QuestNode->GetInnerGraph() != Graph || !ParentGraph->Nodes.Contains(QuestNode)) return false;
 
 		Graph = ParentGraph;		
 	}
@@ -1958,8 +1958,11 @@ FQuestlineGraphEditor* FSimpleQuestEditorUtilities::GetEditorForNode(const UEdGr
 
 TSharedPtr<SGraphEditor> FSimpleQuestEditorUtilities::GetGraphEditorShowing(const UEdGraph* Graph)
 {
+	if (!IsValid(Graph)) return nullptr;
 	FQuestlineGraphEditor* Editor = GetEditorForGraph(Graph);
-	if (!Editor) return nullptr;
+	// Embedded views can host a quest graph without an asset toolkit. An open
+	// toolkit, if present, remains authoritative when changing graphs or tabs.
+	if (!Editor) return SGraphEditor::FindGraphEditorForGraph(Graph);
 
 	TSharedPtr<SGraphEditor> GraphEd = Editor->GetCurrentGraphEditor();
 	if (!GraphEd.IsValid() || GraphEd->GetCurrentGraph() != Graph) return nullptr;

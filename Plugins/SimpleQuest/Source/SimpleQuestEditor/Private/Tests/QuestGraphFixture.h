@@ -26,7 +26,7 @@ namespace QuestTestFixtures
 	static const FString FixtureDescription = TEXT("Fixture description text.");
 
 	/**
-	 * A questline built from nothing, in a real but never-saved package.
+	 * A scratch questline in its own package for editor operations or compilation.
 	 *
 	 * Real, not transient, because UPackage::SetDirtyFlag skips dirty tracking entirely for the transient package - a
 	 * transient fixture reports "not dirty" no matter what the compile did, which makes any dirty assertion vacuous.
@@ -38,13 +38,13 @@ namespace QuestTestFixtures
 	 * compiled display ini - but the ini is written by the module's batch entry points, not by Compile() itself, so a
 	 * test driving the compiler directly never reaches it. The payload costs nothing and covers a real defect class.
 	 */
-	struct FCompileFixture
+	struct FGraphFixture
 	{
 		UQuestlineGraph* Graph = nullptr;
 		UPackage* Package = nullptr;
 		UQuestDisplayData* DisplayData = nullptr;
 
-		explicit FCompileFixture(const TCHAR* PackageName)
+		explicit FGraphFixture(const TCHAR* PackageName)
 		{
 			Package = CreatePackage(PackageName);
 			if (!Package) return;
@@ -66,14 +66,8 @@ namespace QuestTestFixtures
 			AddStep(TEXT("Second"));
 		}
 
-		/** Compiling registers the fixture's tags into the project config, so drop them again. Registering an empty set is
-		    the same route an asset deletion takes: the module diffs against the previous registration and removes the rest. */
-		~FCompileFixture()
+		~FGraphFixture()
 		{
-			if (Package)
-			{
-				ISimpleQuestEditorModule::Get().RegisterCompiledTags(Package->GetName(), TArray<FName>());
-			}
 			if (Graph)
 			{
 				Graph->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty);
@@ -100,6 +94,20 @@ namespace QuestTestFixtures
 		}
 
 		bool IsValid() const { return Graph != nullptr && Package != nullptr; }
+	};
+
+	/** Only compilation can register fixture tags. An editing session must never publish an empty set on teardown. */
+	struct FCompileFixture : FGraphFixture
+	{
+		using FGraphFixture::FGraphFixture;
+
+		~FCompileFixture()
+		{
+			if (Package)
+			{
+				ISimpleQuestEditorModule::Get().RegisterCompiledTags(Package->GetName(), TArray<FName>());
+			}
+		}
 	};
 }
 

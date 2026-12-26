@@ -189,6 +189,14 @@ event pins had fired since 0.8.1.
   node gets the same pin refresh as Refresh Nodes. A stale pin whose wires
   didn't come along with the copy is left behind.
 
+- **Quest graph commands use the selection in the view that invoked them.**
+  Pasting an Entry together with its source points the copy at the copied
+  source. References outside the selection keep their targets. Custom nodes
+  can keep using `CanJumpToDefinition` and `JumpToDefinition` for local
+  graphs and other assets. Find on a Step reveals the assigned native
+  Objective class or its Blueprint. Use Selected keeps the current class
+  if the selected class is abstract.
+
 - **A node placed with a hotkey lands with its first input pin under the
   cursor.** It used to land at an estimate that only suited nodes with a
   title bar. Now the node settles with that pin exactly under the cursor, as

@@ -272,6 +272,10 @@ private:
 
 public:
     virtual void PostLoad() override;
+#if WITH_EDITOR
+    DECLARE_EVENT_OneParam(UQuestlineGraph, FOnAuthoredGraphDuplicated, UQuestlineGraph&);
+    static FOnAuthoredGraphDuplicated OnAuthoredGraphDuplicated;
+#endif
     virtual void PostDuplicate(bool bDuplicateForPIE) override;
     const TArray<FName>& GetEntryNodeTags() const { return EntryNodeTags; }
     const TMap<FName, TObjectPtr<UQuestNodeBase>>& GetCompiledNodes() const { return CompiledNodes; }

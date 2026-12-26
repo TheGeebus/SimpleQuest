@@ -48,7 +48,7 @@ private:
 	 * source row its original was imported under - two nodes in one asset claiming one row is unresolvable on re-import.
 	 * A DUPLICATED ASSET is a copy of the whole provenance and keeps it.
 	 */
-	void AdoptCopiedInnerGraph(bool bClearImportKeys);
+	void AdoptCopiedInnerGraph(bool bFromClipboard);
 
 	UPROPERTY()
 	TObjectPtr<UEdGraph> InnerGraph;
@@ -57,6 +57,8 @@ private:
 
 public:
 	FORCEINLINE UEdGraph* GetInnerGraph() const { return InnerGraph; }
+	virtual UObject* GetJumpTargetForDoubleClick() const override;
+	virtual void JumpToDefinition() const override;
 
 	/**
 	 * Walks Graph and regenerates identity on every inner content node (UEdGraphNode::NodeGuid +
@@ -68,4 +70,5 @@ public:
 	 * inner nodes still carry the source's identities, which the compiler would reject as duplicate-tag collisions.
 	 */
 	static void RegenerateInnerGraphIdentitiesRecursive(UEdGraph* Graph, bool bClearImportKeys);
+	static void RegeneratePastedInnerGraphIdentities(UEdGraph* Graph) { RegenerateInnerGraphIdentitiesRecursive(Graph, true); }
 };

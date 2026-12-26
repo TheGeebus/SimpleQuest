@@ -69,6 +69,12 @@ public:
 	virtual void PostPlacedNewNode() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
 	virtual void PostPasteNode() override;
+
+	/**
+	 * Gives a copied node an identity of its own. Entry nodes that were copied along with it still name the original as their
+	 * source until FSimpleQuestEditorUtilities::FollowCopiedSources points them at the copy.
+	 */
+	void ReissueQuestGuid();
 	
 	/**
 	 * Auto-wire a newly-placed node to the pin the user dragged from. Walks candidate pins on this node in priority order matching
@@ -105,14 +111,17 @@ public:
 	void RemoveStalePins();
 	
 	/**
-	 * Stable per-placement identity for this editor node. Generated fresh on PostPlacedNewNode / PostDuplicate /
-	 * PostPasteNode (via the overrides above), regenerated on Ctrl-D / paste so every placement carries a unique
-	 * GUID. Promoted from UQuestlineNode_ContentBase to UQuestlineNodeBase so that all editor node types (content,
-	 * utility, portal) share the same stable identity surface - required by F.3's cascade event ID, which keys
-	 * wrapper completion dedupe against the originating node's GUID. Never hand-edited.
+	 * This node's own identity. Every type of node has one. Placing, pasting, or duplicating a node gives the new node a new one,
+	 * and renaming a node doesn't change it, which is how the compiler recognizes a renamed node. Never hand-edited.
+	 *
+	 * In the game, it also tells one completion from another. The same completion can reach a Quest by more than one route, and the
+	 * Quest completes only once because each arrival names the same node and the same time (see FOriginatingEventID).
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Quest")
 	FGuid QuestGuid;
+
+	/** The QuestGuid of the node this one was copied from. Only needed while the copy is being made, so it's never saved. */
+	FGuid CopiedFromGuid;
 	
 	/**
 	 * The original row key from an imported source, when it was a semantic identifier (a studio's "kill_boss") rather than

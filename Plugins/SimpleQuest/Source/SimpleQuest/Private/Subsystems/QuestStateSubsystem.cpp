@@ -399,11 +399,9 @@ void UQuestStateSubsystem::RecordResolution(FGameplayTag QuestTag, FGameplayTag 
 {
 	if (!QuestTag.IsValid()) return;
 
-	// Multi-perspective registry write: append the resolution entry at the canonical AND every AssetScopedAlias.
-	// Symmetric with WorldState's multi-perspective fact write and the bus's multichannel publish - registry
-	// iterators (QSV, future telemetry) see the resolution at every perspective without per-row alias-walking.
-	// F.3's event-keyed deduplication gate in the cascade ensures one logical RecordResolution call per logical event;
-	// the splay across perspectives is a single write fanned out, not multiple cascade-driven calls.
+	// One resolution is written under every tag this quest goes by, the same way its facts are written and its events are published,
+	// so anything reading the history finds it under any of them. That's still one resolution: the manager calls this once, even
+	// when the same completion reaches a Quest by more than one route (see UQuestManagerSubsystem::FireWrapperBoundaryCompletion).
 	ForEachPerspective(QuestTag, [&](FGameplayTag Perspective)
 	{
 		FQuestResolutionRecord& Record = QuestResolutions.FindOrAdd(Perspective);

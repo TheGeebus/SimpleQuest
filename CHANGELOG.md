@@ -371,6 +371,18 @@ event pins had fired since 0.8.1.
 
 ### Fixes
 
+- **Quests copied together with the node that starts them work.** If you copied
+  a Quest along with the Step that leads into it and pasted both, the pasted
+  Quest still waited for the original Step, so it never started. The compiler
+  didn't warn you. Now the pasted Quest starts from the pasted Step. The same
+  goes for a Quest inside a Quest you copy, and for a questline you duplicate in
+  the Content Browser. A Quest you copy without its source keeps the original
+  source. Copies you've already made aren't changed. To fix one, open the copied
+  Quest, select its Start node, and click Refresh from Sources. If that leaves a
+  stale pin with a wire, move the wire to the new pin.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #33](https://github.com/TheGeebus/SimpleQuest/issues/33).
+
 - **A Giver keeps offering a quest while any copy of it is on offer.** When a
   questline is placed more than once, the copies of a quest inside it share a
   tag. As soon as one copy started, ended, or was Blocked, a Quest Giver

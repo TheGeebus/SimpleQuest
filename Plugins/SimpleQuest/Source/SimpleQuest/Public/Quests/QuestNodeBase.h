@@ -327,10 +327,11 @@ protected:
     FGuid QuestContentGuid;
     
     /**
-     * Authored node identity - equals the editor node's QuestGuid before any placement-chain combination. Multi-tag-stable:
-     * inlined and standalone instances of the same authored node share this value, whereas QuestContentGuid combines the
-     * outer placement chain and differs per compile context. Used as the AuthoredNodeGuid component of the cascade event
-     * ID that gates redundant wrapper-completion records under multi-tag fanout (see FOriginatingEventID, F.3 Chunk B).
+     * The QuestGuid of the editor node this was compiled from. A questline that runs on its own and is also linked from another one
+     * is compiled more than once, and every compiled copy of a node has the same value here. QuestContentGuid is different for each.
+     *
+     * It's also part of FOriginatingEventID, which lets a Quest complete only once when the same completion reaches it by more than
+     * one route.
      */
     UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
     FGuid AuthoredNodeGuid;

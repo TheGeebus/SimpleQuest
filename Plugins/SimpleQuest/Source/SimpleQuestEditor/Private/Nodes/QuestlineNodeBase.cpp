@@ -3,8 +3,10 @@
 
 #include "Nodes/QuestlineNodeBase.h"
 
+#include "Quests/QuestlineGraph.h"
 #include "SimpleQuestLog.h"
 #include "Types/QuestPinRole.h"
+#include "Utilities/QuestlineGraphTraversalPolicy.h"
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "Utilities/QuestTagComposer.h"
 
@@ -223,9 +225,17 @@ void UQuestlineNodeBase::PostPlacedNewNode()
 void UQuestlineNodeBase::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
-	// StaticDuplicateObject path. Defense-in-depth alongside PostPasteNode (which handles the user-facing
-	// Ctrl-D / copy-paste route). Both regenerate to ensure a duplicated node never inherits its source's GUID.
-	QuestGuid = FGuid::NewGuid();
+	// StaticDuplicateObject path, which is how the Content Browser duplicates a whole questline. Ctrl-D and copy-paste go through
+	// PostPasteNode instead. Both regenerate to ensure a duplicated node never inherits its source's GUID.
+	ReissueQuestGuid();
+
+	// The engine duplicates every node first, then calls this on each in turn, and nothing says when it has reached the last one.
+	// So each node, as it gets its new identity, brings along the Entry nodes that name it.
+	const UQuestlineGraph* Questline = FQuestlineGraphTraversalPolicy::ResolveContainingAsset(GetGraph());
+	if (Questline && Questline->QuestlineEdGraph)
+	{
+		FSimpleQuestEditorUtilities::FollowCopiedSources(ObjectPtrDecay(Questline->QuestlineEdGraph->Nodes));
+	}
 }
 
 void UQuestlineNodeBase::PostPasteNode()
@@ -234,13 +244,19 @@ void UQuestlineNodeBase::PostPasteNode()
 	// THE user-facing duplicate path. SGraphEditor's Ctrl-D and copy-paste both go through ExportText/ImportText
 	// which instantiates via NewObject and calls PostPasteNode (not PostDuplicate). Without this override, pasted
 	// nodes retain the source's QuestGuid, which the compiler rejects as duplicate identity.
-	QuestGuid = FGuid::NewGuid();
+	ReissueQuestGuid();
 
 	// A pasted node is a NEW node, not the imported one it was copied from. Keeping the key it was imported under would put
 	// two nodes in one graph answering to the same source row, which a data re-import cannot resolve: it would have to guess
 	// which copy the row means. Cleared HERE and deliberately NOT in PostDuplicate - that is the StaticDuplicateObject path
 	// the Content Browser uses to copy a whole asset, and a duplicated questline should keep its nodes' provenance intact.
 	ImportSourceKey.Reset();
+}
+
+void UQuestlineNodeBase::ReissueQuestGuid()
+{
+	CopiedFromGuid = QuestGuid;
+	QuestGuid = FGuid::NewGuid();
 }
 
 void UQuestlineNodeBase::AutowireNewNode(UEdGraphPin* FromPin)

@@ -9,6 +9,8 @@
 #include "Types/IncomingSignalPinSpec.h"
 #include "QuestlineNode_Entry.generated.h"
 
+class UQuestlineNode_ContentBase;
+
 UCLASS()
 class UQuestlineNode_Entry : public UQuestlineNodeBase
 {
@@ -51,10 +53,16 @@ public:
 
 	/**
 	 * Scans the parent graphs for outcome pins routing into this Entry and imports them as source-qualified specs. Safe to
-	 * call repeatedly — identity matching prevents duplicates and refreshes CachedSourceLabel when the source was renamed.
+	 * call repeatedly - identity matching prevents duplicates and refreshes CachedSourceLabel when the source was renamed.
 	 * Invoked from the context menu's "Import Outcome Pins" entry and the details panel's "Refresh from Sources" button.
 	 */
 	void ImportOutcomePinsFromParent();
+
+	/**
+	 * Points each incoming signal whose source was copied together with this Entry at the copy, and leaves the rest alone. Pins
+	 * keep their wires. CopyByOriginal finds a copied node by the QuestGuid of the node it was copied from.
+	 */
+	void FollowCopiedSources(const TMap<FGuid, const UQuestlineNode_ContentBase*>& CopyByOriginal);
 
 private:
 	/** Makes the Deactivated pin follow bShowDeactivationPins; turned off, it's removed if unwired and kept as a stale pin if wired. */

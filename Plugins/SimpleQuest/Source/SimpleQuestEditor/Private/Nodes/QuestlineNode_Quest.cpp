@@ -74,6 +74,9 @@ void UQuestlineNode_Quest::AdoptCopiedInnerGraph(bool bClearImportKeys)
 	// to walk into a nested subobject is a bet this does not need to take.
 	RegenerateInnerGraphIdentitiesRecursive(InnerGraph, bClearImportKeys);
 
+	// Everything in the inner graph was copied together, so a Quest in it that a Step beside it starts now belongs to the copied Step.
+	FSimpleQuestEditorUtilities::FollowCopiedSources(ObjectPtrDecay(InnerGraph->Nodes));
+
 	SubscribeToInnerGraphChanges();
 	RebuildOutcomePinsFromInnerGraph();
 
@@ -105,7 +108,7 @@ void UQuestlineNode_Quest::RegenerateInnerGraphIdentitiesRecursive(UEdGraph* Gra
 		// carrying its source's identity, which is the one thing this walk exists to prevent.
 		if (UQuestlineNodeBase* QuestlineNode = Cast<UQuestlineNodeBase>(Node))
 		{
-			QuestlineNode->QuestGuid = FGuid::NewGuid();
+			QuestlineNode->ReissueQuestGuid();
 			if (bClearImportKeys) { QuestlineNode->ImportSourceKey.Reset(); }
 		}
 

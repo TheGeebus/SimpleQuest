@@ -707,7 +707,7 @@ void FQuestlineGraphEditor::PasteNodesHere(UEdGraph* DestinationGraph, const FVe
     FPlatformApplicationMisc::ClipboardPaste(TextToImport);
 
     TSet<UEdGraphNode*> PastedNodes;
-    FEdGraphUtilities::ImportNodesFromText(DestinationGraph, TextToImport, PastedNodes);
+    FSimpleQuestEditorUtilities::PasteNodes(DestinationGraph, TextToImport, PastedNodes);
     if (PastedNodes.Num() == 0) return;
 
     // Average original position so we can recentre at GraphLocation while preserving relative offsets.

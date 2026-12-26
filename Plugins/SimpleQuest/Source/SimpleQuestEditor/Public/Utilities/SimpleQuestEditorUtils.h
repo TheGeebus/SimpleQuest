@@ -83,6 +83,18 @@ public:
 	 * after the Rename.
 	 */
 	static void NotifyGraphAndDescendants(UEdGraph* Graph);
+
+	/**
+	 * Pastes copied nodes into a graph. A Quest that was copied together with the node that starts it is started by the pasted
+	 * node. One that was copied without it still names the original as its source.
+	 */
+	static void PasteNodes(UEdGraph* Graph, const FString& CopiedText, TSet<UEdGraphNode*>& OutPastedNodes);
+
+	/**
+	 * Points the Entry nodes among CopiedNodes, and in the graphs inside them, at the copies of their sources. Call it once every
+	 * copied node has its new identity. An Entry whose source wasn't copied with it is left as it was.
+	 */
+	static void FollowCopiedSources(const TArray<UEdGraphNode*>& CopiedNodes);
 	
 	/**
 	 * True when Graph is RootGraph, or the inner graph of a Quest node that is itself in a graph reachable from RootGraph: one

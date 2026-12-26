@@ -430,6 +430,42 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 	}
 }
 
+void UQuestlineNode_Entry::FollowCopiedSources(const TMap<FGuid, const UQuestlineNode_ContentBase*>& CopyByOriginal)
+{
+	const auto WasCopied = [&CopyByOriginal](const FIncomingSignalPinSpec& Spec) { return CopyByOriginal.Contains(Spec.SourceNodeGuid); };
+	if (!IncomingSignals.ContainsByPredicate(WasCopied)) return;
+
+	Modify();
+
+	// A copy can have a new label, and some pins carry their source's label in their name. Those pins are found by their old names
+	// first and renamed after, because replacing a pin would drop its wires.
+	TArray<UEdGraphPin*> SignalPins;
+	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
+	{
+		SignalPins.Add(Spec.bExposed ? FindPin(BuildDisambiguatedPinName(Spec, IncomingSignals), EGPD_Output) : nullptr);
+	}
+
+	int32 FollowedCount = 0;
+	for (FIncomingSignalPinSpec& Spec : IncomingSignals)
+	{
+		if (const UQuestlineNode_ContentBase* Copy = CopyByOriginal.FindRef(Spec.SourceNodeGuid))
+		{
+			Spec.SourceNodeGuid = Copy->QuestGuid;
+			Spec.CachedSourceLabel = Copy->NodeLabel.ToString();
+			++FollowedCount;
+		}
+	}
+
+	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
+	{
+		if (SignalPins[i]) SignalPins[i]->PinName = BuildDisambiguatedPinName(IncomingSignals[i], IncomingSignals);
+	}
+	RefreshOutcomePins();
+
+	UE_LOG(LogSimpleQuest, Verbose, TEXT("Entry node '%s': %d of %d incoming signal(s) now come from the copied source."),
+		*GetPathName(), FollowedCount, IncomingSignals.Num());
+}
+
 bool UQuestlineNode_Entry::IsIncomingSignalPin(const UEdGraphPin* Pin)
 {
 	return Pin

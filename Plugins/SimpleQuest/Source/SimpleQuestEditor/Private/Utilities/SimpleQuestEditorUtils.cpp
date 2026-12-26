@@ -3,6 +3,7 @@
 
 #include "Utilities/SimpleQuestEditorUtils.h"
 #include "EdGraph/EdGraph.h"
+#include "EdGraphUtilities.h"
 #include "UObject/UObjectIterator.h"
 #include "DataTableEditorUtils.h"
 #include "SimpleQuestLog.h"
@@ -36,6 +37,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOutcome.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Nodes/QuestlineNode_Quest.h"
+#include "Nodes/QuestlineNode_Entry.h"
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/Utility/QuestlineNode_PrereqGate.h"
 #include "Objectives/QuestObjective.h"
@@ -2051,6 +2053,43 @@ namespace
 				CollectAllNodesRecursive(QuestNode->GetInnerGraph(), OutNodes);
 			}
 		}
+	}
+}
+
+void FSimpleQuestEditorUtilities::PasteNodes(UEdGraph* Graph, const FString& CopiedText, TSet<UEdGraphNode*>& OutPastedNodes)
+{
+	FEdGraphUtilities::ImportNodesFromText(Graph, CopiedText, OutPastedNodes);
+	FollowCopiedSources(OutPastedNodes.Array());
+}
+
+void FSimpleQuestEditorUtilities::FollowCopiedSources(const TArray<UEdGraphNode*>& CopiedNodes)
+{
+	TArray<UEdGraphNode*> AllNodes;
+	for (UEdGraphNode* Node : CopiedNodes)
+	{
+		AllNodes.Add(Node);
+		if (const UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Node))
+		{
+			CollectAllNodesRecursive(QuestNode->GetInnerGraph(), AllNodes);
+		}
+	}
+
+	TMap<FGuid, const UQuestlineNode_ContentBase*> CopyByOriginal;
+	for (const UEdGraphNode* Node : AllNodes)
+	{
+		const UQuestlineNode_ContentBase* ContentNode = Cast<UQuestlineNode_ContentBase>(Node);
+		if (ContentNode && ContentNode->CopiedFromGuid.IsValid()) { CopyByOriginal.Add(ContentNode->CopiedFromGuid, ContentNode); }
+	}
+
+	// An original that is here as well, next to its copy, is still the one its Entry nodes mean
+	for (const UEdGraphNode* Node : AllNodes)
+	{
+		if (const UQuestlineNodeBase* QuestlineNode = Cast<UQuestlineNodeBase>(Node)) { CopyByOriginal.Remove(QuestlineNode->QuestGuid); }
+	}
+
+	for (UEdGraphNode* Node : AllNodes)
+	{
+		if (UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(Node)) { EntryNode->FollowCopiedSources(CopyByOriginal); }
 	}
 }
 

@@ -155,11 +155,17 @@ public:
 
     /**
      * Whether this quest has been entered with the specified IncomingOutcomeTag at any point this session.
-     * O(1) lookup against a parallel index maintained alongside QuestEntries. Used by Leaf_Entry prereqs
-     * evaluating against this registry rather than against a WorldState fact.
+     * O(1) lookup against a parallel index maintained alongside QuestEntries.
      */
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     bool HasEnteredWith(FGameplayTag QuestTag, FGameplayTag IncomingOutcomeTag) const;
+
+    /**
+     * Whether SourceTagName has led into this quest with the outcome, or with any outcome if IncomingOutcomeTag is empty. This is what a
+     * prerequisite on one of the quest's Start pins asks. Unlike HasEnteredWith, it forgets the last run when a quest with Resettable
+     * Replay on starts over.
+     */
+    bool HasEnteredFrom(FGameplayTag QuestTag, FName SourceTagName, FGameplayTag IncomingOutcomeTag) const;
 
     /** Convenience accessor: how many times this quest has been entered this session. */
     int32 GetEntryCount(FGameplayTag QuestTag) const;
@@ -612,6 +618,9 @@ private:
 		const FQuestObjectiveActivationParams& ActivationParamsSnapshot,
 		FName PathIdentity,
 		const FOriginatingEventID& OriginatingEventID = {});
+
+	/** Has HasEnteredFrom forget what led into the quest so far. The history stays. Returns false if there was nothing to forget. */
+	bool StartEntriesOver(FGameplayTag QuestTag);
 
 	/** Publishes ENTRY RECORDED for a row RecordEntry wrote. Apart from it, because the row comes before the quest's first event. */
 	void PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime);

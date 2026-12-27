@@ -303,9 +303,9 @@ protected:
     virtual void EndRun();
 
     /**
-     * Called by UQuestManagerSubsystem after a snapshot replaced all of WorldState at once (a load or a new game). That bulk
-     * swap publishes no per-fact events, so a node holding a standing claim about the present re-checks it here. No-op by
-     * default.
+     * Called by UQuestManagerSubsystem after quest state changed without an event for each change: a load or a new game replaced all of
+     * it, or a Quest with Resettable Replay on forgot what led into it last time. A node holding a standing claim about the present
+     * re-checks it here. No-op by default.
      */
     virtual void OnQuestStateReplaced() {}
     

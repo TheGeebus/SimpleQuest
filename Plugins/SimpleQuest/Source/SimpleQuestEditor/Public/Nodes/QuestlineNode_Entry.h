@@ -44,6 +44,9 @@ public:
 	/** The name of each signal's pin, in the order of IncomingSignals. None for a signal without one. */
 	TArray<FName> GetSignalPinNames() const;
 
+	/** The signal that one of this node's pins stands for. Null for Entered, for Deactivated, and for a stale pin. */
+	const FIncomingSignalPinSpec* FindSignalForPin(const UEdGraphPin* Pin) const;
+
 	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPin(); RefreshOutcomePins(); }
 
 	/**

@@ -371,9 +371,9 @@ public:
         bool bUnblockInnerGraphs = true);
 
     /**
-     * Makes prerequisites forget how a quest finished, so that content waiting on it is locked again until the quest finishes once more.
-     * Only prerequisites on content with Resettable Replay turned on are affected. The quest's history and completion count are kept, and
-     * nothing happens while the quest is running.
+     * Makes prerequisites forget how a quest finished, and which of its Start node's pins have fired, so that content waiting on either is
+     * locked again until it happens once more. Only prerequisites on content with Resettable Replay turned on are affected. The quest's
+     * history and completion count are kept, and nothing happens while the quest is running.
      *
      * @param QuestTag   The Step, Quest, or questline to forget. What is inside a Quest isn't touched.
      */

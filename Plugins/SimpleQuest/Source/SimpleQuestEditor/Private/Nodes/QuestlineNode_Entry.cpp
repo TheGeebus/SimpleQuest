@@ -165,6 +165,13 @@ TArray<FName> UQuestlineNode_Entry::GetSignalPinNames() const
 	return Names;
 }
 
+const FIncomingSignalPinSpec* UQuestlineNode_Entry::FindSignalForPin(const UEdGraphPin* Pin) const
+{
+	if (!Pin || !IsIncomingSignalPin(Pin)) return nullptr;
+	const int32 Index = GetSignalPinNames().IndexOfByKey(Pin->PinName);
+	return Index == INDEX_NONE ? nullptr : &IncomingSignals[Index];
+}
+
 void UQuestlineNode_Entry::RefreshOutcomePins(const TArray<FName>& PreviousNames)
 {
 	const TArray<FName> Names = GetSignalPinNames();

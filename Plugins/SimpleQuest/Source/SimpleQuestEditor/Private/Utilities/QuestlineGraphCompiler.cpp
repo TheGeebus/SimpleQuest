@@ -739,7 +739,9 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 
     // The graphs that have already been compiled. Provided to CompileGraph, which forwards it to all recursive calls.
     TArray<FString> VisitedAssetPaths;
-    VisitedAssetPaths.Add(InGraph->GetPathName());
+	VisitedAssetPaths.Add(InGraph->GetPathName());
+	TagPrefixByQuestline.Reset();
+	TagPrefixByQuestline.Add(InGraph, TagPrefix);
 
 	TMap<FName, TArray<FQuestBoundaryCompletion>> BoundaryCompletionsByPath;
 
@@ -1214,6 +1216,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 				// questline's rewards under (below), so a query resolving this wrapper by its contextual tag can reach them.
 				QuestInstance->LinkedInnerIdentityTag = CurrentAssetIdentityTag;
 
+				TagPrefixByQuestline.Add(LinkedGraph, InnerPrefix);
 				QuestInstance->EntryStepTags = CompileGraph(LinkedGraph->QuestlineEdGraph, InnerPrefix, InnerAliasPrefixes, LinkedBoundaryCompletionsByPath, VisitedAssetPaths, &InnerEntryByPath, ResolveResettable(LinkedGraph->GetResettableReplay(), bNodeResettable));
 
 				// Harvest the linked questline's own questline-level rewards onto the root graph under the linked asset's
@@ -1227,6 +1230,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 
 				CurrentOuterGuidChain = PreviousGuidChain;
 				VisitedAssetPaths.RemoveSingleSwap(LinkedPath);
+				TagPrefixByQuestline.Remove(LinkedGraph);
 				
 				Instance = QuestInstance;
 			}
@@ -2294,21 +2298,11 @@ void FQuestlineGraphCompiler::CollectTransitiveParentSources(UEdGraph* InGraph, 
 			}
 
 			// B2: Source-qualified spec pin. The spec's SourceNodeGuid already encodes the original content source (that's
-			// the whole point of specs), so no recursion needed - resolve the source tag directly and record. Match the pin
-			// to its spec by recomputing the disambiguated pin name.
-			if (Source.Pin->PinType.PinCategory == TEXT("QuestOutcome"))
+			// the whole point of specs), so no recursion needed - resolve the source tag directly and record.
+			if (const FIncomingSignalPinSpec* Spec = EntryNode->FindSignalForPin(Source.Pin))
 			{
-				for (const FIncomingSignalPinSpec& Spec : EntryNode->IncomingSignals)
-				{
-					if (!Spec.bExposed) continue;
-					if (UQuestlineNode_Entry::BuildDisambiguatedPinName(Spec, EntryNode->IncomingSignals) != Source.Pin->PinName) continue;
-
-					const FName SourceTag = ResolveSourceFilterTag(Spec, Source.Asset);
-					if (SourceTag.IsNone()) continue;
-
-					OutKeys.Add(FSourcePathKey{ SourceTag, Spec.Outcome.GetTagName() });
-					break;
-				}
+				const FName SourceTag = ResolveSourceFilterTag(*Spec, Source.Asset);
+				if (!SourceTag.IsNone()) OutKeys.Add(FSourcePathKey{ SourceTag, Spec->Outcome.GetTagName() });
 				continue;
 			}
 		}
@@ -2343,6 +2337,9 @@ FName FQuestlineGraphCompiler::ComputeCompiledTagForContentNode(const UQuestline
 	}
 
 	if (LabelsTopDown.IsEmpty()) return NAME_None;
+
+	// A questline that's compiled into this one, through a Linked Questline node, has its nodes under that node's tag
+	if (const FString* TagPrefix = TagPrefixByQuestline.Find(ContainingAsset)) return FQuestTagComposer::MakeIdentityTag(*TagPrefix, LabelsTopDown);
 
 	const FString AssetPrefix = SanitizeTagSegment(ContainingAsset->GetQuestlineID().IsEmpty() ? ContainingAsset->GetName() : ContainingAsset->GetQuestlineID());
 	return FQuestTagComposer::MakeIdentityTag(AssetPrefix, LabelsTopDown);
@@ -2516,9 +2513,9 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 		return OutExpression.AddFactLeaf(Entry->GroupTag);
 	}
     
-    // Entry node: outcome pin to leaf checking entry outcome fact; "Any Outcome" → parent quest Live fact
-    if (Cast<UQuestlineNode_Entry>(Node))
-    {
+	// Start node: Entered is met while the Quest is running. Each of the other pins is met once it has fired.
+	if (const UQuestlineNode_Entry* StartNode = Cast<UQuestlineNode_Entry>(Node))
+	{
     	const FName QuestTagName = FName(*(FQuestTagComposer::IdentityNamespace + TagPrefix));
     	
     	if (UQuestlineNodeBase::GetPinRoleOf(OutputPin) == EQuestPinRole::AnyOutcomeOut)
@@ -2528,28 +2525,17 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
     		return OutExpression.AddFactLeaf(LiveFactTag);
     	}
 
-        const FGameplayTag OutcomeTag = UGameplayTagsManager::Get().RequestGameplayTag(OutputPin->PinName, false);
-        if (!OutcomeTag.IsValid())
-        {
-            AddWarning(FString::Printf(TEXT("[%s] Entry outcome pin '%s' does not resolve to a valid gameplay tag - prerequisite skipped."),
-                                       *TagPrefix, *OutputPin->PinName.ToString()), Node);
-            return INDEX_NONE;
-        }
-
-        // Warn if used in a top-level graph - entry outcome facts are only written when a Quest node receives an IncomingOutcomeTag
-        UObject* GraphOuter = Node->GetGraph() ? Node->GetGraph()->GetOuter() : nullptr;
-        if (!Cast<UQuestlineNode_Quest>(GraphOuter))
-        {
-            AddWarning(FString::Printf(TEXT("[%s] Entry outcome '%s' used as prerequisite in a top-level graph - this fact is only set when a parent Quest node is activated with a matching outcome."),
-                                       *TagPrefix, *OutcomeTag.ToString()), Node);
-        }
-
-    	// Entry pin prereq: stamps a Leaf_Entry leaf carrying (ContextualTag, OutcomeTag). Runtime evaluation reads the
-    	// QuestStateSubsystem entry registry via HasEnteredWith; subscription routes through FQuestEntryRecorded-
-    	// Event on the parent quest's tag channel.
-    	return OutExpression.AddEntryLeaf(QuestTagName, OutcomeTag);
+    	const FIncomingSignalPinSpec* Signal = StartNode->FindSignalForPin(OutputPin);
+    	const UQuestlineGraph* Questline = FQuestlineGraphTraversalPolicy::ResolveContainingAsset(StartNode->GetGraph());
+    	const FName SourceTagName = Signal ? ResolveSourceFilterTag(*Signal, Questline) : NAME_None;
+    	if (SourceTagName.IsNone())
+    	{
+    		AddWarning(FString::Printf(TEXT("[%s] The prerequisite wired to the Start node's pin '%s' is ignored, because the pin's source can't be found. "
+				"Select the node, click Refresh from Sources, and check its wires."), *TagPrefix, *OutputPin->PinName.ToString()), Node);
+    		return INDEX_NONE;
+    	}
+    	return OutExpression.AddEntryLeaf(QuestTagName, Signal->Outcome, SourceTagName);
     }
-
     
     // Content node: Success/Failure becomes single Leaf; Any Outcome builds OR(Succeeded, Failed)
     if (Cast<UQuestlineNode_ContentBase>(Node))

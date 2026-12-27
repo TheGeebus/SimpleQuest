@@ -852,6 +852,10 @@ void UQuestManagerSubsystem::ResetQuestRunState(FGameplayTag QuestTag)
         }
     }
     if (FQuestLifecycleQuery::IsDeactivated(WorldState, QuestTag)) RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Deactivated);
+
+    // A prerequisite on one of the Quest's Start pins goes by what has led into it, which is no fact, so forgetting it publishes no event.
+    const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    if (Node && Node->IsContainerNode() && Node->IsResettableReplay() && Registry->StartEntriesOver(Node->GetContextualTag())) RecheckPrerequisiteRules();
 }
 
 TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherRegisteredNodes(const UQuestlineGraph* Graph) const
@@ -1046,6 +1050,11 @@ void UQuestManagerSubsystem::HandleSnapshotApplied()
 {
     // WorldState took the snapshot's facts in one bulk swap, which publishes no per-fact events, so nothing subscribed to a
     // fact channel woke for it. Let standing claims (prerequisite rules) re-check against what just arrived.
+    RecheckPrerequisiteRules();
+}
+
+void UQuestManagerSubsystem::RecheckPrerequisiteRules()
+{
     TSet<UQuestNodeBase*> Visited;
     for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : LoadedNodeInstances)
     {

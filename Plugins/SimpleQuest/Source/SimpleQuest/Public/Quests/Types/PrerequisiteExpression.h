@@ -13,33 +13,33 @@ class UQuestStateSubsystem;
 UENUM()
 enum class EPrerequisiteExpressionType : uint8
 {
-	Always,			 // no prereqs wired - trivially satisfied
-	Leaf,			 // single WorldState fact (queries UWorldStateSubsystem::HasFact on LeafTag)
-	And,			 // all children must be satisfied
-	Or,				 // any child must be satisfied
-	Not,			 // child must NOT be satisfied
-	Leaf_Resolution, // Legacy outcome-keyed quest-resolution check (queries UQuestStateSubsystem::HasResolvedWith
-					 // on LeafQuestTag and LeafOutcomeTag). Superseded by Leaf_Path (for pin-wired authoring) and
-					 // Leaf_Outcome (for context-free outcome authoring); no current authoring path emits it.
-					 // Retained for back-compat deserialization of assets compiled before the Path/Outcome split.
-					 // Appended at the end so existing assets stamped with int values 0–4 continue to deserialize.
-	Leaf_Entry,		 // Quest-entry check (queries UQuestStateSubsystem::HasEnteredWith on
-					 // LeafQuestTag and LeafOutcomeTag). Appended at the end so existing
-					 // serialized assets continue to deserialize correctly.
-	Leaf_Path,		 // Path-keyed quest-resolution check (queries UQuestStateSubsystem::HasResolvedAtPath on
-					 // LeafQuestTag and LeafPathIdentity). Satisfies only when the named quest resolved
-					 // through the specific authored path. This is what pin-wire prereq authoring emits -
-					 // the designer wired a specific output pin into a Prereq input, so only that pin's
-					 // resolution satisfies. Distinct from Leaf_Resolution: a quest with two paths sharing
-					 // an outcome tag will satisfy Leaf_Resolution on either path's resolution, but
-					 // Leaf_Path only on the named path's. Appended at the end so existing assets stamped
-					 // with int values 0–6 continue to deserialize correctly.
-	Leaf_Outcome	 // Context-free outcome leaf - satisfies when ANY quest has resolved with LeafOutcomeTag
-					 // (or any descendant via gameplay-tag hierarchy). Queries UQuestStateSubsystem::
-					 // HasAnyQuestResolvedWith and subscribes directly on the outcome tag channel (Phase 6a
-					 // outcome-channel publish target). Authored by the declarative PrerequisiteOutcome node;
-					 // no quest-tag context required. Distinct from Leaf_Resolution which is quest-keyed.
-					 // Appended at the end so existing assets stamped with int values 0–7 continue to deserialize.
+	Always,				// no prereqs wired - trivially satisfied
+	Leaf,				// single WorldState fact (queries UWorldStateSubsystem::HasFact on LeafTag)
+	And,				// all children must be satisfied
+	Or,					// any child must be satisfied
+	Not,				// child must NOT be satisfied
+	Leaf_Resolution,	// Legacy outcome-keyed quest-resolution check (queries UQuestStateSubsystem::HasResolvedWith
+						// on LeafQuestTag and LeafOutcomeTag). Superseded by Leaf_Path (for pin-wired authoring) and
+						// Leaf_Outcome (for context-free outcome authoring); no current authoring path emits it.
+						// Retained for back-compat deserialization of assets compiled before the Path/Outcome split.
+						// Appended at the end so existing assets stamped with int values 0–4 continue to deserialize.
+	Leaf_Entry,			// Start pin check: whether LeafSource has led into LeafQuestTag with LeafOutcomeTag
+						// (queries UQuestStateSubsystem::HasEnteredFrom). Appended at the end so existing
+						// serialized assets continue to deserialize correctly.
+	Leaf_Path,			// Path-keyed quest-resolution check (queries UQuestStateSubsystem::HasResolvedAtPath on
+						// LeafQuestTag and LeafPathIdentity). Satisfies only when the named quest resolved
+						// through the specific authored path. This is what pin-wire prereq authoring emits -
+						// the designer wired a specific output pin into a Prereq input, so only that pin's
+						// resolution satisfies. Distinct from Leaf_Resolution: a quest with two paths sharing
+						// an outcome tag will satisfy Leaf_Resolution on either path's resolution, but
+						// Leaf_Path only on the named path's. Appended at the end so existing assets stamped
+						// with int values 0–6 continue to deserialize correctly.
+	Leaf_Outcome		// Context-free outcome leaf - satisfies when ANY quest has resolved with LeafOutcomeTag
+						// (or any descendant via gameplay-tag hierarchy). Queries UQuestStateSubsystem::
+						// HasAnyQuestResolvedWith and subscribes directly on the outcome tag channel (Phase 6a
+						// outcome-channel publish target). Authored by the declarative PrerequisiteOutcome node;
+						// no quest-tag context required. Distinct from Leaf_Resolution which is quest-keyed.
+						// Appended at the end so existing assets stamped with int values 0–7 continue to deserialize.
 };
 
 /**
@@ -58,6 +58,7 @@ enum class EPrereqLeafFieldRole : uint8
 	QuestScope,               // LeafQuestTag: the source quest the check is scoped to
 	OutcomeMatch,             // LeafOutcomeTag: a quest-scoped match criterion
 	OutcomeMatchAndChannel,   // LeafOutcomeTag: match criterion AND subscribe channel, context-free (Leaf_Outcome)
+	SourceMatch,              // LeafSource: the quest that has to have led into the scoped one (Leaf_Entry)
 	PathMatch,                // LeafPathIdentity: the specific authored path the resolution must match
 	ResettableSelect,         // bResettableRead: selects mirror-fact vs registry read (Leaf_Path)
 	Children,                 // ChildIndices: combinator operands
@@ -75,6 +76,7 @@ struct FPrereqLeafFieldContract
 	EPrereqLeafFieldRole LeafQuestTag     = EPrereqLeafFieldRole::Unused;
 	EPrereqLeafFieldRole LeafOutcomeTag   = EPrereqLeafFieldRole::Unused;
 	EPrereqLeafFieldRole LeafPathIdentity = EPrereqLeafFieldRole::Unused;
+	EPrereqLeafFieldRole LeafSource       = EPrereqLeafFieldRole::Unused;
 	EPrereqLeafFieldRole ResettableRead   = EPrereqLeafFieldRole::Unused;
 	EPrereqLeafFieldRole ChildIndices     = EPrereqLeafFieldRole::Unused;
 };
@@ -102,7 +104,7 @@ struct SIMPLEQUEST_API FPrerequisiteExpressionNode
 	/**
 	 * Source quest tag for Type=Leaf_Resolution, Type=Leaf_Entry, and Type=Leaf_Path. The runtime evaluator
 	 * dispatches on Type to decide which UQuestStateSubsystem method to query: HasResolvedWith for resolution
-	 * leaves (outcome-keyed), HasEnteredWith for entry leaves, HasResolvedAtPath for path leaves (path-keyed).
+	 * leaves (outcome-keyed), HasEnteredFrom for entry leaves, HasResolvedAtPath for path leaves (path-keyed).
 	 * Stamped by the compiler from the source content node's compiled tag.
 	 */
 	UPROPERTY() FGameplayTag LeafQuestTag;
@@ -111,6 +113,7 @@ struct SIMPLEQUEST_API FPrerequisiteExpressionNode
 	 * Outcome tag for Type=Leaf_Resolution, Type=Leaf_Entry, and Type=Leaf_Outcome. NOT populated for
 	 * Type=Leaf_Path - path leaves are path-keyed via LeafPathIdentity, not outcome-keyed. For Leaf_Outcome
 	 * this is both the match criterion AND the subscribe channel (Phase 6a outcome-channel publish target).
+	 * Empty on a Leaf_Entry for a Start pin that takes any outcome of its source.
 	 */
 	UPROPERTY() FGameplayTag LeafOutcomeTag;
 
@@ -119,7 +122,13 @@ struct SIMPLEQUEST_API FPrerequisiteExpressionNode
 	 * Stamped by the compiler from the wired pin. NOT populated for any other leaf type.
 	 */
 	UPROPERTY() FName LeafPathIdentity;
-	
+
+	/**
+	 * Type=Leaf_Entry only: the compiled tag of the quest a Start pin takes its signal from. The leaf is met once that quest has led into
+	 * LeafQuestTag. None in data compiled before this field existed, which any source meets, as it did then.
+	 */
+	UPROPERTY() FName LeafSource;
+
 	/**
 	 * Type=Leaf_Path only: when true this leaf reads its per-run mirror fact (the LeafTag projection in WorldState)
 	 * instead of the append-only resolution registry, so the gate re-gates after a resettable-scoped node is reset
@@ -204,9 +213,8 @@ struct SIMPLEQUEST_API FQuestPrereqStatus
  *  - Type=Leaf_Resolution	-	LeafQuestTag is the channel for FQuestResolutionRecordedEvent. LeafOutcomeTag
  *								is the match criterion: handler re-evaluates whether the quest has resolved with
  *								that outcome on any path. Legacy - no current authoring path emits this.
- *  - Type=Leaf_Entry		-	LeafQuestTag is the channel for FQuestEntryRecordedEvent. LeafOutcomeTag is the
- *								match criterion: handler re-evaluates whether the quest has been entered with that
- *								incoming outcome.
+ *  - Type=Leaf_Entry		-	LeafQuestTag is the channel for FQuestEntryRecordedEvent. Handler re-evaluates
+ *								whether the quest has been entered from the leaf's source with its outcome.
  *  - Type=Leaf_Path		-	LeafQuestTag is the channel for FQuestResolutionRecordedEvent (same channel as
  *								Leaf_Resolution). LeafPathIdentity is the match criterion: handler re-evaluates
  *								whether the quest has resolved through that specific authored path.
@@ -279,14 +287,14 @@ struct SIMPLEQUEST_API FPrerequisiteExpression
 	 * Builder methods. Return the index of the new node so callers can wire combinator children and set RootIndex.
 	 * Use these instead of constructing FPrerequisiteExpressionNode by hand. Keeps per-leaf-kind field combinations
 	 * consistent (Type + LeafTag for Leaf; Type + LeafQuestTag + LeafOutcomeTag + bridge LeafTag for
-	 * Leaf_Resolution; Type + LeafQuestTag + LeafOutcomeTag for Leaf_Entry). Future leaf-kinds drop in as one
+	 * Leaf_Resolution; Type + LeafQuestTag + LeafSource + LeafOutcomeTag for Leaf_Entry). Future leaf-kinds drop in as one
 	 * new method here + one branch in the evaluator + one branch in the subscription helper.
 	 */
 	int32 AddAlways();
 	int32 AddFactLeaf(const FGameplayTag& FactTag);
 	int32 AddResolutionLeaf(FName NodeTagName, const FGameplayTag& OutcomeTag);
 	int32 AddPathLeaf(FName NodeTagName, FName PathIdentity, bool bResettable = false);
-	int32 AddEntryLeaf(FName NodeTagName, const FGameplayTag& OutcomeTag);
+	int32 AddEntryLeaf(FName NodeTagName, const FGameplayTag& OutcomeTag, FName SourceTagName = NAME_None);
 	int32 AddOutcomeLeaf(const FGameplayTag& OutcomeTag);
 	int32 AddCombinator(EPrerequisiteExpressionType Type);  // expects And or Or; child indices wired by caller
 	int32 AddNot();                                         // child index wired by caller via AddCombinatorChild

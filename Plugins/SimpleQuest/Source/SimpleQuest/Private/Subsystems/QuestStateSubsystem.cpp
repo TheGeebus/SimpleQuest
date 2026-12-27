@@ -251,6 +251,23 @@ bool UQuestStateSubsystem::HasEnteredWith(FGameplayTag QuestTag, FGameplayTag In
 	return false;
 }
 
+bool UQuestStateSubsystem::HasEnteredFrom(const FGameplayTag QuestTag, const FName SourceTagName, const FGameplayTag IncomingOutcomeTag) const
+{
+	if (!QuestTag.IsValid() || SourceTagName.IsNone()) return false;
+	for (const FGameplayTag& Tag : ResolveCanonicalTags(QuestTag))
+	{
+		const FQuestEntryRecord* Record = QuestEntries.Find(Tag);
+		if (!Record) continue;
+		for (int32 i = FMath::Max(0, Record->CurrentRunStart); i < Record->History.Num(); ++i)
+		{
+			const FQuestEntryArrival& Arrival = Record->History[i];
+			if (Arrival.SourceQuestTag.GetTagName() != SourceTagName) continue;
+			if (!IncomingOutcomeTag.IsValid() || Arrival.IncomingOutcomeTag == IncomingOutcomeTag) return true;
+		}
+	}
+	return false;
+}
+
 int32 UQuestStateSubsystem::GetEntryCount(FGameplayTag QuestTag) const
 {
 	int32 Total = 0;
@@ -474,6 +491,19 @@ void UQuestStateSubsystem::StampPathFactWriteEventID(FGameplayTag PathFactTag, c
 void UQuestStateSubsystem::ClearPathFactWriteEventID(FGameplayTag PathFactTag)
 {
 	PathFactWriteEventIDs.Remove(PathFactTag);
+}
+
+bool UQuestStateSubsystem::StartEntriesOver(const FGameplayTag QuestTag)
+{
+	bool bForgotAny = false;
+	ForEachPerspective(QuestTag, [&](const FGameplayTag Perspective)
+	{
+		FQuestEntryRecord* Record = QuestEntries.Find(Perspective);
+		if (!Record || Record->CurrentRunStart == Record->History.Num()) return;
+		Record->CurrentRunStart = Record->History.Num();
+		bForgotAny = true;
+	});
+	return bForgotAny;
 }
 
 void UQuestStateSubsystem::RecordEntry(

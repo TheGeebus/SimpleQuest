@@ -50,6 +50,7 @@ namespace
 		Arrival.PathIdentity		= TestPathIdentity;
 		Arrival.ActivationParamsSnapshot.Config.NumElementsRequired = 7;   // two structs deep
 		Snapshot.Entries.FindOrAdd(QuestTag).History.Add(Arrival);
+		Snapshot.Entries.FindOrAdd(QuestTag).CurrentRunStart = 1;
 
 		FSimpleQuestObjectiveSaveState ObjectiveState;
 		ObjectiveState.bHasState       = true;
@@ -127,6 +128,7 @@ bool FSimpleQuestSaveLoad_SnapshotRoundTrip::RunTest(const FString& Parameters)
 		TestTrue (TEXT("provenance enum survived"), Arrival.Provenance == EQuestActivationProvenance::ChainCascade);
 		// Two structs deep: FQuestEntryArrival -> FQuestObjectiveActivationParams -> FQuestObjectiveAuthoredConfig.
 		TestEqual(TEXT("nested activation config survived"), Arrival.ActivationParamsSnapshot.Config.NumElementsRequired, 7);
+		TestEqual(TEXT("where the current run starts survived"), EntryRecord->CurrentRunStart, 1);
 	}
 	else
 	{

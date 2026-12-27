@@ -376,6 +376,18 @@ event pins had fired since 0.8.1.
   Stale Quest Tags panel. That was the Unreal Engine 4 path. The panel is
   under Tools > Debug, and the messages say so now.
 
+- **Start pins in a linked questline fire.** Two kinds of Start pin did nothing
+  there: a pin inside a Quest, named after another node in that questline, and
+  a pin on the linked questline's own Start node, when the questline that links
+  it was linked too. Whatever they led to never started, and nothing told you.
+  **Recompile any questline that contains a Linked Questline.**
+
+- **A Start node's pins work as prerequisites.** You could wire a pin such as
+  "Reached (Clear the Gate)" into a node's Prerequisites, but the compiler
+  skipped it with a warning, so the node wasn't gated at all. Now the
+  prerequisite is met once the pin has fired. If the Quest has Resettable Replay
+  on, starting it over makes the prerequisite wait for the pin again.
+
 - **Refresh from Sources keeps your wires.** A Start node's pins are named after
   the nodes that lead into the Quest, so a pin's name can change. That happened
   when you renamed a source, when a second source with the same outcome came or

@@ -3,15 +3,25 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "BlueprintFunctionLibs/SimpleQuestBlueprintLibrary.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/AutomationTest.h"
+#include "Nodes/Groups/QuestlineNode_PrerequisiteRuleEntry.h"
+#include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Objectives/Examples/GoToQuestObjective.h"
 #include "Quests/Quest.h"
+#include "Subsystems/QuestStateSubsystem.h"
+#include "Subsystems/WorldStateSubsystem.h"
+#include "Tests/AutomationCommon.h"
 #include "Tests/QuestGraphFixture.h"
+#include "Utilities/QuestLifecycleQuery.h"
 #include "Utilities/QuestlineGraphCompiler.h"
+#include "Utilities/ScopedFixtureGameplayTags.h"
 
 namespace QuestStartNodeTest
 {
@@ -23,6 +33,7 @@ namespace QuestStartNodeTest
 	const TCHAR* const OutOfDate = TEXT("The Start node is out of date.");
 
 	UEdGraphPin* ExecIn(const UQuestlineNodeBase* Node) { return Node->GetPinByRole(EQuestPinRole::ExecIn); }
+	UEdGraphPin* PrereqIn(const UQuestlineNodeBase* Node) { return Node->GetPinByRole(EQuestPinRole::PrereqIn); }
 
 	void Unwire(const UQuestlineNodeBase* From, const UQuestlineNodeBase* To)
 	{
@@ -118,6 +129,63 @@ namespace QuestStartNodeTest
 	{
 		Test.TestEqual(*FString::Printf(TEXT("%s: warnings"), *Case), CompileAndReadWarnings(Test, Questline).Num(), 0);
 	}
+
+	/** Adds a node without a label to a graph. SetUp gives it the tag it needs before its pins are made. */
+	template<typename T>
+	T* PlaceUnlabeled(UEdGraph* Graph, TFunctionRef<void(T*)> SetUp)
+	{
+		T* Node = NewObject<T>(Graph, NAME_None, RF_Transactional);
+		Node->CreateNewGuid();
+		SetUp(Node);
+		Node->AllocateDefaultPins();
+		Graph->AddNode(Node, false, false);
+		return Node;
+	}
+
+	/** Compiles a questline for a test that plays it. Twice, because the first time registers the tags that its prerequisites read. */
+	bool CompileToPlay(FAutomationTestBase& Test, UQuestlineGraph* Questline)
+	{
+		for (int32 i = 0; i < 2; ++i)
+		{
+			const TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
+			if (!Test.TestTrue(TEXT("the questline compiles"), Compiler->Compile(Questline))) return false;
+		}
+		return true;
+	}
+
+	/** A game that plays compiled questlines. A quest goes by its path, such as "QL_StartPin.Chapter.Opening". */
+	struct FPlay
+	{
+		FTestWorldWrapper World;
+		UWorldStateSubsystem* WorldState = nullptr;
+		UQuestStateSubsystem* QuestState = nullptr;
+
+		bool Start(FAutomationTestBase& Test, UQuestlineGraph* Questline)
+		{
+			if (!Test.TestTrue(TEXT("the test world starts play"), World.CreateTestWorld(EWorldType::Game) && World.BeginPlayInTestWorld())) return false;
+			const UGameInstance* GameInstance = World.GetTestWorld()->GetGameInstance();
+			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			QuestState = GameInstance->GetSubsystem<UQuestStateSubsystem>();
+			USimpleQuestBlueprintLibrary::StartQuestline(World.GetTestWorld(), Questline);
+			return true;
+		}
+
+		static FGameplayTag Quest(const FString& Path) { return FGameplayTag::RequestGameplayTag(FName(*(TEXT("SimpleQuest.Questline.") + Path)), false); }
+		static FGameplayTag ReachedTag() { return FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Reached")); }
+
+		/** Completes a quest with Reached, as its objective would. Its prerequisites still gate it, unless this is forced. */
+		void Finish(const FString& Path, const bool bForce = false) const { USimpleQuestBlueprintLibrary::ResolveQuest(World.GetTestWorld(), Quest(Path), ReachedTag(), bForce); }
+
+		bool IsLive(const FString& Path) const      { return FQuestLifecycleQuery::IsLive(WorldState, Quest(Path)); }
+		bool IsCompleted(const FString& Path) const { return FQuestLifecycleQuery::IsCompleted(WorldState, Quest(Path)); }
+
+		/** Whether the prerequisites this quest was compiled with are met right now. */
+		bool IsMet(const UQuestlineGraph* Questline, const FString& Path) const
+		{
+			const UQuestNodeBase* Node = Questline->GetCompiledNodes().FindRef(Quest(Path).GetTagName());
+			return Node && Node->GetPrerequisiteStatus(WorldState, QuestState).bSatisfied;
+		}
+	};
 }
 
 /** Renaming a Step renames the pins it has inside the Quests it starts, on the next refresh. Their wires stay, also after an undo and a redo. */
@@ -326,6 +394,250 @@ bool FQuestStartNode_Linked::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("the parent's copy"), Copy)) return false;
 	TestWarns(*this, TEXT("the parent's copy"), Copy, { TEXT("'Opening' is wired in but has no pin") });
 	TestDoesNotWarn(*this, TEXT("the parent, with a copy beside it"), Parent.Graph);
+	return true;
+}
+
+/**
+ * A Start node's pin works as a prerequisite, and it goes by the source and the outcome it's named after. A Step that waits for one starts
+ * right away and completes once that source has led into its Quest, not when another one has.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_PinAsPrerequisite, "SimpleQuest.StartNode.PinWorksAsAPrerequisite", QuestStartNodeTest::Flags)
+bool FQuestStartNode_PinAsPrerequisite::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+
+	struct FCase { const TCHAR* Pin; bool bByOutcome; };
+	for (const FCase& Case : { FCase{ TEXT("Reached (First)"), true }, FCase{ TEXT("Any (First)"), false } })
+	{
+		FStartFixture F(Case.bByOutcome ? TEXT("/Temp/QuestStartPrerequisiteReached") : TEXT("/Temp/QuestStartPrerequisiteAny"));
+		F.Graph->Rename(TEXT("QL_StartPin"));
+		for (const UQuestlineNode_Step* Source : { F.First, F.Second })
+		{
+			if (Case.bByOutcome) { F.Reached(Source)->MakeLinkTo(ExecIn(F.Chapter)); }
+			else { Wire(Source, F.Chapter); }
+		}
+		F.Start->ImportOutcomePinsFromParent();
+		if (!TestNotNull(*FString::Printf(TEXT("the pin '%s'"), Case.Pin), F.Pin(Case.Pin))) return false;
+		Wire(F.Start, F.Opening);
+		F.Pin(Case.Pin)->MakeLinkTo(PrereqIn(F.Opening));
+
+		FPlay Play;
+		if (!CompileToPlay(*this, F.Graph) || !Play.Start(*this, F.Graph)) return false;
+		const FString Opening = TEXT("QL_StartPin.Chapter.Opening");
+		Play.Finish(TEXT("QL_StartPin.Second"));
+		TestTrue(*FString::Printf(TEXT("'%s', after Second: Opening is Live"), Case.Pin), Play.IsLive(Opening));
+		TestFalse(*FString::Printf(TEXT("'%s', after Second: Opening's prerequisite is met"), Case.Pin), Play.IsMet(F.Graph, Opening));
+		Play.Finish(Opening);
+		TestFalse(*FString::Printf(TEXT("'%s', after Second: Opening completed"), Case.Pin), Play.IsCompleted(Opening));
+
+		Play.Finish(TEXT("QL_StartPin.First"));
+		TestTrue(*FString::Printf(TEXT("'%s', after First: Opening's prerequisite is met"), Case.Pin), Play.IsMet(F.Graph, Opening));
+		TestTrue(*FString::Printf(TEXT("'%s', after First: the completion that waited went through"), Case.Pin), Play.IsCompleted(Opening));
+	}
+	return true;
+}
+
+/** Two of a Start node's pins can come from one source and differ only in the outcome. A prerequisite on one isn't met by the other. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_PinPrerequisiteOutcome, "SimpleQuest.StartNode.PinPrerequisiteGoesByTheOutcome", QuestStartNodeTest::Flags)
+bool FQuestStartNode_PinPrerequisiteOutcome::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	const FGameplayTag Killed = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.TargetKilled"));
+
+	// Fork can end with either outcome, and both lead into Chapter
+	FStartFixture F(TEXT("/Temp/QuestStartOutcomes"));
+	F.Graph->Rename(TEXT("QL_StartPinOutcomes"));
+	UQuestlineNode_Quest* Fork = Place<UQuestlineNode_Quest>(F.Root, TEXT("Fork"));
+	Wire(Find<UQuestlineNode_Entry>(F.Root), Fork);
+	const TCHAR* Labels[] = { TEXT("Arrive"), TEXT("Fight") };
+	const FGameplayTag Outcomes[] = { FPlay::ReachedTag(), Killed };
+	for (int32 i = 0; i < 2; ++i)
+	{
+		UQuestlineNode_Step* Step = Place<UQuestlineNode_Step>(Fork->GetInnerGraph(), Labels[i]);
+		Wire(Find<UQuestlineNode_Entry>(Fork->GetInnerGraph()), Step);
+		Wire(Step, PlaceUnlabeled<UQuestlineNode_Exit>(Fork->GetInnerGraph(), [&Outcomes, i](auto* Node) { Node->OutcomeTag = Outcomes[i]; }));
+	}
+	Fork->RefreshPinsFromData();
+	TArray<UEdGraphPin*> ForkOutcomes;
+	Fork->GetPinsByRole(EQuestPinRole::NamedOutcomeOut, ForkOutcomes);
+	if (!TestEqual(TEXT("Fork's outcomes"), ForkOutcomes.Num(), 2)) return false;
+	for (UEdGraphPin* Outcome : ForkOutcomes) { Outcome->MakeLinkTo(ExecIn(F.Chapter)); }
+	F.Start->ImportOutcomePinsFromParent();
+	if (!TestNotNull(TEXT("the pin 'Reached'"), F.Pin(TEXT("Reached")))) return false;
+	Wire(F.Start, F.Opening);
+	F.Pin(TEXT("Reached"))->MakeLinkTo(PrereqIn(F.Opening));
+
+	FPlay Play;
+	if (!CompileToPlay(*this, F.Graph) || !Play.Start(*this, F.Graph)) return false;
+	const FString Opening = TEXT("QL_StartPinOutcomes.Chapter.Opening");
+	USimpleQuestBlueprintLibrary::ResolveQuest(Play.World.GetTestWorld(), Play.Quest(TEXT("QL_StartPinOutcomes.Fork")), Killed);
+	if (!TestTrue(TEXT("Fork ended with Target Killed: Opening is Live"), Play.IsLive(Opening))) return false;
+	TestFalse(TEXT("Fork ended with Target Killed: Opening's prerequisite is met"), Play.IsMet(F.Graph, Opening));
+	Play.Finish(TEXT("QL_StartPinOutcomes.Fork"), true);
+	TestTrue(TEXT("Fork ended with Reached: Opening's prerequisite is met"), Play.IsMet(F.Graph, Opening));
+	return true;
+}
+
+/**
+ * With Resettable Replay on, a prerequisite on a Start pin waits for the new run when its Quest starts over, and so does a rule built on one.
+ * The rule already stops being met when the last run is reset. A load in the new run changes nothing. With it off, both stay met.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_PinPrerequisiteReplayed, "SimpleQuest.StartNode.PinPrerequisiteForgetsTheLastRun", QuestStartNodeTest::Flags)
+bool FQuestStartNode_PinPrerequisiteReplayed::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	FGameplayTag Rule;
+	const FScopedFixtureGameplayTags RuleTag(TEXT("SimpleQuest"), TEXT("SimpleQuest"), { { Rule, TEXT("SimpleQuest.PrereqRule.StartPinFixture") } });
+
+	for (const bool bResettable : { true, false })
+	{
+		const FString Case = FString::Printf(TEXT("Resettable Replay %s: "), bResettable ? TEXT("on") : TEXT("off"));
+		FStartFixture F(bResettable ? TEXT("/Temp/QuestStartReplayedReset") : TEXT("/Temp/QuestStartReplayedKept"));
+		F.Graph->Rename(TEXT("QL_StartPin"));
+		F.Chapter->ResettableReplay = bResettable ? EResettableReplay::Enabled : EResettableReplay::Disabled;
+		F.Reached(F.First)->MakeLinkTo(ExecIn(F.Chapter));
+		F.Reached(F.Second)->MakeLinkTo(ExecIn(F.Chapter));
+		F.Start->ImportOutcomePinsFromParent();
+		UEdGraphPin* FromFirst = F.Pin(TEXT("Reached (First)"));
+		if (!TestNotNull(TEXT("the pin 'Reached (First)'"), FromFirst)) return false;
+		Wire(F.Start, F.Opening);
+		FromFirst->MakeLinkTo(PrereqIn(F.Opening));
+		FromFirst->MakeLinkTo(PrereqIn(PlaceUnlabeled<UQuestlineNode_PrerequisiteRuleEntry>(F.Chapter->GetInnerGraph(), [&Rule](auto* Node) { Node->GroupTag = Rule; })));
+		Wire(F.Opening, PlaceUnlabeled<UQuestlineNode_Exit>(F.Chapter->GetInnerGraph(), [](auto* Node) { Node->OutcomeTag = FPlay::ReachedTag(); }));
+
+		FPlay Play;
+		if (!CompileToPlay(*this, F.Graph) || !Play.Start(*this, F.Graph)) return false;
+		const FString Chapter = TEXT("QL_StartPin.Chapter");
+		const FString Opening = TEXT("QL_StartPin.Chapter.Opening");
+		TestFalse(*(Case + TEXT("the rule is met before anything led into Chapter")), Play.WorldState->HasFact(Rule));
+		Play.Finish(TEXT("QL_StartPin.First"));
+		TestTrue(*(Case + TEXT("first run: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening));
+		TestTrue(*(Case + TEXT("first run: the rule is met")), Play.WorldState->HasFact(Rule));
+		Play.Finish(Chapter);
+		if (!TestFalse(*(Case + TEXT("Chapter is still Live after its first run")), Play.IsLive(Chapter))) return false;
+
+		USimpleQuestBlueprintLibrary::ResetQuestRunState(Play.World.GetTestWorld(), Play.Quest(Chapter));
+		TestEqual(*(Case + TEXT("the last run is reset: the rule is met")), Play.WorldState->HasFact(Rule), !bResettable);
+
+		Play.Finish(TEXT("QL_StartPin.Second"));
+		if (!TestTrue(*(Case + TEXT("second run: Opening is Live")), Play.IsLive(Opening))) return false;
+		TestEqual(*(Case + TEXT("second run, from Second: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening), !bResettable);
+		TestEqual(*(Case + TEXT("second run, from Second: the rule is met")), Play.WorldState->HasFact(Rule), !bResettable);
+
+		const FSimpleQuestSaveSnapshot Save = USimpleQuestBlueprintLibrary::CaptureQuestState(Play.World.GetTestWorld());
+		USimpleQuestBlueprintLibrary::RestoreQuestState(Play.World.GetTestWorld(), Save);
+		TestEqual(*(Case + TEXT("second run, after a load: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening), !bResettable);
+		TestEqual(*(Case + TEXT("second run, after a load: the rule is met")), Play.WorldState->HasFact(Rule), !bResettable);
+
+		Play.Finish(TEXT("QL_StartPin.First"), true);
+		TestTrue(*(Case + TEXT("second run, once First led in too: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening));
+		TestTrue(*(Case + TEXT("second run, once First led in too: the rule is met")), Play.WorldState->HasFact(Rule));
+
+		// Nobody resets the next two runs. Starting Chapter again does.
+		Play.Finish(Chapter);
+		Play.Finish(TEXT("QL_StartPin.Second"), true);
+		if (!TestTrue(*(Case + TEXT("third run: Opening is Live")), Play.IsLive(Opening))) return false;
+		TestEqual(*(Case + TEXT("third run, from Second: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening), !bResettable);
+		TestEqual(*(Case + TEXT("third run, from Second: the rule is met")), Play.WorldState->HasFact(Rule), !bResettable);
+		Play.Finish(Chapter);
+		Play.Finish(TEXT("QL_StartPin.First"), true);
+		TestTrue(*(Case + TEXT("fourth run, from First: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening));
+		TestTrue(*(Case + TEXT("fourth run, from First: the rule is met")), Play.WorldState->HasFact(Rule));
+	}
+	return true;
+}
+
+/**
+ * The Start pins in a linked questline work wherever it's linked, two levels down included: the ones inside its Quests, which name a source
+ * in the same questline, and the ones on its own Start node, which name a source in the questline that links it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_PinsInALinkedQuestline, "SimpleQuest.StartNode.PinsWorkInALinkedQuestline", QuestStartNodeTest::Flags)
+bool FQuestStartNode_PinsInALinkedQuestline::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	const auto LinkIn = [](UEdGraph* Graph, UQuestlineGraph* Linked)
+	{
+		UQuestlineNode_LinkedQuestline* Link = Place<UQuestlineNode_LinkedQuestline>(Graph, TEXT("Link"));
+		Link->LinkedGraph = Linked;
+		return Link;
+	};
+
+	// Chapter starts Opening from First. Closing starts right away and waits for First.
+	FStartFixture Child(TEXT("/Temp/QuestStartPinsChild"));
+	Child.Graph->Rename(TEXT("QL_StartPinChild"));
+	Child.Reached(Child.First)->MakeLinkTo(ExecIn(Child.Chapter));
+	StartFromEachSource(Child.Chapter, Child.Opening);
+	Wire(Child.Start, Child.Closing);
+	Child.Pin(TEXT("Reached"))->MakeLinkTo(PrereqIn(Child.Closing));
+
+	// In the questline that links it, Gate and Side lead into it. Gate starts Extra, and First waits for Gate.
+	FCompileFixture Parent(TEXT("/Temp/QuestStartPinsParent"));
+	Parent.Graph->Rename(TEXT("QL_StartPinParent"));
+	UEdGraph* ParentRoot = Parent.Graph->QuestlineEdGraph;
+	UQuestlineNode_LinkedQuestline* Link = LinkIn(ParentRoot, Child.Graph);
+	for (const TCHAR* Label : { TEXT("Gate"), TEXT("Side") })
+	{
+		UQuestlineNode_Step* Source = Place<UQuestlineNode_Step>(ParentRoot, Label);
+		Source->ObjectiveClass = UGoToQuestObjective::StaticClass();
+		Source->RefreshOutcomePins();
+		Wire(Find<UQuestlineNode_Entry>(ParentRoot), Source);
+		FStartFixture::Reached(Source)->MakeLinkTo(ExecIn(Link));
+	}
+
+	UQuestlineNode_Entry* ChildStart = Find<UQuestlineNode_Entry>(Child.Root);
+	UQuestlineNode_Step* Extra = Place<UQuestlineNode_Step>(Child.Root, TEXT("Extra"));
+	ChildStart->ImportOutcomePinsFromParent();
+	UEdGraphPin* FromGate = ChildStart->FindPin(FName(TEXT("Reached (Gate)")), EGPD_Output);
+	if (!TestNotNull(TEXT("the linked questline's pin for Gate"), FromGate)) return false;
+	FromGate->MakeLinkTo(ExecIn(Extra));
+	FromGate->MakeLinkTo(PrereqIn(Child.First));
+
+	FCompileFixture Top(TEXT("/Temp/QuestStartPinsTop"));
+	Top.Graph->Rename(TEXT("QL_StartPinTop"));
+	Wire(Find<UQuestlineNode_Entry>(Top.Graph->QuestlineEdGraph), LinkIn(Top.Graph->QuestlineEdGraph, Parent.Graph));
+
+	struct FCase { UQuestlineGraph* Questline; FString Outer; };
+	for (const FCase& Case : { FCase{ Parent.Graph, TEXT("QL_StartPinParent") }, FCase{ Top.Graph, TEXT("QL_StartPinTop.Link") } })
+	{
+		const FString Linked = Case.Outer + TEXT(".Link");
+		FPlay Play;
+		if (!CompileToPlay(*this, Case.Questline) || !Play.Start(*this, Case.Questline)) return false;
+		Play.Finish(Case.Outer + TEXT(".Side"));
+		if (!TestTrue(*(Linked + TEXT(", once Side is done: First is Live")), Play.IsLive(Linked + TEXT(".First")))) return false;
+		TestFalse(*(Linked + TEXT(", once Side is done: First's prerequisite is met")), Play.IsMet(Case.Questline, Linked + TEXT(".First")));
+		TestFalse(*(Linked + TEXT(", once Side is done: Extra is Live")), Play.IsLive(Linked + TEXT(".Extra")));
+
+		Play.Finish(Case.Outer + TEXT(".Gate"));
+		TestTrue(*(Linked + TEXT(", once Gate is done: First's prerequisite is met")), Play.IsMet(Case.Questline, Linked + TEXT(".First")));
+		TestTrue(*(Linked + TEXT(", once Gate is done: Extra is Live")), Play.IsLive(Linked + TEXT(".Extra")));
+
+		Play.Finish(Linked + TEXT(".First"));
+		TestTrue(*(Linked + TEXT(", once First is done: Opening is Live")), Play.IsLive(Linked + TEXT(".Chapter.Opening")));
+		TestTrue(*(Linked + TEXT(", once First is done: Closing's prerequisite is met")), Play.IsMet(Case.Questline, Linked + TEXT(".Chapter.Closing")));
+	}
+	return true;
+}
+
+/** A prerequisite on a Start pin that's out of date can't be met or missed, so the compiler warns that it's ignored. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_StalePinPrerequisite, "SimpleQuest.StartNode.StalePinPrerequisiteWarns", QuestStartNodeTest::Flags)
+bool FQuestStartNode_StalePinPrerequisite::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	const FString Ignored = TEXT("The prerequisite wired to the Start node's pin 'Any (First)' is ignored");
+	AddExpectedMessagePlain(Ignored, ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	FStartFixture F(TEXT("/Temp/QuestStartStalePrerequisite"));
+	Wire(F.First, F.Chapter);
+	F.Start->ImportOutcomePinsFromParent();
+	Wire(F.Start, F.Opening);
+	F.Pin(TEXT("Any (First)"))->MakeLinkTo(PrereqIn(F.Opening));
+	Unwire(F.First, F.Chapter);
+	F.Start->ImportOutcomePinsFromParent();
+	if (!TestTrue(TEXT("the pin is stale once First isn't wired in"), F.Pin(TEXT("Any (First)")) && F.Pin(TEXT("Any (First)"))->bOrphanedPin)) return false;
+
+	const TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
+	TestTrue(TEXT("the questline compiles"), Compiler->Compile(F.Graph));
+	TestEqual(TEXT("warnings"), Compiler->GetNumWarnings(), 1);
 	return true;
 }
 

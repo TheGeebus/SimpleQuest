@@ -278,8 +278,8 @@ private:
 	
 	/**
 	 * Walks the Outer chain from a content node up to its containing asset, collecting sanitized ancestor labels, then composes
-	 * the compiled ContextualTag: SimpleQuest.Questline.<QuestlineID>.<AncestorLabel>...<NodeLabel>. Independent of compile pass
-	 * ordering - uses editor-time data only.
+	 * the compiled ContextualTag: SimpleQuest.Questline.<QuestlineID>.<AncestorLabel>...<NodeLabel>. For a questline that's linked into
+	 * the one being compiled, the path of its Linked Questline node takes the place of the ID, as it does in the tags of its nodes.
 	 */
 	FName ComputeCompiledTagForContentNode(const UQuestlineNode_ContentBase* SourceNode, const UQuestlineGraph* ContainingAsset) const;
 
@@ -329,6 +329,9 @@ private:
 	 * not tracked quest states.
 	 */
 	TMap<UEdGraphNode*, FName> UtilityNodeKeyMap;
+
+	/** What the tags of each questline's nodes start with in this compile: the one being compiled, and each one linked on the way to the current graph. */
+	TMap<const UQuestlineGraph*, FString> TagPrefixByQuestline;
 	
 	/** Renames detected during the most recent Compile(), keyed as FName (old → new). */
 	TMap<FName, FName> DetectedTagRenames;

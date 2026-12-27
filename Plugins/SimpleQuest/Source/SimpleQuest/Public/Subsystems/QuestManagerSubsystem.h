@@ -422,7 +422,10 @@ protected:
 	 */
 	virtual TArray<FGameplayTag> FindPlacementsOfAsset(FGameplayTag AssetIdentityTag) const;
 
-	/** Clears what a quest's last run left: the fact for every path it has resolved through, and Deactivated. Its history stays. Does nothing while the quest is Live. */
+	/**
+	 * Clears what a quest's last run left: the fact for every path it has resolved through, Deactivated, and, for a Quest with Resettable
+	 * Replay on, which of its Start pins have fired. Its history stays. Does nothing while the quest is Live.
+	 */
 	virtual void ResetQuestRunState(FGameplayTag QuestTag);
 	
 	/**
@@ -871,6 +874,9 @@ private:
 	/** Bound to UQuestStateSubsystem's snapshot delegates in Initialize. */
 	void HandleSnapshotApplying();
 	void HandleSnapshotApplied();
+
+	/** Has every prerequisite rule check whether it is still met, after a change that published no event for it. */
+	void RecheckPrerequisiteRules();
 	FDelegateHandle SnapshotApplyingHandle;
 	FDelegateHandle SnapshotAppliedHandle;
 	

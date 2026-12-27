@@ -12,13 +12,13 @@
 /**
  * Single entry event in a quest's start history. One entry appended per RecordEntry call. Append-only;
  * never modified after creation. Designers walking the History array see the full chronological story of
- * every start into this quest — cascade-driven (SourceQuestTag valid), giver-driven (Provenance=GiverGate
+ * every start into this quest - cascade-driven (SourceQuestTag valid), giver-driven (Provenance=GiverGate
  * with ActivationParamsSnapshot.Instigator populated), external-API-driven, or initial-entry-fired.
  *
- * The ActivationParamsSnapshot field is a by-value copy of the caller's runtime input to the activation —
+ * The ActivationParamsSnapshot field is a by-value copy of the caller's runtime input to the activation -
  * UQuestStep::ReceivedRuntimeContext.IncomingParams: instigator, custom data, lineage (origin tag / chain /
  * event ID), and any config the caller contributed (target classes / actors, required count, config asset). The
- * Step's own authored config is NOT snapshotted — it re-derives from the Step on replay. Preserved by-value so the
+ * Step's own authored config is NOT snapshotted - it re-derives from the Step on replay. Preserved by-value so the
  * entry stays valid after the live UQuestStep is deactivated and ReceivedRuntimeContext is cleared. Empty
  * default-constructed for non-Step starts (containers have no objective; nothing to snapshot).
  */
@@ -56,7 +56,7 @@ struct SIMPLEQUEST_API FQuestEntryArrival
 	EQuestActivationProvenance Provenance = EQuestActivationProvenance::Unknown;
 
 	/**
-	 * By-value snapshot of the caller's runtime input to this start — UQuestStep::ReceivedRuntimeContext.IncomingParams:
+	 * By-value snapshot of the caller's runtime input to this start - UQuestStep::ReceivedRuntimeContext.IncomingParams:
 	 * instigator, custom data, lineage, and any config the caller contributed. The Step's authored config is not captured
 	 * (it re-derives from the Step). Empty default-constructed for non-Step starts. Consumed by save/load to reconstitute
 	 * the runtime half of live questline state.
@@ -100,6 +100,14 @@ struct SIMPLEQUEST_API FQuestEntryRecord
 	UPROPERTY(BlueprintReadOnly, SaveGame)
 	TArray<FQuestEntryArrival> History;
 
+	/**
+	 * Where in History the current run begins. A Quest with Resettable Replay on moves it to the end when it starts over, so a prerequisite
+	 * on one of its Start pins waits for the new run. History itself keeps every entry.
+	 */
+	UPROPERTY(SaveGame)
+	int32 CurrentRunStart = 0;
+
 	int32 GetCount() const { return History.Num(); }
 	const FQuestEntryArrival* GetLatest() const { return History.IsEmpty() ? nullptr : &History.Last(); }
 };
+

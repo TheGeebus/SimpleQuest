@@ -41,8 +41,8 @@ FString BuildQuestPlanSummary(const FQuestInPlacePlan& Plan, EQuestPlanSubject S
 	}
 
 	return FString::Printf(TEXT("%d update(s) (%d with changes), %d create(s), %d orphan(s), %d node(s) outside the "
-								"levels this source declares, %d contested key(s), %d wire edge(s) added, %d removed, "
-								"%d refusal(s)."),
+			"levels this source declares, %d contested key(s), %d wire edge(s) added, %d removed, "
+			"%d the source does not speak for left alone, %d refusal(s)."),
 		Plan.CountOf(EQuestNodePlanAction::Update),
 		Plan.ChangedNodeCount(),
 		Plan.CountOf(EQuestNodePlanAction::Create),
@@ -51,6 +51,7 @@ FString BuildQuestPlanSummary(const FQuestInPlacePlan& Plan, EQuestPlanSubject S
 		Plan.AmbiguousKeys.Num(),
 		Plan.AddedEdges.Num(),
 		Plan.RemovedEdges.Num(),
+		Plan.UnstatedEdgeCount,
 		Plan.Refusals.Num());
 }
 
@@ -290,6 +291,7 @@ namespace
 		Writer.WriteValue(TEXT("refusals"),       Plan.Refusals.Num());
 		Writer.WriteValue(TEXT("edgesAdded"),     Plan.AddedEdges.Num());
 		Writer.WriteValue(TEXT("edgesRemoved"),   Plan.RemovedEdges.Num());
+		Writer.WriteValue(TEXT("edgesLeftAlone"), Plan.UnstatedEdgeCount);
 		Writer.WriteObjectEnd();
 
 		WriteSortedStrings(Writer, TEXT("refusals"),      Plan.Refusals);

@@ -608,6 +608,10 @@ void FQuestImportMappingDetailsCustomization::CustomizeDetails(IDetailLayoutBuil
 		{ if (const UQuestImportMapping* M = Mapping.Get()) { CopyColumnValue(M->KeyColumn); } })))
 	.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FQuestImportMappingDetailsCustomization::PasteKeyColumn)));
 
+	// Nesting column: the stock row, moved up beside the key column so the "which column is which" choices sit together.
+	// Its dropdown lists the sample's columns the way a wiring column's does.
+	Category.AddProperty(DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UQuestImportMapping, NestingColumn)));
+
 	// Discriminator value -> class list: one row per distinct value found in the discriminator column, class-picker only.
 	FQuestMappingDiscriminatorListConfig DiscConfig;
 	DiscConfig.Mapping = Mapping;

@@ -57,9 +57,12 @@ struct FQuestImportOutcome
  * Read a source into a validated bundle. Shared by the in-place and fresh-create paths so the read pipeline - provider,
  * mapping, wire bindings, flow conventions, structural validation - has exactly one definition and cannot drift between
  * them. OutNodeRowsByKey holds pointers INTO OutBundle, so the two must outlive each other's use together.
+ * Target is the questline a re-import is about to change, or null for a fresh import. A row that names no level stays
+ * where the node it matches already sits, so every re-import has to pass it.
  */
 bool QuestImport_ReadAndValidate(const FQuestDataEndpoint& Endpoint,
 	const UQuestImportMapping* Mapping,
+	const UQuestlineGraph* Target,
 	FQuestDataBundle& OutBundle,
 	TMap<FString,
 	const FQuestDataRow*>& OutNodeRowsByKey,
@@ -84,8 +87,10 @@ bool QuestImport_RunInPlace(UQuestlineGraph& Target, const FQuestImportRequest& 
 /**
  * Everything the read pipeline does once a bundle exists - mapping, wire bindings, flow conventions, validation.
  * Split from QuestImport_ReadAndValidate so a caller supplying files in memory runs this exact path.
+ * Target is the questline a re-import is about to change, or null for a fresh import - see QuestImport_ReadAndValidate.
  */
 bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
+	const UQuestlineGraph* Target,
 	FQuestDataBundle& OutBundle,
 	TMap<FString, const FQuestDataRow*>& OutNodeRowsByKey,
 	TSet<FString>& OutAllRowKeys,

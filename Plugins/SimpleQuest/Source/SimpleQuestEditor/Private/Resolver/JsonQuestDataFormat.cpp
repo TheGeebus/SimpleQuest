@@ -23,7 +23,7 @@ namespace
 		switch (V.Kind)
 		{
 		case EQuestDataValueKind::Empty:
-			return nullptr;   // caller OMITS the key — JSON-natural absence
+			return nullptr;   // caller OMITS the key - JSON-natural absence
 
 		case EQuestDataValueKind::Tag:
 			return MakeShared<FJsonValueString>(V.Tag.ToString());
@@ -40,7 +40,7 @@ namespace
 
 		case EQuestDataValueKind::Text:
 		{
-			// Object { ns?, key?, src } — preserve loc identity (ns+key = the NSLOCTEXT identity the census flagged as
+			// Object { ns?, key?, src } - preserve loc identity (ns+key = the NSLOCTEXT identity the census flagged as
 			// must-survive). src alone is a lossy downgrade. Emit ns/key only when present (FromString texts have none).
 			TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
 			const TOptional<FString> Ns = FTextInspector::GetNamespace(V.Text);
@@ -61,7 +61,7 @@ namespace
 			for (const FQuestDataValue& Elem : V.Elements)
 			{
 				TSharedPtr<FJsonValue> ElemJson = RenderValueToJson(Elem);
-				// Array position is significant — an Empty element holds its slot as json null (unlike an omitted key).
+				// Array position is significant - an Empty element holds its slot as json null (unlike an omitted key).
 				Elems.Add(ElemJson.IsValid() ? ElemJson : MakeShared<FJsonValueNull>());
 			}
 			return MakeShared<FJsonValueArray>(Elems);
@@ -116,11 +116,11 @@ namespace
 		const TSharedPtr<FJsonValue> Val = Obj->TryGetField(Field);
 		if (!Val.IsValid())
 		{
-			return false;   // absent — caller decides if that's fatal (often it's a legitimately optional field)
+			return false;   // absent - caller decides if that's fatal (often it's a legitimately optional field)
 		}
 		if (Val->Type != EJson::String)
 		{
-			UE_LOG(LogSimpleQuestResolver, Warning, TEXT("JsonQuestDataFormat: field '%s' in %s is not a string (EJson=%d) — ignored."),
+			UE_LOG(LogSimpleQuestResolver, Warning, TEXT("JsonQuestDataFormat: field '%s' in %s is not a string (EJson=%d) - ignored."),
 				Field, Context, (int32)Val->Type);
 			return false;
 		}
@@ -149,7 +149,7 @@ namespace
 		}
 		case EJson::Array:
 		{
-			// EVERY array -> Kind=Array (dumb — no type guess). The destination property decides array-vs-tag-container
+			// EVERY array -> Kind=Array (dumb - no type guess). The destination property decides array-vs-tag-container
 			// at restore time (RestoreQuestCell's array arm branches on FGameplayTagContainer vs FArray/FSetProperty).
 			V.Kind = EQuestDataValueKind::Array;
 			for (const TSharedPtr<FJsonValue>& Elem : Json->AsArray())
@@ -217,7 +217,7 @@ bool FJsonQuestDataFormat::WriteBundle(const FQuestDataBundle& Bundle, TMap<FStr
 {
 	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
 
-	// tablesByType: { "<stem>": { "columns": [...], "rows": [ {key, cells}, ... ] } }  — stems sorted for determinism.
+	// tablesByType: { "<stem>": { "columns": [...], "rows": [ {key, cells}, ... ] } }  - stems sorted for determinism.
 	TSharedPtr<FJsonObject> TablesObj = MakeShared<FJsonObject>();
 	TArray<FString> Stems;
 	Bundle.TablesByType.GetKeys(Stems);
@@ -248,7 +248,7 @@ bool FJsonQuestDataFormat::WriteBundle(const FQuestDataBundle& Bundle, TMap<FStr
 	}
 	Root->SetObjectField(TEXT("tablesByType"), TablesObj);
 
-	// edges: [ {from, type, to}, ... ] — sorted for determinism (mirror the TSV edge sort).
+	// edges: [ {from, type, to}, ... ] - sorted for determinism (mirror the TSV edge sort).
 	TArray<FQuestDataEdge> SortedEdges = Bundle.Edges;
 	SortedEdges.Sort([](const FQuestDataEdge& A, const FQuestDataEdge& B)
 	{
@@ -365,6 +365,7 @@ bool FJsonQuestDataFormat::ReadBundle(const TMap<FString, FString>& Files, FQues
 	const TArray<TSharedPtr<FJsonValue>>* EdgesJson = nullptr;
 	if (Root->TryGetArrayField(TEXT("edges"), EdgesJson) && EdgesJson)
 	{
+		OutBundle.bHasEdgeTable = true;   // even when the array is empty - a list of no wires still says so
 		for (const TSharedPtr<FJsonValue>& E : *EdgesJson)
 		{
 			const TSharedPtr<FJsonObject>* EdgeObj = nullptr;

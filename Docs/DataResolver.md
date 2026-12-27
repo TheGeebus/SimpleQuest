@@ -8,15 +8,33 @@ Progression data lives in `.uasset` graphs, and binary assets don't diff, don't 
 
 **Export** writes a questline to a folder of flat tables - one per node type, plus a single `edges` table holding every connection as `{from, type, to}`. Routing, nesting, and prerequisite wiring are one primitive underneath, so one edge table describes all three. The output is text: diffable in a pull request, editable in a spreadsheet, greppable.
 
-**Import** reads that folder back. The round trip is lossless - the same questline compiles to the same tags - which is what makes the format safe to hand to someone who will edit it by hand.
+**Import** reads that folder back and builds a new questline from it. Nodes, their saved values, and wires between pins of the same kind come back as they were. [Known limits](#known-limits) lists what doesn't yet.
 
 **In-place re-import** applies external edits to a questline that already exists. Each row is matched to its node by the row's key, not by where the row sits in the table. This is the case a real pipeline needs: a designer edits values in a spreadsheet, and each edit lands on its node in the existing asset. Node positions aren't in the tables, so the graph layout stays as you arranged it, and a blank cell keeps the node's current value unless a Mapping says otherwise.
 
+### Known limits
+
+A fresh import doesn't bring everything back yet. As of this release:
+
+- **The tables don't say which input a wire ends on.** Import picks the input from the output the wire leaves. That is right for an outcome, `Any Outcome`, `Entered`, or `Forward` wired into `Activate` or `Enter`, for a prerequisite wired into a prerequisite input, and for `Deactivated` wired into `Deactivate`. Any other wire comes back on the wrong input, or not at all:
+  - Into `Prerequisites` from an outcome, `Any Outcome`, or `Entered`: comes back on `Activate` (`Enter` on a Prerequisite Gate).
+  - Into `Deactivate` from anything except `Deactivated`: comes back on `Activate`.
+  - `Deactivated` into `Activate`: comes back on `Deactivate`.
+  - `Deactivated` into a utility node, or an outcome into a Prerequisite Rule Entry: dropped, with a warning in the log.
+- **A Start Questline node doesn't come back,** and its wires go with it. If it is wired at the top level of the questline, the import is refused.
+- **Wires that leave the same pin can come back in a different order.** That order is the order in which the nodes they reach are activated.
+- **Text typed into a cell picks up quotation marks.** It imports as typed, but each export and import after that wraps it in one more pair. Text written in the editor isn't affected.
+- **Reroute nodes and comment boxes aren't in the tables,** so a fresh import has neither. A wire that ran through a reroute is kept.
+
+`SimpleQuest.RoundTrip` tells you whether a questline of yours is affected: it exports, imports, and compares both the tables and the compiled result.
+
+In-place re-import onto the questline the tables came from doesn't move any of these wires. It changes a wire only when the tables add or remove one, so editing values in a sheet and applying them is safe. The exception is a questline with a Start Questline node, which is refused in place as well.
+
 ## Nothing is written until you ask
 
-In-place re-import always produces a **plan** first - a read-only account of every node it would update, create, or orphan, every property that would change with its before and after values, and every wire it would add or remove. Applying is a separate, deliberate step.
+In-place re-import always produces a **plan** first - a read-only account of every node it would update, create, or orphan, every property that would change with its before and after values, and every wire it would add or remove. It also counts the wires it leaves alone because the source says nothing about them. Applying is a separate, deliberate step.
 
-The plan also states what it won't do. A row that would change a node's class is a structural change, and those are **refused rather than half-performed** - the safe version of that edit is a rebuild, not a patch. A wire that would cross a container boundary is refused too. Each refusal names the row or wire and the reason. Moving a node to a different container is allowed: the node keeps its identity, its properties, its position, and, if it is a container, everything inside it. An apply that does run is a single transaction: one undo reverses all of it, deletions included.
+The plan also states what it won't do. A row that would change a node's class is a structural change, and those are **refused rather than half-performed** - the safe version of that edit is a rebuild, not a patch. A wire that would cross a container boundary is refused too, and so is a row that would put a Quest inside itself. Each refusal names the row or wire and the reason. Moving a node to a different container is allowed: the node keeps its identity, its properties, its position, and, if it is a container, everything inside it. An apply that does run is a single transaction: one undo reverses all of it, deletions included.
 
 ## Reading a studio's own data
 
@@ -26,12 +44,23 @@ A round trip through SimpleQuest's own export assumes SimpleQuest's table shape.
 - **Column bindings** — which source column feeds which node property, *picked* from the columns in a real sample file rather than typed by hand.
 - **Absent-field policy** — per binding, what a blank cell means: preserve the current value, reset to the class default, or refuse the import outright.
 - **Wiring** — which columns express relationships, and what verb each one carries.
+- **Nesting** — which column says which Quest a row is inside. Each cell holds the key of that Quest's row, or `root` for the top level. Export fills it in for every row.
 
 A mapping is an asset, so it's authored once, versioned, and reused by every import that speaks the same dialect. Mapping authoring lives in that asset's details panel.
 
 ## Sources and formats
 
 A source can be a **folder of files** or an **in-engine DataTable** - both are first-class, and one unchanged mapping reads either. Shipped file formats are **TSV** and **JSON**.
+
+### A DataTable shows what its row struct has fields for
+
+A DataTable is a view of the questline through your row struct, not a copy of it. A questline can hold things the struct has no field for, and a re-import from the table leaves those alone:
+
+- **Wires.** A wiring column speaks for its own pin on each row: clear a cell and that wire is removed. A wire from any other pin stays connected.
+- **Nesting.** With no nesting column named, no node is moved, and a new row goes to the top level. With one, a blank cell does the same for its row.
+- **Rewards and other nested objects.** A flat row has no field for them, so they stay as they are.
+
+Writing a questline to a DataTable warns how many of each the table has no place for. The same rule holds for files: a re-import removes a wire only when the source had a way to keep it, which for SimpleQuest's own tables is the `edges` table, for every wire that leaves a node the tables have a row for.
 
 Formats are a registered seam, not a fixed list. Implement `ISimpleQuestDataFormat`, register it from your editor module, and your format works everywhere the shipped ones do:
 
@@ -44,7 +73,7 @@ Formats are a registered seam, not a fixed list. Implement `ISimpleQuestDataForm
     };
 ```
 
-A format serializes text; it does not touch disk. Both maps are keyed by bare file name, the folder half is handled for you, and files are gathered by `FileExtension()`, which defaults to the lowercased format name. Both directions are optional - a read-only provider implements `ReadBundle` and leaves `WriteBundle` alone, and the base reports the unsupported direction honestly rather than failing obscurely. A provider owns parsing, framing, and escaping, and needs to know nothing about quests; structural validity is checked downstream. Import/export symmetry is the provider's own contract, and `SimpleQuest.RoundTrip` below is how to test it.
+A format serializes text; it does not touch disk. Both maps are keyed by bare file name, the folder half is handled for you, and files are gathered by `FileExtension()`, which defaults to the lowercased format name. Both directions are optional - a read-only provider implements `ReadBundle` and leaves `WriteBundle` alone, and the base reports the unsupported direction honestly rather than failing obscurely. A provider owns parsing, framing, and escaping, and needs to know nothing about quests; structural validity is checked downstream. Import/export symmetry is the provider's own contract, and `SimpleQuest.RoundTrip` below is how to test it. A provider whose files list connections sets `bHasEdgeTable` on the bundle in `ReadBundle`, so that an empty list means no wires. It is set for you when `ReadBundle` returns any connection; without it, a file whose last connection was deleted leaves that wire in the questline.
 
 ### *"Do I use a Mapping asset or a format provider?"*
 

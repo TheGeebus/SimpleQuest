@@ -80,6 +80,16 @@ void ApplyQuestFlowConventions(FQuestDataBundle& Bundle, TArray<FString>& Warnin
 				const FQuestDataValue* Cell = Row.Cells.Find(Conv.Column);
 				if (!Cell) continue;
 
+				// Combinator key: derived from the GATED row + column so re-imports are stable and two gates never
+				// collide. Needn't be a GUID - SpawnQuestNodeFromRow mints a deterministic FGuid from any non-GUID key.
+				const FString CombKey = Row.Key + TEXT("__") + FString(Conv.Column);
+
+				// The cell is the whole answer for the gate this column makes on this row, a blank cell included: what
+				// feeds the gate, and what the gate feeds. A re-import may then remove a wire of that gate the cell no
+				// longer asks for. It speaks for no other gate, so one somebody wired by hand is never touched.
+				Bundle.StatedInputsByRow.AddUnique(CombKey, FString());
+				Bundle.StatedOutputsByRow.AddUnique(CombKey, FString(Conv.OutEdgeType));
+
 				// Declared but blank on THIS row: the source has the column and this row does not use it. That is the normal
 				// shape for a rectangular source - a header or a row struct must declare every gate column used ANYWHERE, so
 				// most rows leave most of them blank. It is not a gate, not a conflict with an earlier one, and not a property
@@ -119,9 +129,13 @@ void ApplyQuestFlowConventions(FQuestDataBundle& Bundle, TArray<FString>& Warnin
 					Operands.SetNum(Conv.MaxOperands);
 				}
 
-				// Combinator key: derived from the GATED row + column so re-imports are stable and two gates never
-				// collide. Needn't be a GUID - SpawnQuestNodeFromRow mints a deterministic FGuid from any non-GUID key.
-				const FString CombKey = Row.Key + TEXT("__") + FString(Conv.Column);
+				// The gate takes over the gated row's prerequisite input, which holds one wire. So a re-import may remove
+				// whatever else feeds that input - a gate an earlier import made from a different column, say.
+				FString OutVerb = Conv.OutEdgeType;
+				int32 Paren;
+				if (OutVerb.FindChar(TEXT('('), Paren)) { OutVerb.LeftInline(Paren); }
+				Bundle.StatedInputsByRow.AddUnique(Row.Key, OutVerb);
+
 				const FString GraphCell = Row.Get(TEXT("graph"));   // same graph level as the gated node
 
 				FQuestDataRow CombRow;

@@ -37,3 +37,22 @@ struct FQuestResolverTestRow : public FTableRowBase
 	FGameplayTag outcome;
 };
 
+/** A row struct with a field for where a row sits and a field for what it leads to, for the nesting and wiring columns. */
+USTRUCT()
+struct FQuestResolverViewRow : public FTableRowBase
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString type;
+
+	UPROPERTY()
+	FString label;
+
+	UPROPERTY()
+	FName parent;
+
+	UPROPERTY()
+	FString next;
+};
+

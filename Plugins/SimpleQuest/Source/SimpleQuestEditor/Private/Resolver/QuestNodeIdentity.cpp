@@ -261,6 +261,18 @@ void CollectQuestWireEdges(const UQuestlineNodeBase* Node, const FQuestlineGraph
 	}
 }
 
+/**
+ * An edge type as the live graph spells it for this node. A source's type is a SELECTOR - "outcome(Solved)" names a pin
+ * by its label and "activates()" names the node's main forward pin - while an edge read off the graph carries the pin's
+ * real name. Resolved through ResolveQuestSourcePin, the same function the apply uses, so "the planner sees no change"
+ * and "the apply would wire the same pin" cannot come apart. A type that selects no pin on this node comes back as written.
+ */
+static FString CanonicalQuestEdgeType(const UQuestlineNodeBase* Node, const FString& EdgeType)
+{
+	const UEdGraphPin* Pin = Node ? ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), EdgeType) : nullptr;
+	return Pin ? FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString()) : EdgeType;
+}
+
 void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQuestDataEdge>& Live, const TMap<FString, FString>& GuidByKey,
 					   const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FQuestDataEdge>& OutAdded, TArray<FQuestDataEdge>& OutRemoved)
 {
@@ -279,20 +291,13 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 		// and "apply would wire the same pin" cannot come apart. Any normalization written fresh here could.
 		// The verb is recomposed from the RESOLVED pin's category rather than reused from the incoming text, so both
 		// sides land on the byte-identical string CollectQuestWireEdges builds.
-		FString Type = Edge.Type;
-		if (const UQuestlineNodeBase* const* Node = NodeByGuid.Find(FromGuid))
+		const FString Type = CanonicalQuestEdgeType(NodeByGuid.FindRef(FromGuid), Edge.Type);
+		if (Type != Edge.Type)
 		{
-			if (const UEdGraphPin* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(*Node), Edge.Type))
-			{
-				Type = FString::Printf(TEXT("%s(%s)"), *QuestEdgeVerb(Pin->PinType.PinCategory), *Pin->PinName.ToString());
-				if (Type != Edge.Type)
-				{
-					UE_LOG(LogSimpleQuestResolver, Verbose, TEXT("CompareQuestEdges: qualifier '%s' resolved to '%s' on node %s."),
-						*Edge.Type,
-						*Type,
-						*FromGuid);
-				}
-			}
+			UE_LOG(LogSimpleQuestResolver, Verbose, TEXT("CompareQuestEdges: qualifier '%s' resolved to '%s' on node %s."),
+				*Edge.Type,
+				*Type,
+				*FromGuid);
 		}
 		return FQuestDataEdge{ FromGuid, Type, To ? *To : Edge.To };
 	};
@@ -320,5 +325,72 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 	};
 	OutAdded.Sort(ByIdentity);     // deterministic reporting; map iteration order is not
 	OutRemoved.Sort(ByIdentity);
+}
+
+int32 ScopeQuestEdgeRemovals(const FQuestDataBundle& Bundle, const TMap<FString, FString>& GuidByKey,
+							 const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, const TMap<FString, const FQuestDataRow*>& RowByGuid,
+							 TFunctionRef<FString(const FString& Key)> LevelAfterApply, TArray<FQuestDataEdge>& InOutRemoved)
+{
+	auto VerbOf = [](const FString& EdgeType)
+	{
+		int32 Paren;
+		return EdgeType.FindChar(TEXT('('), Paren) ? EdgeType.Left(Paren) : EdgeType;
+	};
+
+	// What the source's columns speak for, restated the way the live graph spells it so the two can be compared.
+	TSet<FString> StatedOutputs;   // "<from guid>|<edge type>"
+	for (const TPair<FString, FString>& Stated : Bundle.StatedOutputsByRow)
+	{
+		const FString* Guid = GuidByKey.Find(Stated.Key);
+		if (!Guid) { continue; }   // a row for a node that does not exist yet has no wires to remove
+		StatedOutputs.Add(*Guid + TEXT("|") + CanonicalQuestEdgeType(NodeByGuid.FindRef(*Guid), Stated.Value));
+	}
+	TSet<FString> StatedInputs;    // "<to guid>|<verb>", or "<to guid>|" for every wire coming in
+	for (const TPair<FString, FString>& Stated : Bundle.StatedInputsByRow)
+	{
+		if (const FString* Guid = GuidByKey.Find(Stated.Key)) { StatedInputs.Add(*Guid + TEXT("|") + Stated.Value); }
+	}
+
+	int32 LeftAlone = 0;
+	InOutRemoved.RemoveAll([&](const FQuestDataEdge& Edge)
+	{
+		const bool bListSpeaksForIt = Bundle.bHasEdgeTable && RowByGuid.Contains(Edge.From);
+		const bool bColumnSpeaksForIt = StatedOutputs.Contains(Edge.From + TEXT("|") + Edge.Type)
+			|| StatedInputs.Contains(Edge.To + TEXT("|"))
+			|| StatedInputs.Contains(Edge.To + TEXT("|") + VerbOf(Edge.Type));
+
+		// A link joins two nodes in one graph, so a wire cannot follow one of its ends into another Quest. Moving a
+		// node is itself the statement that such a wire goes.
+		const FString FromLevel = LevelAfterApply(Edge.From);
+		const FString ToLevel   = LevelAfterApply(Edge.To);
+		const bool bCannotFollow = !FromLevel.IsEmpty() && !ToLevel.IsEmpty() && FromLevel != ToLevel;
+
+		if (bListSpeaksForIt || bColumnSpeaksForIt || bCannotFollow) { return false; }
+
+		++LeftAlone;
+		UE_LOG(LogSimpleQuestResolver, Verbose, TEXT("ScopeQuestEdgeRemovals: %s|%s|%s is not in the source, and the source "
+			"has no way to state it - left alone."), *Edge.From, *Edge.Type, *Edge.To);
+		return true;
+	});
+	return LeftAlone;
+}
+
+void CollectQuestLevelsByKey(const UEdGraph* EdGraph, TMap<FString, FString>& OutLevelByKey)
+{
+	TMap<FString, FString> SourceKeyByGuid;
+	TMap<FString, const UQuestlineNodeBase*> NodeByGuid;
+	TMap<FString, FString> LevelByGuid;
+	CollectQuestNodeIdentity(EdGraph, SourceKeyByGuid, NodeByGuid, &LevelByGuid);
+
+	TArray<FString> AllGuids;
+	NodeByGuid.GetKeys(AllGuids);
+	TMap<FString, FString> GuidByKey;
+	TArray<FString> AmbiguousKeys;   // a key two nodes answer to names neither of them, so it gets no level here either
+	BuildQuestNodeKeyIndex(SourceKeyByGuid, AllGuids, GuidByKey, AmbiguousKeys);
+
+	for (const TPair<FString, FString>& Pair : GuidByKey)
+	{
+		OutLevelByKey.Add(Pair.Key, LevelByGuid.FindRef(Pair.Value));
+	}
 }
 

@@ -162,6 +162,15 @@ event pins had fired since 0.8.1.
   instead of Clear All Facts: it clears the facts and ends every questline's
   run as well.
 
+- **A Mapping can say which Quest each row is inside.** Set Nesting Column on
+  a Mapping asset to one of your columns. Each cell holds the key of the
+  Quest's row that the node sits inside, or `root` for the top level. An
+  import places each node from it, a re-import moves a node whose cell
+  changed, and an export fills the column in for every row. A blank cell
+  leaves a node where it is, and puts a new one at the top level. A source or
+  a Data Table row struct that lacks the named column is refused. Before, a
+  source could only say where a node sits in a column named `graph`.
+
 ### Changed
 
 - **Saving no longer releases holds.** *Capture Quest State* used to release
@@ -210,6 +219,19 @@ event pins had fired since 0.8.1.
   but behind another tab, a click brings it to the front instead. Closing it
   keeps the chosen folder or Data Table and the last plan for when it
   reopens.
+
+- **A re-import removes a wire only when the source could have kept it.** A
+  wiring column speaks for its own pin on each row, so clearing a cell
+  removes that wire. A table of connections speaks for every wire that leaves
+  a node the source has a row for. Every other wire stays, and the plan
+  counts those as left alone: in its summary, in the Source Data panel, and
+  as `edgesLeftAlone` in the QuestPlanScan JSON. Before, a re-import planned
+  to remove every wire the source didn't restate (see Fixes). One case
+  changes for SimpleQuest's own tables: a node whose row was deleted, and
+  which the re-import isn't set to remove, now keeps its outgoing wires. A
+  format provider of your own whose files list connections sets
+  `bHasEdgeTable` on the bundle in `ReadBundle`; the Data Resolver page says
+  when that matters.
 
 - **A re-import plan that finds nothing to change says so.** Planning a
   re-import onto an existing questline from the console, with
@@ -578,6 +600,21 @@ event pins had fired since 0.8.1.
   back, so a plain click on the graph placed a node. The key now counts as
   released as soon as the editor loses the keyboard to another app.
 
+- **Re-importing from a Data Table leaves alone what the table doesn't
+  show.** A Data Table holds what its row struct has fields for, and a
+  questline can hold more: wires that no wiring column covers, nodes inside a
+  Quest, and rewards. Planning a re-import from such a table listed each of
+  those wires for removal and each of those nodes as a move to the top level.
+  Those wires and nodes now stay as they are. Writing a questline to a Data
+  Table still warns how many wires, nested nodes, and rewards the table has
+  no place for. That warning said they "would be lost"; nothing was removed
+  from the questline, so it now says they would not be written.
+
+- **A row nested inside itself is refused.** A row whose nesting leads back
+  to itself, directly or through other rows, now stops the import with the
+  row's name, and a re-import refuses to move a Quest into a Quest it already
+  holds. Before, nothing checked for either.
+
 - **Re-import plans no longer warn about a `struct` column.** Since 0.8.0,
   planning an in-place re-import warned that column 'struct' matches no
   property and would be ignored, once for each questline-level reward entry
@@ -780,6 +817,15 @@ event pins had fired since 0.8.1.
   plugin is now covered if it saves its settings under the panel's key.
 
 ### Documentation
+
+- **The Data Resolver page lists what an export and import doesn't keep yet.**
+  It had called the round trip lossless. That holds for nodes, their saved
+  values, and wires between pins of the same kind. It doesn't hold for a wire
+  whose input the tables can't name, such as an outcome wired into
+  Prerequisites or anything but Deactivated wired into Deactivate. It doesn't
+  hold for a Start Questline node, the order of several wires from one pin, or
+  text typed into a cell. The list is under Known limits. In-place re-import
+  doesn't move those wires.
 
 - **The Facts Panel and Stale Quest Tags are under Tools > Debug.** The
   walkthrough, Building your first progression, and CONTRIBUTING gave the

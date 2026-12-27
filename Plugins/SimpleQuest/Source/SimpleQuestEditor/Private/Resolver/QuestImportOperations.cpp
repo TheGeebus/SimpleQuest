@@ -15,6 +15,7 @@
 #include "QuestInPlaceApply.h"
 #include "QuestInPlacePlanner.h"
 #include "QuestInstancedChildren.h"
+#include "QuestNodeIdentity.h"
 #include "QuestRowRestore.h"
 #include "Quests/QuestlineGraph.h"
 #include "Resolver/QuestDataBundle.h"
@@ -23,6 +24,7 @@
 #include "Utilities/QuestlineGraphCompiler.h"
 
 bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
+	const UQuestlineGraph* Target,
 	FQuestDataBundle& OutBundle,
 	TMap<FString, const FQuestDataRow*>& OutNodeRowsByKey,
 	TSet<FString>& OutAllRowKeys,
@@ -32,6 +34,9 @@ bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
 	// Everything the read pipeline does AFTER a bundle exists. Split out so a caller holding a bundle already - one
 	// given files in memory rather than a folder - runs the identical mapping, wire-binding, convention and validation
 	// path rather than a parallel one that can drift from it.
+
+	// A format that handed back edges plainly has a list of connections, whether or not it thought to say so.
+	if (OutBundle.Edges.Num() > 0) { OutBundle.bHasEdgeTable = true; }
 
 	// A studio's source-shape translation, before the flow conventions so a mapped column can feed one.
 	if (Mapping)
@@ -46,6 +51,13 @@ bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
 		}
 		QuestBundle_ApplyWireBindings(OutBundle, *Mapping, OutWarnings);
 	}
+
+	// Rows that name no level are placed by where the questline's nodes already sit. Before the flow conventions, so a
+	// gate made for such a row lands beside it, and before validation, which counts Start nodes per level.
+	TMap<FString, FString> LiveLevelByKey;
+	if (Target) { CollectQuestLevelsByKey(Target->QuestlineEdGraph, LiveLevelByKey); }
+	QuestBundle_ResolveUnstatedLevels(OutBundle, LiveLevelByKey);
+
 	ApplyQuestFlowConventions(OutBundle, OutWarnings);
 
 	FString ValidateError;
@@ -59,6 +71,7 @@ bool QuestImport_ValidateBundle(const UQuestImportMapping* Mapping,
 
 bool QuestImport_ReadAndValidate(const FQuestDataEndpoint& Endpoint,
 	const UQuestImportMapping* Mapping,
+	const UQuestlineGraph* Target,
 	FQuestDataBundle& OutBundle,
 	TMap<FString, const FQuestDataRow*>& OutNodeRowsByKey,
 	TSet<FString>& OutAllRowKeys,
@@ -66,7 +79,7 @@ bool QuestImport_ReadAndValidate(const FQuestDataEndpoint& Endpoint,
 	FString& OutError)
 {
 	if (!ReadEndpointBundle(Endpoint, OutBundle, OutError)) { return false; }
-	return QuestImport_ValidateBundle(Mapping, OutBundle, OutNodeRowsByKey, OutAllRowKeys, OutWarnings, OutError);
+	return QuestImport_ValidateBundle(Mapping, Target, OutBundle, OutNodeRowsByKey, OutAllRowKeys, OutWarnings, OutError);
 }
 
 FQuestAbsentPolicyResolver QuestImport_ResolvePolicies(const UQuestImportMapping* Mapping, bool bResetAbsent)
@@ -99,7 +112,7 @@ bool QuestImport_RunInPlace(UQuestlineGraph& Target, const FQuestImportRequest& 
 	FQuestDataBundle Bundle;
 	TMap<FString, const FQuestDataRow*> NodeRowsByKey;
 	TSet<FString> AllRowKeys;
-	if (!QuestImport_ReadAndValidate(Request.Endpoint, Request.Mapping, Bundle, NodeRowsByKey, AllRowKeys, Out.Warnings, Out.Error))
+	if (!QuestImport_ReadAndValidate(Request.Endpoint, Request.Mapping, &Target, Bundle, NodeRowsByKey, AllRowKeys, Out.Warnings, Out.Error))
 	{
 		return false;
 	}

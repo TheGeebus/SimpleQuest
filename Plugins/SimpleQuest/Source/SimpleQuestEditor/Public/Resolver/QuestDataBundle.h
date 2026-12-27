@@ -66,4 +66,22 @@ struct FQuestDataBundle
 	// the "exactly one questline row" rule - stamped with the table's asset name. That name is ours, not the author's, so a
 	// consumer comparing identity must not treat it as something the source asserted.
 	bool bSelfRowSynthesized = false;
+
+	// WHAT THE SOURCE SPEAKS FOR. A re-import removes a wire only where the source had a way to keep it, and the three
+	// members below say where that is. Every other wire already in the questline is left alone.
+
+	// True when the source carried a list of connections, even an empty one. That list is the whole answer for every
+	// wire leaving a node the source has a row for. A format with a list of connections sets this in ReadBundle, and
+	// one whose wiring comes only from columns leaves it false. It is set for you when ReadBundle returns any edges.
+	bool bHasEdgeTable = false;
+
+	// Row key -> an edge type as the source writes it ("activates()", "outcome(Solved)"). A wiring column's cell is the
+	// whole answer for that pin of that row, a blank cell included. Filled in by the Mapping's wire bindings and by the
+	// unlock_* columns, never by a format.
+	TMultiMap<FString, FString> StatedOutputsByRow;
+
+	// Row key -> the kind of wire coming in that the source states in full ("feeds-prereq"), or empty for every wire
+	// coming in. Filled in by the unlock_* columns, for the gate they make and for the row that gate guards.
+	TMultiMap<FString, FString> StatedInputsByRow;
 };
+

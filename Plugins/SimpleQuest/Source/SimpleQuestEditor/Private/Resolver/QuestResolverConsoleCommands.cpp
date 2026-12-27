@@ -154,7 +154,11 @@ static void ImportQuestlineCmd(const TArray<FString>& Args)
 	// Loaded once and shared: the three publish sites below all have to report the SAME mapping, and calling the loader
 	// per site is how two of them would eventually disagree.
 	const UQuestImportMapping* ArgMapping = LoadQuestMappingArg(Args);
-	if (!QuestImport_ReadAndValidate(Endpoint, ArgMapping, Bundle, NodeRowsByKey, AllRowKeys, Warnings, ReadError))
+	// An --in-place run hands over the questline it is about to change, because a row that names no level is placed by
+	// where its node already sits. A target that fails to load is reported by the in-place branch below.
+	const UQuestlineGraph* LevelSource = bInPlace
+		? Cast<UQuestlineGraph>(FSoftObjectPath(NormalizeConsoleAssetPath(InPlacePath)).TryLoad()) : nullptr;
+	if (!QuestImport_ReadAndValidate(Endpoint, ArgMapping, LevelSource, Bundle, NodeRowsByKey, AllRowKeys, Warnings, ReadError))
 	{
 		// "No asset created" is fresh-create wording and is a lie on an --in-place run, which was never going to create
 		// one. Same failure, two modes, two accurate endings.

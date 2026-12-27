@@ -676,13 +676,14 @@ void SQuestPlanPanel::HandlePlanPublished(const FString& InAssetPath, const FQue
 	}
 
 	Summary = FText::FromString(FString::Printf(
-	TEXT("%d update(s), %d with changes  |  %d created  |  %d orphaned  |  %d connections added, %d removed  |  %d untouched"),
+	TEXT("%d update(s), %d with changes  |  %d created  |  %d orphaned  |  %d connections added, %d removed, %d left alone  |  %d untouched"),
 		Plan.CountOf(EQuestNodePlanAction::Update),
 		Plan.ChangedNodeCount(),
 		Plan.CountOf(EQuestNodePlanAction::Create),
 		Plan.CountOf(EQuestNodePlanAction::Orphan),
 		Plan.AddedEdges.Num(),
 		Plan.RemovedEdges.Num(),
+		Plan.UnstatedEdgeCount,
 		Plan.UntouchedNodeCount));
 
 	// TWO GROUPS, TWO HEADINGS. A refusal stops the apply and a warning does not, so collecting them into one list under

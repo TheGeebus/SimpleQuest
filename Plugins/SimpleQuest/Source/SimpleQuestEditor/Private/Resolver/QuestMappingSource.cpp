@@ -257,6 +257,15 @@ bool ValidateMappingAgainstSource(const UQuestImportMapping& Mapping, const TArr
 		}
 	}
 
+	// The nesting column is a promise that the source says where its rows sit. A source without it would be read as
+	// saying nothing about nesting, which is a different import from the one the Mapping describes.
+	if (!Mapping.NestingColumn.IsNone() && !ColumnSet.Contains(Mapping.NestingColumn))
+	{
+		OutErrors.Add(FText::Format(
+			LOCTEXT("MissingNestingColumn", "Nesting column '{0}' is not present in the source."),
+			FText::FromName(Mapping.NestingColumn)));
+	}
+
 	for (const FString& ActualValue : ActualDiscriminatorValues)
 	{
 		if (!ClassByNormValue.Contains(NormalizeDiscriminatorValue(ActualValue)))

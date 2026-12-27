@@ -128,5 +128,27 @@ void CompareQuestEdges(
     const TMap<FString, FString>& GuidByKey,
     const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid,
     TArray<FQuestDataEdge>& OutAdded,
-    TArray<FQuestDataEdge>& OutRemoved);
+	TArray<FQuestDataEdge>& OutRemoved);
+
+/**
+ * Keep only the removals the source speaks for, and return how many were dropped. CompareQuestEdges reports every live
+ * wire the source does not carry, and a source can only be taken to mean "remove this" where it had a way to keep it:
+ *  - a list of connections speaks for every wire leaving a node the source has a row for,
+ *  - a wiring column's cell speaks for that pin of that row,
+ *  - an unlock_* cell speaks for the gate it makes and for the prerequisite input of the row the gate guards,
+ *  - and a wire that would be left joining two different graphs once a node moves is removed whatever the source says.
+ * Any other wire is left alone, so a source that shows only part of a questline never unwires the rest.
+ * RowByGuid holds the row that matches each live node. LevelAfterApply answers where a node will sit once the plan is
+ * applied, or an empty string when it cannot say.
+ */
+int32 ScopeQuestEdgeRemovals(
+	const FQuestDataBundle& Bundle,
+	const TMap<FString, FString>& GuidByKey,
+	const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid,
+	const TMap<FString, const FQuestDataRow*>& RowByGuid,
+	TFunctionRef<FString(const FString& Key)> LevelAfterApply,
+	TArray<FQuestDataEdge>& InOutRemoved);
+
+/** Every name a node under EdGraph answers to -> the level it sits in: "root", or the key of the Quest it is inside. */
+void CollectQuestLevelsByKey(const UEdGraph* EdGraph, TMap<FString, FString>& OutLevelByKey);
 

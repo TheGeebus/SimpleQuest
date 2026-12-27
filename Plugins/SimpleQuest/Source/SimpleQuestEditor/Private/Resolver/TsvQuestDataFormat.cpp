@@ -268,6 +268,7 @@ bool FTsvQuestDataFormat::ReadBundle(const TMap<FString, FString>& Files, FQuest
 		if (TextHasEdgeSignature(Text))
 		{
 			if (!ParseTsvEdges(Text, OutBundle.Edges)) return false;
+			OutBundle.bHasEdgeTable = true;   // even with no rows under the header - a table of no wires still says so
 			continue;
 		}
 

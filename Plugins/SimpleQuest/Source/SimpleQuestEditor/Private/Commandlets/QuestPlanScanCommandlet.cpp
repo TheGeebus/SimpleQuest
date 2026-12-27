@@ -151,12 +151,16 @@ int32 UQuestPlanScanCommandlet::Main(const FString& Params)
 		// READ AND VALIDATE FIRST, ALWAYS - including for corpora whose asset exists and will be planned below, which
 		// re-reads. The duplication is deliberate and is about UNIFORMITY, not speed: "is this source sound" is asked
 		// the same way for every corpus, so an uncreated one and a planned one cannot answer it from different code.
+		// The questline is loaded before the read, because a row that names no level is placed by where its node already
+		// sits. One that does not exist yet reads as a fresh import, where every such row goes to the top level.
+		UQuestlineGraph* Target = Cast<UQuestlineGraph>(FSoftObjectPath(Marker.SourceAsset).TryLoad());
+
 		FQuestDataBundle Bundle;
 		TMap<FString, const FQuestDataRow*> NodeRowsByKey;
 		TSet<FString> AllRowKeys;
 		TArray<FString> ReadWarnings;
 		FString ReadError;
-		if (!QuestImport_ReadAndValidate(Endpoint, Mapping, Bundle, NodeRowsByKey, AllRowKeys, ReadWarnings, ReadError))
+		if (!QuestImport_ReadAndValidate(Endpoint, Mapping, Target, Bundle, NodeRowsByKey, AllRowKeys, ReadWarnings, ReadError))
 		{
 			// Into Plan.Refusals rather than a channel of its own: a refusal is a refusal whether it was earned by
 			// reading the source or by comparing it, and one channel is what lets a consumer ask "what is wrong here"
@@ -169,7 +173,6 @@ int32 UQuestPlanScanCommandlet::Main(const FString& Params)
 		Item.Source.RowCount = AllRowKeys.Num();
 		Item.Plan.Warnings.Append(ReadWarnings);
 
-		UQuestlineGraph* Target = Cast<UQuestlineGraph>(FSoftObjectPath(Marker.SourceAsset).TryLoad());
 		if (!Target || !Target->QuestlineEdGraph)
 		{
 			// NOT AN ERROR. Progression data authored before anyone builds the questline is a normal, common state, and

@@ -57,6 +57,29 @@ bool QuestBundle_Validate(const FQuestDataBundle& Bundle,
 		if (!AllRowKeys.Contains(E.To))   { OutError = FString::Printf(TEXT("edge 'to' references unknown key: %s"), *E.To); return false; }
 	}
 
+	// A row's level is the key of the Quest it sits inside, so following levels upward has to end at the top. A row that
+	// names itself, or two rows that name each other, never get there, and whatever walks upward after this would walk
+	// forever. One mistyped cell in a studio's nesting column is all it takes, so it is refused here, by name.
+	for (const TPair<FString, const FQuestDataRow*>& Placed : NodeRowsByKey)
+	{
+		TSet<FString> OnPath;
+		OnPath.Add(Placed.Key);
+		FString Level = Placed.Value->Get(TEXT("graph"));
+		while (!Level.IsEmpty() && Level != TEXT("root"))
+		{
+			bool bAlreadyOnPath = false;
+			OnPath.Add(Level, &bAlreadyOnPath);
+			if (bAlreadyOnPath)
+			{
+				OutError = FString::Printf(TEXT("row '%s' is nested inside itself - following its level upward leads back to it"), *Level);
+				return false;
+			}
+			const FQuestDataRow* const* Container = NodeRowsByKey.Find(Level);
+			if (!Container) { break; }   // a level no row declares is reported where rows are placed
+			Level = (*Container)->Get(TEXT("graph"));
+		}
+	}
+
 	// Validate exactly one Entry row per graph cell (each graph level has one Entry - the import adopts it).
 	TMap<FString, int32> EntryCountByGraph;
 	for (const TPair<FString, const FQuestDataRow*>& Pair : NodeRowsByKey)
@@ -139,13 +162,19 @@ bool QuestBundle_ApplyMapping(FQuestDataBundle& Bundle, const UQuestImportMappin
 		}
 	}
 
+	const FString NestingCol = Mapping.NestingColumn.IsNone() ? FString() : Mapping.NestingColumn.ToString();
 	int32 Routed = 0;
+	int32 Placed = 0;
 	for (TPair<FString, FQuestDataTable>& TablePair : Bundle.TablesByType)
 	{
 		if (TablePair.Key == TEXT("questline_graph")) continue;   // self row is not a fanned-out source table
 
 		for (FQuestDataRow& Row : TablePair.Value.Rows)
 		{
+			// A nested object's row (a reward, say) stays in SimpleQuest's own shape even in a mapped source - an export
+			// through a Mapping keeps those in their own tables - so it has no row kind to read and nothing to rename.
+			if (Row.Key.Contains(TEXT("/"))) continue;
+
 			// 1. Which kind is this row? Read the discriminator cell, resolve its class, stamp the "class" cell.
 			const FString DiscValue = Row.Get(DiscCol);
 			UClass* const* Found = ClassByValue.Find(NormalizeDiscriminatorValue(DiscValue));
@@ -173,11 +202,25 @@ bool QuestBundle_ApplyMapping(FQuestDataBundle& Bundle, const UQuestImportMappin
 				Row.Cells.Remove(SrcCol);
 				Row.Cells.Add(B.TargetProperty.ToString(), MoveTemp(Moved));
 			}
+
+			// 3. Where the row sits, when the recipe names the column that says so. The cell holds the key of the Quest
+			//    the row is inside, or "root" for the top level. A blank cell says nothing, and the row is then placed
+			//    like any other row that names no level: an existing node stays where it is, a new one goes to the top.
+			if (!NestingCol.IsEmpty())
+			{
+				const FString Level = Row.Get(NestingCol).TrimStartAndEnd();
+				Row.Cells.Remove(NestingCol);   // the nesting column is not a node property
+				if (!Level.IsEmpty())
+				{
+					Row.Cells.Add(TEXT("graph"), FQuestDataValue::MakeString(Level));
+					++Placed;
+				}
+			}
 			++Routed;
 		}
 	}
 	if (Routed > 0)
-		UE_LOG(LogSimpleQuestResolver, Log, TEXT("ImportQuestline: mapping routed + renamed %d row(s)."), Routed);
+		UE_LOG(LogSimpleQuestResolver, Log, TEXT("ImportQuestline: mapping routed + renamed %d row(s), %d of them placed by the nesting column."), Routed, Placed);
 	return true;
 }
 
@@ -208,9 +251,13 @@ void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportM
 
 				const TArray<FString> Targets = ParseQuestKeyList(*Cell);
 				Row.Cells.Remove(Col);                                 // strip: a wire column is not a node property
+
+				// The cell is this row's whole answer for that pin, a blank cell included, so a re-import may remove a
+				// wire the cell no longer names. A row with no such cell says nothing, and its wires are left alone.
+				const FString EdgeType = FString::Printf(TEXT("%s(%s)"), *Wire.EdgeVerb.ToString(), *Wire.Qualifier);
+				Bundle.StatedOutputsByRow.AddUnique(Row.Key, EdgeType);
 				if (Targets.Num() == 0) continue;                      // present but empty == no wiring, not an error
 
-				const FString EdgeType = FString::Printf(TEXT("%s(%s)"), *Wire.EdgeVerb.ToString(), *Wire.Qualifier);
 				for (const FString& Target : Targets)
 				{
 					Bundle.Edges.Add({ Row.Key, EdgeType, Target });
@@ -221,6 +268,36 @@ void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportM
 	}
 	if (Synthesized > 0)
 		UE_LOG(LogSimpleQuestResolver, Log, TEXT("ImportQuestline: synthesized %d edge(s) from wire binding(s)."), Synthesized);
+}
+
+// ---- ROWS THAT NAME NO LEVEL --------------------------------------------------------------------------------------
+// A source with nowhere to say where a row sits - a studio's table with no nesting column - is silent about nesting, and
+// silence must not move anything. So a row with no level takes the level of the node it matches, and a row that matches
+// nothing goes to the top level, which is the only place a source like that can put a new node. Runs before the flow
+// conventions so a gate made for a row lands beside it, and before validation, which counts Start nodes per level.
+void QuestBundle_ResolveUnstatedLevels(FQuestDataBundle& Bundle, const TMap<FString, FString>& LiveLevelByKey)
+{
+	int32 LeftInPlace = 0;
+	int32 SentToTop = 0;
+	for (TPair<FString, FQuestDataTable>& TablePair : Bundle.TablesByType)
+	{
+		if (TablePair.Key == TEXT("questline_graph")) continue;   // the questline itself sits in no level
+
+		for (FQuestDataRow& Row : TablePair.Value.Rows)
+		{
+			if (Row.Key.Contains(TEXT("/"))) continue;                           // a nested object sits wherever its owner does
+			if (!Row.Get(TEXT("graph")).TrimStartAndEnd().IsEmpty()) continue;   // the source said where this one goes
+
+			const FString* LiveLevel = LiveLevelByKey.Find(Row.Key);
+			Row.Cells.Add(TEXT("graph"), FQuestDataValue::MakeString(LiveLevel ? *LiveLevel : FString(TEXT("root"))));
+			++(LiveLevel ? LeftInPlace : SentToTop);
+		}
+	}
+	if (LeftInPlace + SentToTop > 0)
+	{
+		UE_LOG(LogSimpleQuestResolver, Log, TEXT("ImportQuestline: %d row(s) name no level - %d match a node and stay where it "
+			"is, %d match nothing and go to the top level."), LeftInPlace + SentToTop, LeftInPlace, SentToTop);
+	}
 }
 
 /**
@@ -424,6 +501,16 @@ void QuestBundle_ApplyReverseMapping(FQuestDataBundle& Bundle, const UQuestImpor
 				if (const FString* SourceLevel = SourceKeyByGuid.Find(GraphCell->StringForm))
 				{
 					GraphCell->StringForm = *SourceLevel;
+				}
+
+				// ...and under THEIR column name when the recipe names one, so a destination with a field for it is told
+				// where every row sits. The top level is written as the word "root" rather than left blank: on the way
+				// back in a blank cell leaves a node where it is, so only a word can move one to the top level.
+				if (!Mapping.NestingColumn.IsNone())
+				{
+					FQuestDataValue Level = FQuestDataValue::MakeString(GraphCell->StringForm);
+					Row.Cells.Remove(TEXT("graph"));
+					Row.Cells.Add(Mapping.NestingColumn.ToString(), MoveTemp(Level));
 				}
 			}
 

@@ -405,7 +405,7 @@ namespace
 	 * plan and apply so the two cannot diverge: apply re-reads deliberately, and "what was reviewed is what executes"
 	 * only holds if both readings run identical code.
 	 */
-	bool ReadFilesIntoBundle(const TMap<FString, FString>& Files, const FString& FormatName, const UQuestImportMapping* Mapping, FQuestDataBundle& OutBundle, TMap<FString, const FQuestDataRow*>& OutNodeRowsByKey, TSet<FString>& OutAllRowKeys, TArray<FString>& OutWarnings, FString& OutError)
+	bool ReadFilesIntoBundle(const TMap<FString, FString>& Files, const FString& FormatName, const UQuestImportMapping* Mapping, const UQuestlineGraph* Target, FQuestDataBundle& OutBundle, TMap<FString, const FQuestDataRow*>& OutNodeRowsByKey, TSet<FString>& OutAllRowKeys, TArray<FString>& OutWarnings, FString& OutError)
 	{
 		if (Files.IsEmpty())
 		{
@@ -427,7 +427,7 @@ namespace
 			return false;
 		}
 
-		return QuestImport_ValidateBundle(Mapping, OutBundle, OutNodeRowsByKey, OutAllRowKeys, OutWarnings, OutError);
+		return QuestImport_ValidateBundle(Mapping, Target, OutBundle, OutNodeRowsByKey, OutAllRowKeys, OutWarnings, OutError);
 	}
 }
 
@@ -484,7 +484,7 @@ bool FSimpleQuestEditor::ImportQuestline(const TMap<FString, FString>& Files, co
 	FQuestDataBundle Bundle;
 	TMap<FString, const FQuestDataRow*> NodeRowsByKey;
 	TSet<FString> AllRowKeys;
-	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, Bundle, NodeRowsByKey, AllRowKeys, OutWarnings, OutError))
+	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, /*Target*/ nullptr, Bundle, NodeRowsByKey, AllRowKeys, OutWarnings, OutError))
 	{
 		return false;
 	}
@@ -516,7 +516,7 @@ bool FSimpleQuestEditor::PlanInPlaceImport(const TMap<FString, FString>& Files, 
 	TSet<FString> AllRowKeys;
 	FQuestImportOutcome Outcome;
 
-	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, Bundle, NodeRowsByKey, AllRowKeys, Outcome.Warnings, OutError))
+	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, Target, Bundle, NodeRowsByKey, AllRowKeys, Outcome.Warnings, OutError))
 	{
 		return false;
 	}
@@ -567,7 +567,7 @@ bool FSimpleQuestEditor::ApplyInPlaceImport(const TMap<FString, FString>& Files,
 	TSet<FString> AllRowKeys;
 	FQuestImportOutcome Outcome;
 
-	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, Bundle, NodeRowsByKey, AllRowKeys, Outcome.Warnings, OutError))
+	if (!ReadFilesIntoBundle(Files, FormatName, Mapping, Target, Bundle, NodeRowsByKey, AllRowKeys, Outcome.Warnings, OutError))
 	{
 		return false;
 	}

@@ -189,6 +189,48 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 		OutPlan.Entries.Add(MoveTemp(Entry));
 	}
 
+	// Which row speaks for each live node, and where every node will sit once the plan is applied: a node a row matches
+	// goes where its row says, and any other node stays where it is. Key is whichever name the caller has - a row's key,
+	// a node's GUID, or the key a node was imported under.
+	TMap<FString, const FQuestDataRow*> RowByGuid;
+	for (const TPair<FString, const FQuestDataRow*>& Pair : NodeRowsByKey)
+	{
+		if (const FString* Guid = GuidByKey.Find(Pair.Key)) { RowByGuid.Add(*Guid, Pair.Value); }
+	}
+	auto LevelAfterApply = [&NodeRowsByKey, &RowByGuid, &GuidByKey, &GraphCellByGuid](const FString& Key) -> FString
+	{
+		if (const FQuestDataRow* const* Row = NodeRowsByKey.Find(Key))
+		{
+			return ResolveQuestLevelToGuid((*Row)->Get(TEXT("graph")), GuidByKey);
+		}
+		const FString* Guid = GuidByKey.Find(Key);
+		if (!Guid) { return FString(); }
+		const FQuestDataRow* const* Matched = RowByGuid.Find(*Guid);
+		return ResolveQuestLevelToGuid(Matched ? (*Matched)->Get(TEXT("graph")) : GraphCellByGuid.FindRef(*Guid), GuidByKey);
+	};
+
+	// A NODE CANNOT BE MOVED INSIDE ITSELF, or inside anything it holds. Rows that name each other in a loop are refused
+	// when the bundle is validated. This catches what that cannot see: a row that moves a Quest into another Quest the
+	// source has no row for, where that other Quest already sits inside the first.
+	for (const FQuestNodePlanEntry& Entry : OutPlan.Entries)
+	{
+		if (Entry.Action != EQuestNodePlanAction::Update || !Entry.bMoved) { continue; }
+
+		TSet<FString> Walked;
+		for (FString Level = LevelAfterApply(Entry.Guid); !Level.IsEmpty() && Level != TEXT("root"); Level = LevelAfterApply(Level))
+		{
+			if (Level == Entry.Guid)
+			{
+				OutPlan.Refusals.Add(FString::Printf(TEXT("row '%s' would move its node into '%s', which is inside that node - "
+					"a node cannot be moved inside itself"), *Entry.Key, *Entry.GraphCell));
+				break;
+			}
+			bool bAlreadyWalked = false;
+			Walked.Add(Level, &bAlreadyWalked);
+			if (bAlreadyWalked) { break; }   // some other loop, reported for the row that makes it
+		}
+	}
+
 	// Wiring. Derived from the live graph with the SAME walk the writer uses, so an unchanged questline compares clean
 	// rather than looking rewired. Without this a source that only re-points a "next" column reports no change at all,
 	// and a synthesized gate appears as a CREATE while the edges that make it function stay invisible.
@@ -200,6 +242,12 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 			CollectQuestWireEdges(Pair.Value, *Policy, LiveEdges);
 		}
 		CompareQuestEdges(Bundle.Edges, LiveEdges, GuidByKey, NodeByGuid, OutPlan.AddedEdges, OutPlan.RemovedEdges);
+
+		// A WIRE IS ONLY REMOVED WHERE THE SOURCE HAD A WAY TO KEEP IT. The comparison above reports every live wire the
+		// source does not carry, which is right for a source that lists every connection and wrong for one that cannot -
+		// a studio's table with no wiring column would unwire the whole questline by saying nothing. So the removals are
+		// cut down to the ones the source speaks for, and the rest are counted so the plan can say they were left alone.
+		OutPlan.UnstatedEdgeCount = ScopeQuestEdgeRemovals(Bundle, GuidByKey, NodeByGuid, RowByGuid, LevelAfterApply, OutPlan.RemovedEdges);
 	}
 
 	/**
@@ -210,20 +258,10 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 	 * later. Not move-specific: a hand-written source declaring the same edge is the same defect.
 	 * Containment is exempt - contains(InnerGraph) names a container and a node INSIDE it, so differing levels is its
 	 * definition rather than a fault.
-	 * Bundle.Edges is the POST-APPLY wiring set: anything live it omits is already planned as a removal, so comparing
-	 * against it describes the graph the source is asking for rather than the one that exists now.
+	 * Only the source's own edges need checking. A live wire the source does not carry either stays within one graph, or
+	 * a move would leave it crossing a boundary - and that one is already planned as a removal above.
 	 */
 	{
-		auto LevelAfterApply = [&NodeRowsByKey, &GuidByKey, &GraphCellByGuid](const FString& Key) -> FString
-		{
-			if (const FQuestDataRow* const* Row = NodeRowsByKey.Find(Key))
-			{
-				return ResolveQuestLevelToGuid((*Row)->Get(TEXT("graph")), GuidByKey);
-			}
-			const FString* Guid = GuidByKey.Find(Key);
-			return Guid ? ResolveQuestLevelToGuid(GraphCellByGuid.FindRef(*Guid), GuidByKey) : FString();
-		};
-
 		for (const FQuestDataEdge& E : Bundle.Edges)
 		{
 			if (E.Type.StartsWith(TEXT("contains("))) { continue; }

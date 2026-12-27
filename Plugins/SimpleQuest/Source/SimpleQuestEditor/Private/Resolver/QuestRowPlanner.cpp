@@ -50,6 +50,8 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 	{
 		BoundColumns.Add(Binding.SourceColumn.ToString());
 	}
+	// The nesting column is the recipe's claim too: a destination with no field for it could not be told where a row sits.
+	if (!Mapping.NestingColumn.IsNone()) { BoundColumns.Add(Mapping.NestingColumn.ToString()); }
 
 	// A column with nowhere to land splits by WHOSE claim it is. One the recipe BOUND is a disagreement between the
 	// recipe and the destination - the author said this column carries a property and the struct has no such field, so
@@ -213,13 +215,28 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 		if (!Seen.Contains(Claimable)) { ++OutPlan.UnclaimedRowCount; }
 	}
 
-	// A flat row struct cannot hold these, and the reverse mapping deliberately leaves them out of the content table.
-	// Reported rather than refused: it is a limit of the DESTINATION, not a fault in the graph - but silence here is
-	// exactly the invisible data loss this whole arc exists to prevent.
-	if (Bundle.Edges.Num() > 0)
+	// WHAT THIS TABLE WILL NOT SHOW. A table is a view of the questline through its row struct, and the view leaves
+	// things out. None of it is lost: it stays in the questline, and importing from the table leaves it alone. Reported
+	// rather than refused, and each kind counted on its own so the plan says exactly what is outside the view.
+	int32 Wires = 0;
+	int32 NestedNodes = 0;
+	for (const FQuestDataEdge& Edge : Bundle.Edges)
 	{
-		OutPlan.Warnings.Add(FString::Printf(TEXT("%d relationship(s) no column binding covers cannot be written to a "
-			"flat table and would be lost"), Bundle.Edges.Num()));
+		// What is left in the edge list is what no column took: a wire, a node's place inside a Quest, or a nested
+		// object, which is counted from its own rows below.
+		if (!Edge.Type.StartsWith(TEXT("contains("))) { ++Wires; }
+		else if (Edge.Type == TEXT("contains(InnerGraph)")) { ++NestedNodes; }
+	}
+	if (Wires > 0)
+	{
+		OutPlan.Warnings.Add(FString::Printf(TEXT("%d wire(s) no wiring column covers would not be written - the table has "
+			"nowhere to put them. They stay in the questline, and importing from this table leaves them alone."), Wires));
+	}
+	if (NestedNodes > 0 && Mapping.NestingColumn.IsNone())
+	{
+		OutPlan.Warnings.Add(FString::Printf(TEXT("%d node(s) sit inside a Quest, and the Mapping names no nesting column - "
+			"the table will not say where they belong. They stay where they are in the questline, and importing from "
+			"this table leaves them there."), NestedNodes));
 	}
 	int32 ChildTables = 0;
 	for (const TPair<FString, FQuestDataTable>& Table : Bundle.TablesByType)
@@ -228,8 +245,9 @@ void PlanQuestRowsIntoTable(const FQuestDataBundle& Bundle, const UDataTable& De
 	}
 	if (ChildTables > 0)
 	{
-		OutPlan.Warnings.Add(FString::Printf(TEXT("%d nested object row(s) have no destination in a flat row struct and "
-			"would be lost"), ChildTables));
+		OutPlan.Warnings.Add(FString::Printf(TEXT("%d nested object row(s) (rewards, for one) have no field in a flat row "
+			"struct and would not be written. They stay in the questline, and importing from this table leaves them "
+			"alone."), ChildTables));
 	}
 	
 	// Only when something would ACTUALLY be lost. A table always lacks a home for the questline's own row, so warning

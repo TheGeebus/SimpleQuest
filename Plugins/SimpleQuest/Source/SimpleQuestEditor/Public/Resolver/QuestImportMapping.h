@@ -140,6 +140,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Row Kind")
 	FName KeyColumn;
 
+	// ── Where does each row sit? ─────────────────────────────────────────────────────────────────────
+
+	// The source column that says which Quest a row is inside. Optional. Each cell holds the key of that Quest's row, or
+	// "root" for the top level. A blank cell leaves an existing node where it is and puts a new one at the top level.
+	// Export writes this column for every row. With no column named, a source says nothing about nesting: re-importing
+	// never moves a node, and new rows go to the top level.
+	UPROPERTY(EditAnywhere, Category = "Nesting", meta = (GetOptions = "GetSampleColumnOptions"))
+	FName NestingColumn;
+
 	// ── Which source column fills which property? ────────────────────────────────────────────────────
 	// Flat binding list, bound once. Each applies to every resolved class that has a matching property.
 	UPROPERTY(EditAnywhere, Category = "Bindings")

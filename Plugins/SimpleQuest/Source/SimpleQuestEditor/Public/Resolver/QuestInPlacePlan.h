@@ -134,10 +134,10 @@ struct FQuestInPlacePlan
 	TArray<FQuestNodePlanEntry> Entries;
 	TArray<FString> Warnings;
 
-	/** Keys that name more than one node. Those rows are not planned and those nodes are not orphaned — the caller refuses. */
+	/** Keys that name more than one node. Those rows are not planned and those nodes are not orphaned - the caller refuses. */
 	TArray<FString> AmbiguousKeys;
 
-	/** Rows the apply step could not deliver — an unresolvable class, or a level nothing declares. Reported, never planned. */
+	/** Rows the apply step could not deliver - an unresolvable class, or a level nothing declares. Reported, never planned. */
 	TArray<FString> Refusals;
 
 	/** Nodes outside every level the source declares. Counted, never entered: a narrow source must not orphan the whole asset. */
@@ -154,11 +154,17 @@ struct FQuestInPlacePlan
 	int32 UnclaimedRowCount = 0;
 
 	/**
-	 * Canonicalized wiring deltas, as DATA rather than display text — apply needs the endpoints and the pin, and re-parsing
+	 * Canonicalized wiring deltas, as DATA rather than display text - apply needs the endpoints and the pin, and re-parsing
 	 * a formatted string to recover them would be a lossy round-trip through our own output.
 	 */
 	TArray<FQuestDataEdge> AddedEdges;
 	TArray<FQuestDataEdge> RemovedEdges;
+
+	/**
+	 * Live wires the source does not carry and has no way to state, so they were left alone rather than planned as
+	 * removals. Counted, never entered - the plan says how much of the wiring it is not talking about.
+	 */
+	int32 UnstatedEdgeCount = 0;
 	
 	/**
 	 * Every key this plan mentions, as a reader would recognise it. Edges reference nodes by KEY, which in a canonical
@@ -175,7 +181,7 @@ struct FQuestInPlacePlan
 		return N;
 	}
 
-	/** Matched nodes that would actually be written — the number that matters when deciding whether to apply at all. */
+	/** Matched nodes that would actually be written - the number that matters when deciding whether to apply at all. */
 	int32 ChangedNodeCount() const
 	{
 		int32 N = 0;

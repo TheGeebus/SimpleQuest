@@ -24,6 +24,14 @@ bool QuestBundle_ApplyMapping(FQuestDataBundle& Bundle, const UQuestImportMappin
 /** Synthesize edges from row-adjacent wire columns, then strip those cells. */
 void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportMapping& Mapping, TArray<FString>& Warnings);
 
+/**
+ * Give every node row that names no level one to sit in. A row that matches an existing node keeps that node's level, so
+ * a source with nowhere to say where its rows sit never moves anything. Any other row goes to the top level.
+ * LiveLevelByKey maps each name an existing node answers to onto the level it sits in ("root", or the key of the Quest
+ * it is inside). Pass an empty map for a fresh import.
+ */
+void QuestBundle_ResolveUnstatedLevels(FQuestDataBundle& Bundle, const TMap<FString, FString>& LiveLevelByKey);
+
 /** Canonical bundle -> studio-shaped: the same recipe read backwards. Pass empty maps to exercise it without a graph. */
 void QuestBundle_ApplyReverseMapping(FQuestDataBundle& Bundle, const UQuestImportMapping& Mapping, const TMap<FString, FString>& SourceKeyByGuid, const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid, TArray<FString>& Warnings);
 

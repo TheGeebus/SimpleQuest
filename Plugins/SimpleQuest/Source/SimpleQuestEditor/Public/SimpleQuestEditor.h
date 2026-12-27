@@ -28,6 +28,17 @@ public:
 	virtual void UnregisterCompilerFactory() override;
 	virtual TUniquePtr<FQuestlineGraphCompiler> CreateCompiler() const override;
 	virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) override;
+
+	/**
+	 * Incremental: registers FNativeGameplayTags for any names in TagNames not already in the
+	 * current native-tag set. Each FNativeGameplayTag ctor calls AddNativeGameplayTag → the tag
+	 * becomes findable via RequestGameplayTag immediately, without needing a tree rebuild.
+	 * Tree rebuild is deferred to EndCompileBatch (or RebuildNativeTags's full path).
+	 *
+	 * Shared between RebuildNativeTags's full rebuild loop, the per-graph batch path, and a compile in progress, so the
+	 * state-fact expansion logic stays in one place.
+	 */
+	virtual void AddNativeTagsForGraph(const TArray<FName>& TagNames) override;
 	virtual void BeginCompileBatch() override;
 	virtual void EndCompileBatch() override;
 	TMap<FString, TArray<FName>> CompiledTagRegistry; // keyed by graph package path
@@ -161,17 +172,6 @@ private:
 	TSharedRef<SDockTab> SpawnStaleQuestTagsTab(const FSpawnTabArgs& Args);
 
 	static const FName StaleQuestTagsTabId;
-
-	/**
-	 * Incremental: registers FNativeGameplayTags for any names in TagNames not already in the
-	 * current native-tag set. Each FNativeGameplayTag ctor calls AddNativeGameplayTag → the tag
-	 * becomes findable via RequestGameplayTag immediately, without needing a tree rebuild.
-	 * Tree rebuild is deferred to EndCompileBatch (or RebuildNativeTags's full path).
-	 *
-	 * Shared between RebuildNativeTags's full rebuild loop and the per-graph batch path so the
-	 * state-fact expansion logic stays in one place.
-	 */
-	void AddNativeTagsForGraph(const TArray<FName>& TagNames);
 
 	/**
 	 * Surgically unregister native tags a removed/recompiled graph no longer owns - but ONLY those no OTHER still-registered

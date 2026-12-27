@@ -703,6 +703,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	AllCompiledNodes.Empty();
 	UtilityNodeKeyMap.Empty();
 	CompiledAliasFNamesByContextualTag.Empty();
+	NumUsableTags = 0;
 	RootGraph = InGraph;
 
 	// Compose the root asset's identity tag (SimpleQuest.Questline.<AssetSegment>) so any Exit visited at
@@ -716,6 +717,7 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	const FName RootAssetIdentityName = FQuestTagComposer::MakeIdentityTag(TagPrefix, {});
 	AllCompiledQuestTags.Add(RootAssetIdentityName);
 	RegisterAssetIdentityPathFacts(InGraph, RootAssetIdentityName, AllCompiledQuestTags);
+	MakeTagsUsable();
 	CurrentAssetIdentityTag = UGameplayTagsManager::Get().RequestGameplayTag(RootAssetIdentityName, false);
 
 	// Stamp it on the asset as well, so consumers read the identity rather than rebuilding it. TagPrefix has already been
@@ -886,10 +888,12 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 	
     // ---- Pass 1: label uniqueness, GUID write, tag assignment ----
     TArray<UQuestlineNode_ContentBase*> ContentNodes;
-    TMap<UQuestlineNode_ContentBase*, UQuestNodeBase*> NodeInstanceMap;
-    CompileNodeRegistration(Graph, TagPrefix, AssetScopedAliasPrefixes, BoundaryCompletionsByPath, VisitedAssetPaths, ContentNodes, NodeInstanceMap, bIncomingResettable);
+	TMap<UQuestlineNode_ContentBase*, UQuestNodeBase*> NodeInstanceMap;
+	MakeTagsUsable(FQuestTagComposer::MakeIdentityTag(TagPrefix, {}));
+	CompileNodeRegistration(Graph, TagPrefix, AssetScopedAliasPrefixes, BoundaryCompletionsByPath, VisitedAssetPaths, ContentNodes, NodeInstanceMap, bIncomingResettable);
+	MakeTagsUsable();
 
-    // ---- Pass 1b: setter nodes - create UQuestPrereqRuleNode monitors ----
+	// ---- Pass 1b: setter nodes - create UQuestPrereqRuleNode monitors ----
     CompileGroupSetters(Graph, TagPrefix, VisitedAssetPaths);
 
     // ---- Pass 1c: utility nodes ----
@@ -1210,6 +1214,7 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
 				const FName LinkedAssetIdentityName = FQuestTagComposer::MakeIdentityTag(LinkedAssetPrefix, {});
 				AllCompiledQuestTags.AddUnique(LinkedAssetIdentityName);
 				RegisterAssetIdentityPathFacts(LinkedGraph, LinkedAssetIdentityName, AllCompiledQuestTags);
+				MakeTagsUsable();
 				CurrentAssetIdentityTag = UGameplayTagsManager::Get().RequestGameplayTag(LinkedAssetIdentityName, false);
 
 				// Bridge the placement to its inner asset identity: the same tag HarvestQuestlineRewards files the inner
@@ -2237,20 +2242,34 @@ void FQuestlineGraphCompiler::AddWarning(const FString& Message, const UEdGraphN
     UE_LOG(LogSimpleQuestCompiler, Warning, TEXT("QuestlineGraphCompiler: %s"), *Message);
 }
 
+/**
+ * A transient graph has no persistent identity, so its tags must not reach the project's compiled tag config: the
+ * registry is keyed by package name, and every transient graph shares /Engine/Transient. Compiling a scratch graph -
+ * an import preview, a tooling fixture, a test - would otherwise write tags into a tracked config that nothing can
+ * later attribute or clean up, since the "asset" they came from never existed on disk.
+ */
+static bool KeepsItsTags(const UQuestlineGraph* Graph)
+{
+	const UPackage* Package = Graph ? Graph->GetPackage() : nullptr;
+	return Package && !Package->HasAnyFlags(RF_Transient) && Package != GetTransientPackage();
+}
+
 void FQuestlineGraphCompiler::RegisterCompiledTags(UQuestlineGraph* InGraph)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FQuestlineGraphCompiler_RegisterCompiledTags);
+	if (!KeepsItsTags(InGraph)) return;
 
-	// A transient graph has no persistent identity, so its tags must not reach the project's compiled tag config: the
-	// registry is keyed by package name, and every transient graph shares /Engine/Transient. Compiling a scratch graph -
-	// an import preview, a tooling fixture, a test - would otherwise write tags into a tracked config that nothing can
-	// later attribute or clean up, since the "asset" they came from never existed on disk.
-	UPackage* Package = InGraph ? InGraph->GetPackage() : nullptr;
-	if (!Package || Package->HasAnyFlags(RF_Transient) || Package == GetTransientPackage()) return;
+	ISimpleQuestEditorModule::Get().RegisterCompiledTags(InGraph->GetPackage()->GetName(), InGraph->CompiledQuestTags);
+}
 
-	ISimpleQuestEditorModule::Get().RegisterCompiledTags(
-		Package->GetName(),
-		InGraph->CompiledQuestTags);
+void FQuestlineGraphCompiler::MakeTagsUsable(const FName EnclosingTag)
+{
+	if (!KeepsItsTags(RootGraph)) return;
+
+	TArray<FName> NewTags(AllCompiledQuestTags.GetData() + NumUsableTags, AllCompiledQuestTags.Num() - NumUsableTags);
+	NumUsableTags = AllCompiledQuestTags.Num();
+	if (!EnclosingTag.IsNone()) NewTags.Add(EnclosingTag);
+	ISimpleQuestEditorModule::Get().AddNativeTagsForGraph(NewTags);
 }
 
 void FQuestlineGraphCompiler::CollectTransitiveParentSources(UEdGraph* InGraph, const TArray<FString>& VisitedAssetPaths, TSet<FSourcePathKey>& OutKeys,	TSet<UEdGraph*>& VisitedGraphs)

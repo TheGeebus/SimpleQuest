@@ -60,7 +60,11 @@ namespace QuestTestFixtures
 
 	inline void Wire(const UQuestlineNodeBase* From, const UQuestlineNodeBase* To)
 	{
-		From->GetPinByRole(EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(To->GetPinByRole(EQuestPinRole::ExecIn));
+		UEdGraphPin* Input = To->GetPinByRole(EQuestPinRole::ExecIn);
+		if (!Input) Input = To->FindPin(TEXT("Outcome"), EGPD_Input);   // an Exit's only input
+
+		// The engine ignores a wire to nothing without a word, and a test would go on without it.
+		if (ensure(Input)) From->GetPinByRole(EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(Input);
 	}
 
 	/** Runs Refresh from Sources on a Quest's Entry node, and wires each pin it adds to Target. */

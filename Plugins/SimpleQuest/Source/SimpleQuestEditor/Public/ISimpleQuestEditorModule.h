@@ -77,6 +77,13 @@ public:
     virtual void RegisterCompiledTags(const FString& GraphPath, const TArray<FName>& TagNames) = 0;
 
     /**
+     * Makes tags usable right away, along with the state facts of each quest tag. A compile calls this for the tags it has just made, so that
+     * whatever it compiles next can refer to them. It still calls RegisterCompiledTags when it's done, which records the tags as the
+     * questline's own and removes the ones that are gone.
+     */
+    virtual void AddNativeTagsForGraph(const TArray<FName>& TagNames) = 0;
+
+    /**
      * Collects every UQuestlineGraph asset connected to Primary via LinkedQuestline references - both forward
      * (assets Primary references) and backward (assets that reference Primary), transitively closed with a
      * visited set to handle cycles. Walks the Asset Registry's package dependency graph (EDependencyCategory::Package,

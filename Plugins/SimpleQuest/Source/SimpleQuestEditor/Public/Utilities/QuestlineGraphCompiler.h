@@ -315,6 +315,18 @@ private:
 	/** Accumulates all compiled quest tags across the full recursive compilation run. Written to the top-level graph by Compile(). */
 	TArray<FName> AllCompiledQuestTags;	
 
+	/** How many of AllCompiledQuestTags MakeTagsUsable has registered so far. */
+	int32 NumUsableTags = 0;
+
+	/**
+	 * Registers the tags compiled so far, so that whatever compiles next can refer to them. Without this, a lookup of a tag that's new in
+	 * this compile gets an empty one, and a prerequisite that holds an empty tag is never met.
+	 *
+	 * @param EnclosingTag		The tag of the Quest or questline whose graph is about to compile. The nodes inside can refer to it, and it only
+	 *							joins AllCompiledQuestTags once its whole graph is done.
+	 */
+	void MakeTagsUsable(FName EnclosingTag = NAME_None);
+
 	/**
 	 * Per-node asset-scoped alias FName lists, keyed by ContextualTag's FName. Populated during CompileNodeRegistration
 	 * as each node materializes; consumed by ComputeContainerReachability's post-pass to call ResolveAssetScopedAliasTags

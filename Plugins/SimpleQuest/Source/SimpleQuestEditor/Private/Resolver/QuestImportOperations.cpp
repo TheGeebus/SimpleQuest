@@ -232,14 +232,10 @@ bool QuestImport_CreateFromBundle(const FQuestDataBundle& Bundle,
 	// P4 - wire edges + contains-edge cross-check.
 	WireQuestEdges(Bundle, NodeByKey, Consumed, OutWarnings);
 
-	// Wrap the double-compile in a compile batch so the gameplay-tag-tree rebuild coalesces to ONCE (at EndCompileBatch)
-	// instead of once PER compile pass. The batch's incremental AddNativeTagsForGraph keeps pass 2's RequestGameplayTag
-	// lookups valid against pass 1's registrations (that's exactly what the first-compile-identity double-compile needs),
-	// while the expensive tree rebuild + INI write defer to batch end. Same mechanism CompileAllQuestlineGraphs uses.
+	// In a batch, the way CompileAllQuestlineGraphs does it, because a batch skips the tag tree's rebuild when a re-import brings no new tags.
 	ISimpleQuestEditorModule::Get().BeginCompileBatch();
 	TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
-	Compiler->Compile(Graph);                          // pass 1: registers the identity + state tags
-	const bool bCompiled = Compiler->Compile(Graph);   // pass 2: identity now valid -> complete resolution records
+	const bool bCompiled = Compiler->Compile(Graph);
 	ISimpleQuestEditorModule::Get().EndCompileBatch();
 
 	UPackage* Package = Graph->GetPackage();

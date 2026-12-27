@@ -376,6 +376,14 @@ event pins had fired since 0.8.1.
   Stale Quest Tags panel. That was the Unreal Engine 4 path. The panel is
   under Tools > Debug, and the messages say so now.
 
+- **One compile is enough.** The first compile of a new questline left out
+  everything that refers to one of its new gameplay tags. A prerequisite was
+  never met, so the Step or Quest that waited on it never moved on. The
+  questline itself never completed, so it never paid its rewards. Renaming a
+  node did the same to the prerequisites that wait on it. Compiling a second
+  time fixed it, but nothing told you to. **If you saved a questline after only
+  one compile, compile it and save it again.**
+
 - **Start pins in a linked questline fire.** Two kinds of Start pin did nothing
   there: a pin inside a Quest, named after another node in that questline, and
   a pin on the linked questline's own Start node, when the questline that links

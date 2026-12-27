@@ -9,8 +9,11 @@
 #include "Nodes/Groups/QuestlineNode_ActivationGroupEntry.h"
 #include "Nodes/Groups/QuestlineNode_ActivationGroupExit.h"
 #include "Nodes/Groups/QuestlineNode_PrerequisiteRuleEntry.h"
+#include "Nodes/QuestlineNode_Exit.h"
+#include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
 #include "Nodes/Utility/QuestlineNode_SetBlocked.h"
+#include "Objectives/Examples/GoToQuestObjective.h"
 #include "Quests/ClearBlockedNode.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/QuestNodeBase.h"
@@ -129,6 +132,91 @@ bool FQuestCompile_RealChangeStillDirties::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Second compile succeeds"), Compile(Fixture.Graph));
 	TestTrue(TEXT("A graph that actually changed still dirties its package"), Fixture.Package->IsDirty());
 
+	return true;
+}
+
+/**
+ * One compile of a new questline is enough: compiling again changes nothing. That goes for each kind of prerequisite, for a Quest's inner
+ * graph, for a linked questline, and for a questline with a renamed node. All of them refer to tags that didn't exist before the compile.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_OneCompileIsEnough, "SimpleQuest.Compile.OneCompileIsEnough", QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_OneCompileIsEnough::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+	using namespace QuestTestFixtures;
+
+	FGameplayTag Rule;
+	const FGameplayTag Reached = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Reached"));
+	const FScopedFixtureGameplayTags RuleTag(TEXT("SimpleQuest"), TEXT("SimpleQuest"), { { Rule, TEXT("SimpleQuest.PrereqRule.CompileOnceFixture") } });
+
+	const auto AddUnlabeled = [](UEdGraph* Graph, UQuestlineNodeBase* Node)
+	{
+		Node->CreateNewGuid();
+		Node->AllocateDefaultPins();
+		Graph->AddNode(Node, false, false);
+		return Node;
+	};
+	const auto Pin = [](const UQuestlineNodeBase* Node, const EQuestPinRole Role) { return Node->GetPinByRole(Role); };
+
+	// First starts Chapter and ends with Reached. The nodes inside Chapter wait for Chapter's own Start pins.
+	const auto Build = [&](FCompileFixture& Fixture)
+	{
+		UEdGraph* Root = Fixture.Graph->QuestlineEdGraph;
+		UQuestlineNode_Step* First = Find<UQuestlineNode_Step>(Root, TEXT("First"));
+		UQuestlineNode_Step* Second = Find<UQuestlineNode_Step>(Root, TEXT("Second"));
+		First->QuestGuid = FGuid::NewGuid();
+		Second->QuestGuid = FGuid::NewGuid();
+		First->ObjectiveClass = UGoToQuestObjective::StaticClass();
+		First->RefreshOutcomePins();
+		Wire(Find<UQuestlineNode_Entry>(Root), First);
+		Wire(Find<UQuestlineNode_Entry>(Root), Second);
+		Pin(First, EQuestPinRole::NamedOutcomeOut)->MakeLinkTo(Pin(Second, EQuestPinRole::PrereqIn));
+
+		UQuestlineNode_Quest* Chapter = Place<UQuestlineNode_Quest>(Root, TEXT("Chapter"));
+		Wire(First, Chapter);
+		Pin(Second, EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(Pin(Chapter, EQuestPinRole::PrereqIn));
+		UQuestlineNode_Step* Opening = Place<UQuestlineNode_Step>(Chapter->GetInnerGraph(), TEXT("Opening"));
+		UQuestlineNode_Step* Closing = Place<UQuestlineNode_Step>(Chapter->GetInnerGraph(), TEXT("Closing"));
+		StartFromEachSource(Chapter, Opening);
+		UQuestlineNode_Entry* ChapterStart = Find<UQuestlineNode_Entry>(Chapter->GetInnerGraph());
+		Pin(ChapterStart, EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(Pin(Opening, EQuestPinRole::PrereqIn));
+		Pin(ChapterStart, EQuestPinRole::NamedOutcomeOut)->MakeLinkTo(Pin(Closing, EQuestPinRole::PrereqIn));
+
+		UQuestlineNode_Exit* Exit = NewObject<UQuestlineNode_Exit>(Root, NAME_None, RF_Transactional);
+		Exit->OutcomeTag = Reached;
+		Wire(Second, AddUnlabeled(Root, Exit));
+		return First;
+	};
+
+	FCompileFixture Linked(TEXT("/Temp/QuestCompileOnceLinked"));
+	Linked.Graph->Rename(TEXT("QL_CompileOnceLinked"));
+	Build(Linked);
+	FCompileFixture Fixture(TEXT("/Temp/QuestCompileOnce"));
+	Fixture.Graph->Rename(TEXT("QL_CompileOnce"));
+	UQuestlineNode_Step* First = Build(Fixture);
+	UEdGraph* Root = Fixture.Graph->QuestlineEdGraph;
+	UQuestlineNode_PrerequisiteRuleEntry* RuleEntry = NewObject<UQuestlineNode_PrerequisiteRuleEntry>(Root, NAME_None, RF_Transactional);
+	RuleEntry->GroupTag = Rule;
+	Pin(First, EQuestPinRole::NamedOutcomeOut)->MakeLinkTo(Pin(AddUnlabeled(Root, RuleEntry), EQuestPinRole::PrereqIn));
+	UQuestlineNode_LinkedQuestline* Link = Place<UQuestlineNode_LinkedQuestline>(Root, TEXT("Link"));
+	Link->LinkedGraph = Linked.Graph;
+	Wire(First, Link);
+
+	for (const TCHAR* Case : { TEXT("a new questline"), TEXT("a renamed node") })
+	{
+		if (!TestTrue(*FString::Printf(TEXT("%s: the first compile succeeds"), Case), Compile(Fixture.Graph))) return false;
+		const FCompiledFingerprint Once = Fingerprint(Fixture.Graph);
+		const TObjectPtr<UQuestNodeBase>* Last = Fixture.Graph->GetCompiledNodes().Find(TEXT("SimpleQuest.Questline.QL_CompileOnce.Second"));
+		TestTrue(*FString::Printf(TEXT("%s: the questline completes when Second does"), Case), Last && (*Last)->GetResolvedGraphsOnAnyOutcome().Num() == 1);
+		TestTrue(*FString::Printf(TEXT("%s: the second compile succeeds"), Case), Compile(Fixture.Graph));
+		const FCompiledFingerprint Twice = Fingerprint(Fixture.Graph);
+		if (!TestEqual(*FString::Printf(TEXT("%s: the nodes of the second compile"), Case), Twice.Keys, Once.Keys)) return false;
+		for (int32 i = 0; i < Once.Keys.Num(); ++i)
+		{
+			TestEqual(*FString::Printf(TEXT("%s: the contents of '%s' after the second compile"), Case, *Once.Keys[i].ToString()), Twice.PropertyCrcs[i], Once.PropertyCrcs[i]);
+		}
+		First->NodeLabel = FText::FromString(TEXT("Renamed"));
+	}
 	return true;
 }
 

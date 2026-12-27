@@ -142,15 +142,10 @@ namespace QuestStartNodeTest
 		return Node;
 	}
 
-	/** Compiles a questline for a test that plays it. Twice, because the first time registers the tags that its prerequisites read. */
+	/** Compiles a questline for a test that plays it. */
 	bool CompileToPlay(FAutomationTestBase& Test, UQuestlineGraph* Questline)
 	{
-		for (int32 i = 0; i < 2; ++i)
-		{
-			const TUniquePtr<FQuestlineGraphCompiler> Compiler = ISimpleQuestEditorModule::Get().CreateCompiler();
-			if (!Test.TestTrue(TEXT("the questline compiles"), Compiler->Compile(Questline))) return false;
-		}
-		return true;
+		return Test.TestTrue(TEXT("the questline compiles"), ISimpleQuestEditorModule::Get().CreateCompiler()->Compile(Questline));
 	}
 
 	/** A game that plays compiled questlines. A quest goes by its path, such as "QL_StartPin.Chapter.Opening". */

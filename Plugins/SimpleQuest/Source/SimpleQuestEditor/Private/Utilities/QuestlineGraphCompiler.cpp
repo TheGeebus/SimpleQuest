@@ -2532,19 +2532,16 @@ int32 FQuestlineGraphCompiler::CompilePrerequisiteFromOutputPin(
 		return OutExpression.AddFactLeaf(Entry->GroupTag);
 	}
     
-	// Start node: Entered is met while the Quest is running. Each of the other pins is met once it has fired.
+	// Start node: each pin is met once it has fired.
 	if (const UQuestlineNode_Entry* StartNode = Cast<UQuestlineNode_Entry>(Node))
 	{
-    	const FName QuestTagName = FName(*(FQuestTagComposer::IdentityNamespace + TagPrefix));
+		const FName QuestTagName = FName(*(FQuestTagComposer::IdentityNamespace + TagPrefix));
     	
-    	if (UQuestlineNodeBase::GetPinRoleOf(OutputPin) == EQuestPinRole::AnyOutcomeOut)
-    	{
-    		// The parent quest's Live fact is always set when the inner graph is running
-    		const FGameplayTag LiveFactTag = UGameplayTagsManager::Get().RequestGameplayTag(FQuestTagComposer::MakeStateFact(QuestTagName, EQuestStateLeaf::Live), false);
-    		return OutExpression.AddFactLeaf(LiveFactTag);
-    	}
+		// Entered fires for anything that leads in, so its leaf names no source and no outcome. It must not read the Quest's Live fact instead:
+		// a Quest isn't Live until something inside it is, so a Quest inside that waited for that could keep both from ever starting.
+		if (UQuestlineNodeBase::GetPinRoleOf(OutputPin) == EQuestPinRole::AnyOutcomeOut) return OutExpression.AddEntryLeaf(QuestTagName, FGameplayTag());
 
-    	const FIncomingSignalPinSpec* Signal = StartNode->FindSignalForPin(OutputPin);
+		const FIncomingSignalPinSpec* Signal = StartNode->FindSignalForPin(OutputPin);
     	const UQuestlineGraph* Questline = FQuestlineGraphTraversalPolicy::ResolveContainingAsset(StartNode->GetGraph());
     	const FName SourceTagName = Signal ? ResolveSourceFilterTag(*Signal, Questline) : NAME_None;
     	if (SourceTagName.IsNone())

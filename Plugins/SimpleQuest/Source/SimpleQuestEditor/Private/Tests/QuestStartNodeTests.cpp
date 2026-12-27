@@ -11,6 +11,7 @@
 #include "Logging/TokenizedMessage.h"
 #include "Misc/AutomationTest.h"
 #include "Nodes/Groups/QuestlineNode_PrerequisiteRuleEntry.h"
+#include "Nodes/Groups/QuestlineNode_PrerequisiteRuleExit.h"
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Objectives/Examples/GoToQuestObjective.h"
@@ -538,6 +539,115 @@ bool FQuestStartNode_PinPrerequisiteReplayed::RunTest(const FString& Parameters)
 		Play.Finish(TEXT("QL_StartPin.First"), true);
 		TestTrue(*(Case + TEXT("fourth run, from First: Opening's prerequisite is met")), Play.IsMet(F.Graph, Opening));
 		TestTrue(*(Case + TEXT("fourth run, from First: the rule is met")), Play.WorldState->HasFact(Rule));
+	}
+	return true;
+}
+
+/**
+ * Entered works as a prerequisite too, straight from its pin or through a rule. A Quest that waits for it starts even if it is all there is
+ * to start inside its own Quest, which isn't Live until something inside it is.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_EnteredAsPrerequisite, "SimpleQuest.StartNode.EnteredWorksAsAPrerequisite", QuestStartNodeTest::Flags)
+bool FQuestStartNode_EnteredAsPrerequisite::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	FGameplayTag Rule;
+	const FScopedFixtureGameplayTags RuleTag(TEXT("SimpleQuest"), TEXT("SimpleQuest"), { { Rule, TEXT("SimpleQuest.PrereqRule.StartPinFixture") } });
+	const auto SetRule = [&Rule](auto* Node) { Node->GroupTag = Rule; };
+
+	for (const bool bByRule : { false, true })
+	{
+		const FString Case = bByRule ? TEXT("through a rule: ") : TEXT("from the pin: ");
+		FStartFixture F(bByRule ? TEXT("/Temp/QuestStartEnteredRule") : TEXT("/Temp/QuestStartEnteredPin"));
+		F.Graph->Rename(TEXT("QL_StartPin"));
+		Wire(F.First, F.Chapter);
+
+		// Chapter starts Section and nothing else, and Section starts Scene
+		UEdGraph* Inside = F.Chapter->GetInnerGraph();
+		UQuestlineNode_Quest* Section = Place<UQuestlineNode_Quest>(Inside, TEXT("Section"));
+		Wire(F.Start, Section);
+		Wire(Find<UQuestlineNode_Entry>(Section->GetInnerGraph()), Place<UQuestlineNode_Step>(Section->GetInnerGraph(), TEXT("Scene")));
+		if (bByRule)
+		{
+			F.Pin(TEXT("Entered"))->MakeLinkTo(PrereqIn(PlaceUnlabeled<UQuestlineNode_PrerequisiteRuleEntry>(Inside, SetRule)));
+			PlaceUnlabeled<UQuestlineNode_PrerequisiteRuleExit>(Inside, SetRule)->GetPinByRole(EQuestPinRole::PrereqOut)->MakeLinkTo(PrereqIn(Section));
+		}
+		else
+		{
+			F.Pin(TEXT("Entered"))->MakeLinkTo(PrereqIn(Section));
+		}
+
+		FPlay Play;
+		if (!CompileToPlay(*this, F.Graph) || !Play.Start(*this, F.Graph)) return false;
+		const FString Chapter = TEXT("QL_StartPin.Chapter");
+		TestFalse(*(Case + TEXT("before anything led into Chapter: Section's prerequisite is met")), Play.IsMet(F.Graph, Chapter + TEXT(".Section")));
+		Play.Finish(TEXT("QL_StartPin.First"));
+		TestTrue(*(Case + TEXT("after First: Section's prerequisite is met")), Play.IsMet(F.Graph, Chapter + TEXT(".Section")));
+		TestTrue(*(Case + TEXT("after First: Scene is Live")), Play.IsLive(Chapter + TEXT(".Section.Scene")));
+		TestTrue(*(Case + TEXT("after First: Chapter is Live")), Play.IsLive(Chapter));
+	}
+	return true;
+}
+
+/**
+ * A rule built on Entered stays met after the Quest or the questline has ended. With Resettable Replay on, it stops being met when the last run
+ * is reset, or when a questline around the Quest starts over, and is met again once the new run gets there.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_EnteredReplayed, "SimpleQuest.StartNode.EnteredForgetsTheLastRun", QuestStartNodeTest::Flags)
+bool FQuestStartNode_EnteredReplayed::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	FGameplayTag QuestlineRule, ChapterRule;
+	const FScopedFixtureGameplayTags RuleTags(TEXT("SimpleQuest"), TEXT("SimpleQuest"),
+		{ { QuestlineRule, TEXT("SimpleQuest.PrereqRule.StartPinQuestline") }, { ChapterRule, TEXT("SimpleQuest.PrereqRule.StartPinChapter") } });
+
+	for (const bool bResettable : { true, false })
+	{
+		const FString Case = FString::Printf(TEXT("Resettable Replay %s: "), bResettable ? TEXT("on") : TEXT("off"));
+		FStartFixture F(bResettable ? TEXT("/Temp/QuestStartEnteredReset") : TEXT("/Temp/QuestStartEnteredKept"));
+		F.Graph->Rename(TEXT("QL_StartPin"));
+		// The questline's own setting is private, so it's set the way the details panel does it
+		const FProperty* Setting = FindFProperty<FProperty>(UQuestlineGraph::StaticClass(), TEXT("ResettableReplay"));
+		*Setting->ContainerPtrToValuePtr<EResettableReplay>(F.Graph) = bResettable ? EResettableReplay::Enabled : EResettableReplay::Disabled;
+		Wire(F.First, F.Chapter);
+		Wire(F.Start, F.Opening);
+		const auto WithReached = [](auto* Node) { Node->OutcomeTag = FPlay::ReachedTag(); };
+		Wire(F.Opening, PlaceUnlabeled<UQuestlineNode_Exit>(F.Chapter->GetInnerGraph(), WithReached));
+		Wire(F.Chapter, PlaceUnlabeled<UQuestlineNode_Exit>(F.Root, WithReached));
+		const auto BuildRule = [](const UQuestlineNode_Entry* Start, const FGameplayTag& Rule)
+		{
+			Start->FindPin(TEXT("Entered"), EGPD_Output)->MakeLinkTo(
+				PrereqIn(PlaceUnlabeled<UQuestlineNode_PrerequisiteRuleEntry>(Start->GetGraph(), [&Rule](auto* Node) { Node->GroupTag = Rule; })));
+		};
+		BuildRule(Find<UQuestlineNode_Entry>(F.Root), QuestlineRule);
+		BuildRule(F.Start, ChapterRule);
+
+		FPlay Play;
+		if (!CompileToPlay(*this, F.Graph) || !Play.Start(*this, F.Graph)) return false;
+		const FString Questline = TEXT("QL_StartPin");
+		const FString Chapter = TEXT("QL_StartPin.Chapter");
+		TestTrue(*(Case + TEXT("started: the questline's rule is met")), Play.WorldState->HasFact(QuestlineRule));
+		TestFalse(*(Case + TEXT("started: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule));
+		Play.Finish(TEXT("QL_StartPin.First"));
+		TestTrue(*(Case + TEXT("after First: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule));
+
+		// Second is the only other thing running, so the questline ends when Chapter does
+		Play.Finish(TEXT("QL_StartPin.Second"));
+		Play.Finish(Chapter);
+		if (!TestFalse(*(Case + TEXT("Chapter is still Live after its first run")), Play.IsLive(Chapter))) return false;
+		if (!TestFalse(*(Case + TEXT("the questline is still Live after its first run")), Play.IsLive(Questline))) return false;
+		TestTrue(*(Case + TEXT("both have ended: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule));
+		TestTrue(*(Case + TEXT("both have ended: the questline's rule is met")), Play.WorldState->HasFact(QuestlineRule));
+
+		USimpleQuestBlueprintLibrary::ResetQuestRunState(Play.World.GetTestWorld(), Play.Quest(Questline));
+		TestEqual(*(Case + TEXT("the questline's last run is reset: its rule is met")), Play.WorldState->HasFact(QuestlineRule), !bResettable);
+		TestTrue(*(Case + TEXT("the questline's last run is reset: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule));
+
+		USimpleQuestBlueprintLibrary::StartQuestline(Play.World.GetTestWorld(), F.Graph);
+		TestTrue(*(Case + TEXT("started again: the questline's rule is met")), Play.WorldState->HasFact(QuestlineRule));
+		TestEqual(*(Case + TEXT("started again: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule), !bResettable);
+		Play.Finish(TEXT("QL_StartPin.First"), true);
+		TestTrue(*(Case + TEXT("second run, after First: Chapter's rule is met")), Play.WorldState->HasFact(ChapterRule));
 	}
 	return true;
 }

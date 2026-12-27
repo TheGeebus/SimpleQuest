@@ -423,8 +423,8 @@ protected:
 	virtual TArray<FGameplayTag> FindPlacementsOfAsset(FGameplayTag AssetIdentityTag) const;
 
 	/**
-	 * Clears what a quest's last run left: the fact for every path it has resolved through, Deactivated, and, for a Quest with Resettable
-	 * Replay on, which of its Start pins have fired. Its history stays. Does nothing while the quest is Live.
+	 * Clears what a quest's last run left: the fact for every path it has resolved through, Deactivated, and, for a Quest or questline with
+	 * Resettable Replay on, which of its Start pins have fired. Its history stays. Does nothing while the quest is Live.
 	 */
 	virtual void ResetQuestRunState(FGameplayTag QuestTag);
 	

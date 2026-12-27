@@ -160,11 +160,11 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Quest|State")
     bool HasEnteredWith(FGameplayTag QuestTag, FGameplayTag IncomingOutcomeTag) const;
 
-    /**
-     * Whether SourceTagName has led into this quest with the outcome, or with any outcome if IncomingOutcomeTag is empty. This is what a
-     * prerequisite on one of the quest's Start pins asks. Unlike HasEnteredWith, it forgets the last run when a quest with Resettable
-     * Replay on starts over.
-     */
+	/**
+	 * Whether SourceTagName has led into this quest with the outcome. With no source, whether anything has, and with an empty
+	 * IncomingOutcomeTag, whether it has with any outcome. This is what a prerequisite on one of the quest's Start pins asks. Unlike
+	 * HasEnteredWith, it forgets the last run when a quest with Resettable Replay on starts over.
+	 */
     bool HasEnteredFrom(FGameplayTag QuestTag, FName SourceTagName, FGameplayTag IncomingOutcomeTag) const;
 
     /** Convenience accessor: how many times this quest has been entered this session. */

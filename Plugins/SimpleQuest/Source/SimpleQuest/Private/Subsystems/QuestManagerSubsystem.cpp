@@ -853,9 +853,11 @@ void UQuestManagerSubsystem::ResetQuestRunState(FGameplayTag QuestTag)
     }
     if (FQuestLifecycleQuery::IsDeactivated(WorldState, QuestTag)) RemoveStateFactAcrossPerspectives(QuestTag, EQuestStateLeaf::Deactivated);
 
-    // A prerequisite on one of the Quest's Start pins goes by what has led into it, which is no fact, so forgetting it publishes no event.
+    // A prerequisite on a Start pin goes by what has led into the Quest or questline, which is no fact, so forgetting it publishes no event.
     const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
-    if (Node && Node->IsContainerNode() && Node->IsResettableReplay() && Registry->StartEntriesOver(Node->GetContextualTag())) RecheckPrerequisiteRules();
+    const UQuestlineGraph* Graph = Node ? nullptr : LiveGraphsByIdentity.FindRef(QuestTag).Get();
+    const bool bForgetsEntries = Node ? Node->IsContainerNode() && Node->IsResettableReplay() : Graph && Graph->IsCompiledResettableReplay();
+    if (bForgetsEntries && Registry->StartEntriesOver(Node ? Node->GetContextualTag() : QuestTag)) RecheckPrerequisiteRules();
 }
 
 TArray<UQuestNodeBase*> UQuestManagerSubsystem::GatherRegisteredNodes(const UQuestlineGraph* Graph) const

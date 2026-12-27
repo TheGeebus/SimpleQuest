@@ -396,6 +396,15 @@ event pins had fired since 0.8.1.
   prerequisite is met once the pin has fired. If the Quest has Resettable Replay
   on, starting it over makes the prerequisite wait for the pin again.
 
+- **A Quest that waits for Entered starts.** If you wired a Start node's Entered
+  pin into the Prerequisites of a Quest inside, and nothing else in there could
+  start first, that Quest never started. It was waiting for the Quest around it
+  to be Live, and a Quest isn't Live until something inside it is. Now Entered
+  works like the other Start pins: the prerequisite is met once the pin has
+  fired. That also means a prerequisite rule built on Entered stays met after
+  the Quest ends, where before it stopped being met. **Recompile any questline
+  that uses Entered as a prerequisite.**
+
 - **Refresh from Sources keeps your wires.** A Start node's pins are named after
   the nodes that lead into the Quest, so a pin's name can change. That happened
   when you renamed a source, when a second source with the same outcome came or

@@ -125,7 +125,7 @@ struct SIMPLEQUEST_API FPrerequisiteExpressionNode
 
 	/**
 	 * Type=Leaf_Entry only: the compiled tag of the quest a Start pin takes its signal from. The leaf is met once that quest has led into
-	 * LeafQuestTag. None in data compiled before this field existed, which any source meets, as it did then.
+	 * LeafQuestTag. None for Entered, which any source meets, and in data compiled before this field existed.
 	 */
 	UPROPERTY() FName LeafSource;
 

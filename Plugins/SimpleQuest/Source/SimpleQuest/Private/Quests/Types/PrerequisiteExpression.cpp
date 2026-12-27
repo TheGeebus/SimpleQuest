@@ -78,8 +78,8 @@ static void ValidatePrereqNodeAgainstContract(const FPrerequisiteExpressionNode&
 				(int32)Node.Type, Field);
 	};
 	CheckTag(RequiresTag(C.LeafQuestTag),   Node.LeafQuestTag.IsValid(),   TEXT("LeafQuestTag"));
-	// An entry leaf that names its source can take any outcome of it
-	CheckTag(RequiresTag(C.LeafOutcomeTag) && Node.LeafSource.IsNone(), Node.LeafOutcomeTag.IsValid(), TEXT("LeafOutcomeTag"));
+	// An entry leaf can take any outcome
+	CheckTag(RequiresTag(C.LeafOutcomeTag) && Node.Type != EPrerequisiteExpressionType::Leaf_Entry, Node.LeafOutcomeTag.IsValid(), TEXT("LeafOutcomeTag"));
 	CheckTag(C.LeafTag == EPrereqLeafFieldRole::FactChannel, Node.LeafTag.IsValid(), TEXT("LeafTag (fact channel)"));
 }
 #endif
@@ -88,7 +88,9 @@ static void ValidatePrereqNodeAgainstContract(const FPrerequisiteExpressionNode&
 static bool IsEntryLeafMet(const FPrerequisiteExpressionNode& Leaf, const UQuestStateSubsystem* StateSubsystem)
 {
 	if (!StateSubsystem) return false;
-	return Leaf.LeafSource.IsNone()
+
+	// Only data compiled before leaves had a source names an outcome alone. It goes by every run, as it did then.
+	return Leaf.LeafSource.IsNone() && Leaf.LeafOutcomeTag.IsValid()
 		? StateSubsystem->HasEnteredWith(Leaf.LeafQuestTag, Leaf.LeafOutcomeTag)
 		: StateSubsystem->HasEnteredFrom(Leaf.LeafQuestTag, Leaf.LeafSource, Leaf.LeafOutcomeTag);
 }

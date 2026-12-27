@@ -9,9 +9,12 @@
 #include "Graph/QuestlineGraphSchema.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Display/QuestDisplayData.h"
+#include "Nodes/QuestlineNode_Entry.h"
+#include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "Objectives/CountingQuestObjective.h"
 #include "Quests/QuestlineGraph.h"
+#include "Types/QuestPinRole.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -24,6 +27,51 @@ namespace QuestTestFixtures
 {
 	static const FString FixtureDisplayName = TEXT("Fixture Display Name");
 	static const FString FixtureDescription = TEXT("Fixture description text.");
+
+	/** The first node of a type in Graph. With a label, the content node that has it. */
+	template <typename TNode>
+	TNode* Find(const UEdGraph* Graph, const TCHAR* Label = nullptr)
+	{
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			const UQuestlineNode_ContentBase* Content = Cast<UQuestlineNode_ContentBase>(Node);
+			if (Label && (!Content || Content->NodeLabel.ToString() != Label)) continue;
+			if (TNode* Typed = Cast<TNode>(Node)) return Typed;
+		}
+		return nullptr;
+	}
+
+	/** A content node placed the way the editor places one, which gives it an identity and gives a Quest its inner graph. */
+	template <typename TNode>
+	TNode* Place(UEdGraph* Graph, const TCHAR* Label)
+	{
+		TNode* Node = NewObject<TNode>(Graph, NAME_None, RF_Transactional);
+		Node->CreateNewGuid();
+		Graph->AddNode(Node, false, false);
+		Node->PostPlacedNewNode();
+		Node->NodeLabel = FText::FromString(Label);
+		if (UQuestlineNode_Step* Step = Cast<UQuestlineNode_Step>(static_cast<UEdGraphNode*>(Node)))
+		{
+			Step->ObjectiveClass = UCountingQuestObjective::StaticClass();   // a Step without one doesn't compile
+		}
+		Node->AllocateDefaultPins();
+		return Node;
+	}
+
+	inline void Wire(const UQuestlineNodeBase* From, const UQuestlineNodeBase* To)
+	{
+		From->GetPinByRole(EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(To->GetPinByRole(EQuestPinRole::ExecIn));
+	}
+
+	/** Runs Refresh from Sources on a Quest's Entry node, and wires each pin it adds to Target. */
+	inline void StartFromEachSource(const UQuestlineNode_Quest* Quest, const UQuestlineNode_ContentBase* Target)
+	{
+		UQuestlineNode_Entry* Entry = Find<UQuestlineNode_Entry>(Quest->GetInnerGraph());
+		Entry->ImportOutcomePinsFromParent();
+		TArray<UEdGraphPin*> SignalPins;
+		Entry->GetPinsByRole(EQuestPinRole::NamedOutcomeOut, SignalPins);
+		for (UEdGraphPin* Pin : SignalPins) { Pin->MakeLinkTo(Target->GetPinByRole(EQuestPinRole::ExecIn)); }
+	}
 
 	/**
 	 * A questline built from nothing, in a real but never-saved package.
@@ -70,14 +118,16 @@ namespace QuestTestFixtures
 		    the same route an asset deletion takes: the module diffs against the previous registration and removes the rest. */
 		~FCompileFixture()
 		{
-			if (Package)
-			{
-				ISimpleQuestEditorModule::Get().RegisterCompiledTags(Package->GetName(), TArray<FName>());
-			}
-			if (Graph)
-			{
-				Graph->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty);
-			}
+			Discard(Graph);
+			for (UQuestlineGraph* Copy : Duplicates) { Discard(Copy); }
+		}
+
+		/** Duplicates the questline into a package of its own, as the Content Browser does. The copy goes when the fixture does. */
+		UQuestlineGraph* Duplicate(const TCHAR* PackageName, const TCHAR* AssetName)
+		{
+			UQuestlineGraph* Copy = DuplicateObject<UQuestlineGraph>(Graph, CreatePackage(PackageName), AssetName);
+			if (Copy) { Duplicates.Add(Copy); }
+			return Copy;
 		}
 
 		void AddStep(const TCHAR* Label)
@@ -100,6 +150,16 @@ namespace QuestTestFixtures
 		}
 
 		bool IsValid() const { return Graph != nullptr && Package != nullptr; }
+
+	private:
+		TArray<UQuestlineGraph*> Duplicates;
+
+		static void Discard(UQuestlineGraph* Questline)
+		{
+			if (!Questline) return;
+			ISimpleQuestEditorModule::Get().RegisterCompiledTags(Questline->GetPackage()->GetName(), TArray<FName>());
+			Questline->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty);
+		}
 	};
 }
 

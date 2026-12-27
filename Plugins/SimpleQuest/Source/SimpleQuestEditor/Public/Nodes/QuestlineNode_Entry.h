@@ -36,10 +36,14 @@ public:
 	bool bShowDeactivationPins = false;
 
 	/**
-	 * Surgically adds/removes outcome output pins to match IncomingSignals (exposed specs only) without disturbing
-	 * existing wiring.
+	 * Makes the outcome pins match IncomingSignals (exposed specs only). Pass what GetSignalPinNames returned before IncomingSignals
+	 * changed: a pin that has another name now is renamed, so it keeps its wires. Without it, a pin is only known by its name.
 	 */
-	void RefreshOutcomePins();
+	void RefreshOutcomePins(const TArray<FName>& PreviousNames = {});
+
+	/** The name of each signal's pin, in the order of IncomingSignals. None for a signal without one. */
+	TArray<FName> GetSignalPinNames() const;
+
 	virtual void RefreshPinsFromData() override { Super::RefreshPinsFromData(); SyncDeactivationPin(); RefreshOutcomePins(); }
 
 	/**
@@ -48,6 +52,7 @@ public:
 	 */
 	static FName BuildDisambiguatedPinName(const FIncomingSignalPinSpec& Spec, const TArray<FIncomingSignalPinSpec>& AllSpecs);
 
+	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 
@@ -58,6 +63,9 @@ public:
 	 */
 	void ImportOutcomePinsFromParent();
 
+	/** The signals that are wired into this graph from its parent graphs right now, whether or not this node has a pin for them. */
+	TArray<FIncomingSignalPinSpec> FindSignalsWiredIn() const;
+
 	/**
 	 * Points each incoming signal whose source was copied together with this Entry at the copy, and leaves the rest alone. Pins
 	 * keep their wires. CopyByOriginal finds a copied node by the QuestGuid of the node it was copied from.
@@ -65,6 +73,9 @@ public:
 	void FollowCopiedSources(const TMap<FGuid, const UQuestlineNode_ContentBase*>& CopyByOriginal);
 
 private:
+	/** The pin names from just before an edit in the details panel, so PostEditChangeProperty can rename pins instead of replacing them. */
+	TArray<FName> PinNamesBeforeEdit;
+
 	/** Makes the Deactivated pin follow bShowDeactivationPins; turned off, it's removed if unwired and kept as a stale pin if wired. */
 	void SyncDeactivationPin();
 	

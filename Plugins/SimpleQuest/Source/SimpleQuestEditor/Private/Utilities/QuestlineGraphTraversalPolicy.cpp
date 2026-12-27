@@ -13,6 +13,7 @@
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Quests/QuestlineGraph.h"
 #include "Types/QuestPinRole.h"
+#include "Utilities/SimpleQuestEditorUtils.h"
 
 
 // -------------------------------------------------------------------------------------------------
@@ -414,7 +415,9 @@ void FQuestlineGraphTraversalPolicy::CollectEntryReachingSources(const UEdGraph*
             if (!OtherAsset || OtherAsset == QuestlineAsset || !OtherAsset->QuestlineEdGraph)
                 continue;
 
-            for (const UEdGraphNode* Node : OtherAsset->QuestlineEdGraph->Nodes)
+            TArray<UEdGraphNode*> AllNodes;
+            FSimpleQuestEditorUtilities::CollectAllNodesRecursive(OtherAsset->QuestlineEdGraph, AllNodes);
+            for (const UEdGraphNode* Node : AllNodes)
             {
                 const UQuestlineNode_LinkedQuestline* LinkedNode =
                     Cast<UQuestlineNode_LinkedQuestline>(Node);

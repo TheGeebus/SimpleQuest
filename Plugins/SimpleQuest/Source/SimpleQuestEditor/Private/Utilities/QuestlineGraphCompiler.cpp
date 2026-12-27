@@ -1920,6 +1920,7 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 		if (OutEntryTagsByPath)
 		{
 			const UQuestlineGraph* ChildAsset = FQuestlineGraphTraversalPolicy::ResolveContainingAsset(Graph);
+			TArray<const FIncomingSignalPinSpec*> WiredSignals;
 			for (const FIncomingSignalPinSpec& Spec : EntryNode->IncomingSignals)
 			{
 				if (!Spec.bExposed) continue;
@@ -1956,6 +1957,8 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 					continue;
 				}
 
+				if (SpecPin->LinkedTo.Num() > 0) { WiredSignals.Add(&Spec); }
+
 				TArray<FName> DestTags;
 				ResolvePinToTags(SpecPin, TagPrefix, BoundaryCompletionsByPath, VisitedAssetPaths, DestTags, UnusedBoundaryCompletions);
 
@@ -1977,10 +1980,50 @@ TArray<FName> FQuestlineGraphCompiler::ResolveEntryTags(
 					DirectReachesByDest.FindOrAdd(DestTag).Add(FSourcePathKey{ SourceFilter, Spec.Outcome.GetTagName() });
 				}
 			}
+			WarnIfStartNodeIsOutOfDate(EntryNode, WiredSignals, TagPrefix, VisitedAssetPaths);
 		}
 		break;
 	}
 	return EntryTags;
+}
+
+void FQuestlineGraphCompiler::WarnIfStartNodeIsOutOfDate(
+	const UQuestlineNode_Entry* StartNode,
+	const TArray<const FIncomingSignalPinSpec*>& WiredSignals,
+	const FString& TagPrefix,
+	const TArray<FString>& VisitedAssetPaths)
+{
+	// Without a wired pin of its own, no source makes a difference in here
+	if (WiredSignals.IsEmpty()) return;
+
+	// Until the asset registry has found every questline, one that links this graph can be missing from the answer
+	if (IAssetRegistry::GetChecked().IsLoadingAssets()) return;
+
+	const TArray<FIncomingSignalPinSpec> WiredIn = StartNode->FindSignalsWiredIn();
+	FString Problems;
+	for (const FIncomingSignalPinSpec* Signal : WiredSignals)
+	{
+		if (WiredIn.ContainsByPredicate([Signal](const FIncomingSignalPinSpec& Source) { return Signal->CanFireFrom(Source); })) continue;
+		Problems += FString::Printf(TEXT(" Pin '%s' never fires, because its source isn't wired in any more."),
+			*UQuestlineNode_Entry::BuildDisambiguatedPinName(*Signal, StartNode->IncomingSignals).ToString());
+	}
+
+	// A source without a pin is fine when the Entered pin starts something, or when its pin was left unwired or hidden on purpose. One
+	// that's wired in from a questline outside this compile is that questline's to report.
+	const UEdGraphPin* EnteredPin = StartNode->GetPinByRole(EQuestPinRole::AnyOutcomeOut);
+	if (!EnteredPin || EnteredPin->LinkedTo.IsEmpty())
+	{
+		for (const FIncomingSignalPinSpec& Source : WiredIn)
+		{
+			if (!Source.ParentAsset.IsNull() && !VisitedAssetPaths.Contains(Source.ParentAsset.ToString())) continue;
+			if (StartNode->IncomingSignals.ContainsByPredicate([&Source](const FIncomingSignalPinSpec& Signal) { return Signal.CanFireFrom(Source); })) continue;
+			Problems += FString::Printf(TEXT(" '%s' is wired in but has no pin, so nothing starts from it."), *Source.CachedSourceLabel);
+		}
+	}
+	if (Problems.IsEmpty()) return;
+
+	AddWarning(FString::Printf(TEXT("[%s] The Start node is out of date.%s Select the node, click Refresh from Sources, and check its wires."),
+		*TagPrefix, *Problems), StartNode);
 }
 
 void FQuestlineGraphCompiler::DetectAndRecordTagRenames(UQuestlineGraph* InGraph, const TMap<FGuid, FName>& OldTagsByGuid)

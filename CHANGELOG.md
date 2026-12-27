@@ -371,6 +371,28 @@ event pins had fired since 0.8.1.
 
 ### Fixes
 
+- **Messages about stale tags name the right menu.** Six log warnings and one
+  validation message sent you to Window > Developer Tools > Debug for the
+  Stale Quest Tags panel. That was the Unreal Engine 4 path. The panel is
+  under Tools > Debug, and the messages say so now.
+
+- **Refresh from Sources keeps your wires.** A Start node's pins are named after
+  the nodes that lead into the Quest, so a pin's name can change. That happened
+  when you renamed a source, when a second source with the same outcome came or
+  went, or when you ticked or cleared a source's checkbox. Each time, you got a
+  new pin with no wire, and the wire stayed on a stale one. Now the pin is
+  renamed and keeps its wire.
+
+- **The compiler warns when a Start node is out of date.** If you wired a Quest
+  or a Linked Questline to a different source and didn't click Refresh from
+  Sources on the Start node inside, its pins went on waiting for the old source.
+  Nothing started, and nothing told you why. Now a warning names the pin and the
+  source.
+
+- **Refresh from Sources finds a Linked Questline node inside a Quest.** Before,
+  it only looked at the top level of each questline, so the sources of a node
+  inside a Quest were missing from the linked questline's Start node.
+
 - **Quests copied together with the node that starts them work.** If you copied
   a Quest along with the Step that leads into it and pasted both, the pasted
   Quest still waited for the original Step, so it never started. The compiler
@@ -729,6 +751,11 @@ event pins had fired since 0.8.1.
   plugin is now covered if it saves its settings under the panel's key.
 
 ### Documentation
+
+- **The Facts Panel and Stale Quest Tags are under Tools > Debug.** The
+  walkthrough, Building your first progression, and CONTRIBUTING gave the
+  Unreal Engine 4 path, Window > Developer Tools. Session Frontend is under
+  Tools too.
 
 - **Saving and loading has a section of its own.** It's in Building your first
   progression, and says which nodes to use, when you can save, and what a save

@@ -84,6 +84,9 @@ public:
 	 */
 	static void NotifyGraphAndDescendants(UEdGraph* Graph);
 
+	/** Adds every node in a graph to OutNodes, and every node in the graphs inside its Quests. */
+	static void CollectAllNodesRecursive(const UEdGraph* Graph, TArray<UEdGraphNode*>& OutNodes);
+
 	/**
 	 * Pastes copied nodes into a graph. A Quest that was copied together with the node that starts it is started by the pasted
 	 * node. One that was copied without it still names the original as its source.

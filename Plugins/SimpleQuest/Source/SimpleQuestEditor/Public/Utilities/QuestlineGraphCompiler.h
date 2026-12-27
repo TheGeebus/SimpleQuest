@@ -17,6 +17,7 @@ struct FQuestEntryRouteList;
 
 class UQuestlineGraph;
 class UQuestlineNode_ContentBase;
+class UQuestlineNode_Entry;
 class UQuestlineNode_UtilityBase;
 class UQuestNodeBase;
 class UQuestRewardBase;
@@ -424,6 +425,18 @@ private:
 		const TMap<FName, TArray<FQuestBoundaryCompletion>>& BoundaryCompletionsByPath,
 		TArray<FString>& VisitedAssetPaths,
 		TMap<FName, FQuestEntryRouteList>* OutEntryTagsByPath);
+
+	/**
+	 * Warns when a Start node and the wires into its graph have come apart: one of its pins can't fire, because its source isn't wired in
+	 * any more, or a source is wired in that it has no pin for. Either way the graph can start with nothing in it running.
+	 *
+	 * @param WiredSignals   The node's signals whose pins start something, as entries of its IncomingSignals.
+	 */
+	void WarnIfStartNodeIsOutOfDate(
+		const UQuestlineNode_Entry* StartNode,
+		const TArray<const FIncomingSignalPinSpec*>& WiredSignals,
+		const FString& TagPrefix,
+		const TArray<FString>& VisitedAssetPaths);
 
 	/** GUID-bridge rename detection: chain-collapse existing ledger, add new renames, prune identities. */
 	void DetectAndRecordTagRenames(UQuestlineGraph* InGraph, const TMap<FGuid, FName>& OldTagsByGuid);

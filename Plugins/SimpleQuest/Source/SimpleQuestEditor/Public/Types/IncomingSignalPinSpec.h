@@ -32,7 +32,7 @@ struct SIMPLEQUESTEDITOR_API FIncomingSignalPinSpec
 	FSoftObjectPath ParentAsset;
 
 	/**
-	 * Persistent GUID of the specific source content node whose outcome this spec represents. Must be valid —
+	 * Persistent GUID of the specific source content node whose outcome this spec represents. Must be valid -
 	 * unqualified specs are invalid state.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Incoming Signal")
@@ -51,8 +51,24 @@ struct SIMPLEQUESTEDITOR_API FIncomingSignalPinSpec
 
 	/**
 	 * When true, generate a corresponding output pin on the Entry node. Designer toggle via the details panel.
-	 * Defaults to false so imports are non-destructive — the designer opts in.
+	 * Defaults to false so imports are non-destructive - the designer opts in.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Incoming Signal")
 	bool bExposed = false;
+
+	/** True if Other is the same outcome of the same source. */
+	bool IsSameSignal(const FIncomingSignalPinSpec& Other) const
+	{
+		return SourceNodeGuid == Other.SourceNodeGuid && Outcome == Other.Outcome && ParentAsset == Other.ParentAsset;
+	}
+
+	/**
+	 * True if this signal's pin can fire when Source is wired in. A wire from Any Outcome carries every outcome, and a pin for any outcome
+	 * takes each of them.
+	 */
+	bool CanFireFrom(const FIncomingSignalPinSpec& Source) const
+	{
+		return SourceNodeGuid == Source.SourceNodeGuid && (!Outcome.IsValid() || !Source.Outcome.IsValid() || Outcome == Source.Outcome);
+	}
 };
+

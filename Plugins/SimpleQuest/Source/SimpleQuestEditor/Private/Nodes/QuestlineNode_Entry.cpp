@@ -90,13 +90,8 @@ void UQuestlineNode_Entry::AllocateDefaultPins()
 	 * One pin per exposed spec. Specific-outcome specs have valid Outcome; any-outcome-from-source specs have invalid Outcome
 	 * but valid SourceNodeGuid. Both valid states generate pins — only drop specs with invalid source identity.
 	 */
-	TArray<FName> OutcomeNames;
-	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
-	{
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		OutcomeNames.Add(BuildDisambiguatedPinName(Spec, IncomingSignals));
-	}
+	TArray<FName> OutcomeNames = GetSignalPinNames();
+	OutcomeNames.Remove(NAME_None);
 	FSimpleQuestEditorUtilities::SortPinNamesAlphabetical(OutcomeNames);
 	for (const FName& Name : OutcomeNames)
 	{
@@ -160,15 +155,42 @@ void UQuestlineNode_Entry::PostLoad()
 	RefreshOutcomePins();
 }
 
-void UQuestlineNode_Entry::RefreshOutcomePins()
+TArray<FName> UQuestlineNode_Entry::GetSignalPinNames() const
 {
-	TArray<FName> DesiredNames;
+	TArray<FName> Names;
 	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
 	{
-		if (!Spec.bExposed) continue;
-		if (!Spec.SourceNodeGuid.IsValid()) continue;
-		DesiredNames.Add(BuildDisambiguatedPinName(Spec, IncomingSignals));
+		Names.Add(Spec.bExposed && Spec.SourceNodeGuid.IsValid() ? BuildDisambiguatedPinName(Spec, IncomingSignals) : NAME_None);
 	}
+	return Names;
+}
+
+void UQuestlineNode_Entry::RefreshOutcomePins(const TArray<FName>& PreviousNames)
+{
+	const TArray<FName> Names = GetSignalPinNames();
+
+	// Every signal's pin is found before any is renamed, because a signal can take over the name another one had
+	TArray<UEdGraphPin*> SignalPins;
+	for (int32 i = 0; i < Names.Num(); ++i)
+	{
+		const bool bHadPin = !Names[i].IsNone() && PreviousNames.IsValidIndex(i) && !PreviousNames[i].IsNone();
+		SignalPins.Add(bHadPin ? FindPin(PreviousNames[i], EGPD_Output) : nullptr);
+	}
+	for (int32 i = 0; i < Names.Num(); ++i)
+	{
+		if (!SignalPins[i] || SignalPins[i]->PinName == Names[i]) continue;
+
+		// The pin of a signal that's gone can still have the name. It's about to go stale, so it's the one that gives way.
+		UEdGraphPin* Leftover = FindPin(Names[i], EGPD_Output);
+		if (Leftover && !SignalPins.Contains(Leftover)) { Leftover->PinName = CreateUniquePinName(Names[i]); }
+
+		UE_LOG(LogSimpleQuest, Verbose, TEXT("Start node '%s': pin '%s' is now '%s', with the same wires."),
+			*GetPathName(), *SignalPins[i]->PinName.ToString(), *Names[i].ToString());
+		SignalPins[i]->PinName = Names[i];
+	}
+
+	TArray<FName> DesiredNames = Names;
+	DesiredNames.Remove(NAME_None);
 	FSimpleQuestEditorUtilities::SortPinNamesAlphabetical(DesiredNames);
 	SyncPinsByCategory(EGPD_Output, TEXT("QuestOutcome"), DesiredNames, {});
 }
@@ -178,6 +200,12 @@ void UQuestlineNode_Entry::SyncDeactivationPin()
 	// SyncPinsByCategory records the node for undo and redraws the graph, both only when the pin actually changes
 	const TArray<FName> DeactivatedOut = bShowDeactivationPins ? TArray<FName>{ TEXT("Deactivated") } : TArray<FName>();
 	SyncPinsByCategory(EGPD_Output, TEXT("QuestDeactivated"), DeactivatedOut);
+}
+
+void UQuestlineNode_Entry::PreEditChange(FProperty* PropertyAboutToChange)
+{
+	Super::PreEditChange(PropertyAboutToChange);
+	PinNamesBeforeEdit = GetSignalPinNames();
 }
 
 void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
@@ -190,7 +218,7 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 	
 	if (MemberName == GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, IncomingSignals))
 	{
-		RefreshOutcomePins();
+		RefreshOutcomePins(PinNamesBeforeEdit);
 	}
 	
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, bShowDeactivationPins))
@@ -259,9 +287,10 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 	);
 }
 
-void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
+TArray<FIncomingSignalPinSpec> UQuestlineNode_Entry::FindSignalsWiredIn() const
 {
-	if (!GetGraph()) return;
+	TArray<FIncomingSignalPinSpec> Signals;
+	if (!GetGraph()) return Signals;
 
 	/**
 	 * Determine our own asset so we can mark cross-asset sources. ParentAsset on a spec stays empty when the source
@@ -274,21 +303,6 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 	TSet<FQuestEffectiveSource> ReachingSources;
 	TraversalPolicy.CollectEntryReachingSources(GetGraph(), ReachingSources);
 
-	// Each routed outcome pin maps to one qualified target — the data we want reflected in a spec.
-	struct FQualifiedTarget
-	{
-		FGuid SourceNodeGuid;
-		FGameplayTag Outcome;
-		FSoftObjectPath ParentAsset;
-		FString SourceLabel;
-
-		bool MatchesIdentity(const FIncomingSignalPinSpec& Spec) const
-		{
-			return Spec.SourceNodeGuid == SourceNodeGuid && Spec.Outcome == Outcome && Spec.ParentAsset == ParentAsset;
-		}
-	};
-
-	TArray<FQualifiedTarget> Targets;
 	for (const FQuestEffectiveSource& Source : ReachingSources)
 	{
 		if (!Source.Pin) continue;
@@ -320,39 +334,39 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 		const FGuid SourceGuid = ContentNode->QuestGuid;
 		if (!SourceGuid.IsValid()) continue;
 
-		FQualifiedTarget Target;
-		Target.SourceNodeGuid = SourceGuid;
-		Target.Outcome = Outcome;
-		Target.ParentAsset = (Source.Asset && Source.Asset != OwnAsset) ? FSoftObjectPath(Source.Asset) : FSoftObjectPath();
-		Target.SourceLabel = ContentNode->NodeLabel.ToString();
-		Targets.Add(Target);
+		FIncomingSignalPinSpec& Signal = Signals.Emplace_GetRef();
+		Signal.SourceNodeGuid = SourceGuid;
+		Signal.Outcome = Outcome;
+		Signal.ParentAsset = (Source.Asset && Source.Asset != OwnAsset) ? FSoftObjectPath(Source.Asset) : FSoftObjectPath();
+		Signal.CachedSourceLabel = ContentNode->NodeLabel.ToString();
 	}
+	return Signals;
+}
+
+void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
+{
+	const TArray<FIncomingSignalPinSpec> Targets = FindSignalsWiredIn();
 
 	// Decide per-target action: re-enable existing, refresh label on existing, or append new.
 	TArray<int32> IndicesToReEnable;
 	TArray<int32> IndicesToRefreshLabel;
-	TArray<FQualifiedTarget> SpecsToAdd;
-	for (const FQualifiedTarget& Target : Targets)
+	TArray<FIncomingSignalPinSpec> SpecsToAdd;
+	for (const FIncomingSignalPinSpec& Target : Targets)
 	{
-		int32 MatchIndex = INDEX_NONE;
-		for (int32 i = 0; i < IncomingSignals.Num(); ++i)
-		{
-			if (Target.MatchesIdentity(IncomingSignals[i])) { MatchIndex = i; break; }
-		}
-
+		const int32 MatchIndex = IncomingSignals.IndexOfByPredicate([&Target](const FIncomingSignalPinSpec& Spec) { return Spec.IsSameSignal(Target); });
 		if (MatchIndex == INDEX_NONE) { SpecsToAdd.Add(Target); continue; }
 
 		if (!IncomingSignals[MatchIndex].bExposed) IndicesToReEnable.Add(MatchIndex);
-		if (IncomingSignals[MatchIndex].CachedSourceLabel != Target.SourceLabel) IndicesToRefreshLabel.Add(MatchIndex);
+		if (IncomingSignals[MatchIndex].CachedSourceLabel != Target.CachedSourceLabel) IndicesToRefreshLabel.Add(MatchIndex);
 	}
 
-	// Stale pruning: exposed specs whose identity triple no longer appears in Targets.
+	// Stale pruning: exposed specs that are no longer wired in.
 	TArray<int32> StaleIndices;
 	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
 	{
 		const FIncomingSignalPinSpec& Spec = IncomingSignals[i];
 		if (!Spec.bExposed) continue;
-		if (!Targets.ContainsByPredicate([&Spec](const FQualifiedTarget& T) { return T.MatchesIdentity(Spec); })) StaleIndices.Add(i);
+		if (!Targets.ContainsByPredicate([&Spec](const FIncomingSignalPinSpec& Target) { return Target.IsSameSignal(Spec); })) StaleIndices.Add(i);
 	}
 
 	const bool bWouldImport       = SpecsToAdd.Num() > 0 || IndicesToReEnable.Num() > 0;
@@ -369,31 +383,26 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ImportOutcomePins_Undo", "Import Outcome Pins"));
 	Modify();
+	const TArray<FName> PreviousNames = GetSignalPinNames();
 
 	for (int32 i = StaleIndices.Num() - 1; i >= 0; --i) IncomingSignals[StaleIndices[i]].bExposed = false;
 	for (int32 Index : IndicesToReEnable) IncomingSignals[Index].bExposed = true;
 	for (int32 Index : IndicesToRefreshLabel)
 	{
 		// Refresh label from the matching target.
-		for (const FQualifiedTarget& Target : Targets)
+		for (const FIncomingSignalPinSpec& Target : Targets)
 		{
-			if (Target.MatchesIdentity(IncomingSignals[Index])) { IncomingSignals[Index].CachedSourceLabel = Target.SourceLabel; break; }
+			if (Target.IsSameSignal(IncomingSignals[Index])) { IncomingSignals[Index].CachedSourceLabel = Target.CachedSourceLabel; break; }
 		}
 	}
-	for (const FQualifiedTarget& Target : SpecsToAdd)
+	for (const FIncomingSignalPinSpec& Target : SpecsToAdd)
 	{
-		FIncomingSignalPinSpec Spec;
-		Spec.SourceNodeGuid = Target.SourceNodeGuid;
-		Spec.Outcome = Target.Outcome;
-		Spec.ParentAsset = Target.ParentAsset;
-		Spec.CachedSourceLabel = Target.SourceLabel;
-		Spec.bExposed = true;
-		IncomingSignals.Add(Spec);
+		IncomingSignals.Add_GetRef(Target).bExposed = true;
 	}
 
 	const int32 ImportedCount = SpecsToAdd.Num() + IndicesToReEnable.Num();
 
-	if (ImportedCount > 0 || StaleIndices.Num() > 0 || IndicesToRefreshLabel.Num() > 0) RefreshOutcomePins();
+	if (ImportedCount > 0 || StaleIndices.Num() > 0 || IndicesToRefreshLabel.Num() > 0) RefreshOutcomePins(PreviousNames);
 
 	// Four-way toast matrix. Label-refresh alone falls through to a dedicated message.
 	if (ImportedCount > 0 && StaleIndices.Num() > 0)
@@ -436,14 +445,7 @@ void UQuestlineNode_Entry::FollowCopiedSources(const TMap<FGuid, const UQuestlin
 	if (!IncomingSignals.ContainsByPredicate(WasCopied)) return;
 
 	Modify();
-
-	// A copy can have a new label, and some pins carry their source's label in their name. Those pins are found by their old names
-	// first and renamed after, because replacing a pin would drop its wires.
-	TArray<UEdGraphPin*> SignalPins;
-	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
-	{
-		SignalPins.Add(Spec.bExposed ? FindPin(BuildDisambiguatedPinName(Spec, IncomingSignals), EGPD_Output) : nullptr);
-	}
+	const TArray<FName> PreviousNames = GetSignalPinNames();
 
 	int32 FollowedCount = 0;
 	for (FIncomingSignalPinSpec& Spec : IncomingSignals)
@@ -456,11 +458,8 @@ void UQuestlineNode_Entry::FollowCopiedSources(const TMap<FGuid, const UQuestlin
 		}
 	}
 
-	for (int32 i = 0; i < IncomingSignals.Num(); ++i)
-	{
-		if (SignalPins[i]) SignalPins[i]->PinName = BuildDisambiguatedPinName(IncomingSignals[i], IncomingSignals);
-	}
-	RefreshOutcomePins();
+	// A copy can have a new label, and some pins carry their source's label in their name
+	RefreshOutcomePins(PreviousNames);
 
 	UE_LOG(LogSimpleQuest, Verbose, TEXT("Entry node '%s': %d of %d incoming signal(s) now come from the copied source."),
 		*GetPathName(), FollowedCount, IncomingSignals.Num());
@@ -501,8 +500,9 @@ void UQuestlineNode_Entry::RemoveIncomingPinByName(FName PinName)
 
 	if (MatchIndex != INDEX_NONE)
 	{
+		const TArray<FName> PreviousNames = GetSignalPinNames();
 		IncomingSignals[MatchIndex].bExposed = false;
-		RefreshOutcomePins();
+		RefreshOutcomePins(PreviousNames);
 	}
 	else
 	{
@@ -541,8 +541,9 @@ void UQuestlineNode_Entry::ClearUnusedIncomingPins()
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ClearUnusedIncomingPins_Undo", "Clear Unused Incoming Pins"));
 	Modify();
+	const TArray<FName> PreviousNames = GetSignalPinNames();
 	for (int32 Index : UnusedIndices) IncomingSignals[Index].bExposed = false;
-	RefreshOutcomePins();
+	RefreshOutcomePins(PreviousNames);
 
 	if (UEdGraph* Graph = GetGraph()) Graph->NotifyGraphChanged();
 

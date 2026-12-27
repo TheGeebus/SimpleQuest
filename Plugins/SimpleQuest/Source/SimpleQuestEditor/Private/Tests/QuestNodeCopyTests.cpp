@@ -25,59 +25,16 @@
 
 namespace QuestNodeCopyTest
 {
+	using namespace QuestTestFixtures;
+
 	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
-
-	/** The first node of a type in Graph. With a label, the content node that has it. */
-	template <typename TNode>
-	TNode* Find(const UEdGraph* Graph, const TCHAR* Label = nullptr)
-	{
-		for (UEdGraphNode* Node : Graph->Nodes)
-		{
-			const UQuestlineNode_ContentBase* Content = Cast<UQuestlineNode_ContentBase>(Node);
-			if (Label && (!Content || Content->NodeLabel.ToString() != Label)) continue;
-			if (TNode* Typed = Cast<TNode>(Node)) return Typed;
-		}
-		return nullptr;
-	}
-
-	/** A content node placed the way the editor places one, which gives it an identity and gives a Quest its inner graph. */
-	template <typename TNode>
-	TNode* Place(UEdGraph* Graph, const TCHAR* Label)
-	{
-		TNode* Node = NewObject<TNode>(Graph, NAME_None, RF_Transactional);
-		Node->CreateNewGuid();
-		Graph->AddNode(Node, false, false);
-		Node->PostPlacedNewNode();
-		Node->NodeLabel = FText::FromString(Label);
-		if (UQuestlineNode_Step* Step = Cast<UQuestlineNode_Step>(static_cast<UEdGraphNode*>(Node)))
-		{
-			Step->ObjectiveClass = UCountingQuestObjective::StaticClass();   // a Step without one doesn't compile
-		}
-		Node->AllocateDefaultPins();
-		return Node;
-	}
-
-	void Wire(const UQuestlineNodeBase* From, const UQuestlineNodeBase* To)
-	{
-		From->GetPinByRole(EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(To->GetPinByRole(EQuestPinRole::ExecIn));
-	}
-
-	/** Runs Refresh from Sources on a Quest's Entry node, and wires each pin it adds to Target. */
-	void StartFromEachSource(const UQuestlineNode_Quest* Quest, const UQuestlineNode_ContentBase* Target)
-	{
-		UQuestlineNode_Entry* Entry = Find<UQuestlineNode_Entry>(Quest->GetInnerGraph());
-		Entry->ImportOutcomePinsFromParent();
-		TArray<UEdGraphPin*> SignalPins;
-		Entry->GetPinsByRole(EQuestPinRole::NamedOutcomeOut, SignalPins);
-		for (UEdGraphPin* Pin : SignalPins) { Pin->MakeLinkTo(Target->GetPinByRole(EQuestPinRole::ExecIn)); }
-	}
 
 	/**
 	 * The Steps First and Second both start the Quest Chapter. In Chapter, each of them has a pin of its own on the Entry node, and
 	 * both pins start the Step Opening. Opening starts the Quest Nested, whose Entry node has a pin for Opening that starts the Step
 	 * Deep. Chapter's Entry node also keeps a signal from another questline, which no copy should ever touch.
 	 */
-	struct FCopyFixture : QuestTestFixtures::FCompileFixture
+	struct FCopyFixture : FCompileFixture
 	{
 		UEdGraph* Root = nullptr;
 		UQuestlineNode_Step* First = nullptr;
@@ -184,6 +141,9 @@ bool FQuestNodeCopy_PastedWithItsSource::RunTest(const FString& Parameters)
 	using namespace QuestNodeCopyTest;
 	if (!GEditor || !GEditor->Trans) { AddError(TEXT("No editor transaction buffer, so this test can't check undo and redo")); return false; }
 
+	// The copy isn't wired to Second, so the compiler says that its pin for Second can't fire
+	AddExpectedMessagePlain(TEXT("The Start node is out of date."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
 	FCopyFixture F(TEXT("/Temp/QuestCopyPair"));
 	const FString TransactionTitle = TEXT("Paste a Quest and its source (test)");
 	UQuestlineNode_Quest* Pasted = nullptr;
@@ -227,6 +187,9 @@ bool FQuestNodeCopy_PastedAlone::RunTest(const FString& Parameters)
 {
 	using namespace QuestNodeCopyTest;
 
+	// Nothing is wired into the copy, so the compiler says that its pins can't fire
+	AddExpectedMessagePlain(TEXT("The Start node is out of date."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
 	FCopyFixture F(TEXT("/Temp/QuestCopyAlone"));
 	const UQuestlineNode_Quest* Pasted = CopyAndPaste(F.Root, { F.Chapter });
 	if (!TestNotNull(TEXT("the pasted Chapter"), Pasted)) return false;
@@ -252,9 +215,8 @@ bool FQuestNodeCopy_DuplicatedQuestline::RunTest(const FString& Parameters)
 	using namespace QuestNodeCopyTest;
 
 	FCopyFixture F(TEXT("/Temp/QuestCopyAsset"));
-	UQuestlineGraph* Copy = DuplicateObject<UQuestlineGraph>(F.Graph, CreatePackage(TEXT("/Temp/QuestCopyAssetDuplicate")), TEXT("QL_CompileFixtureCopy"));
+	UQuestlineGraph* Copy = F.Duplicate(TEXT("/Temp/QuestCopyAssetDuplicate"), TEXT("QL_CompileFixtureCopy"));
 	if (!TestNotNull(TEXT("the duplicated questline"), Copy)) return false;
-	Copy->ClearFlags(RF_Standalone);
 
 	const UQuestlineNode_Step* First = Find<UQuestlineNode_Step>(Copy->QuestlineEdGraph, TEXT("First"));
 	const UQuestlineNode_Step* Second = Find<UQuestlineNode_Step>(Copy->QuestlineEdGraph, TEXT("Second"));

@@ -2039,19 +2039,18 @@ namespace
 		}
 		return Msg;
 	}
+}
 
-	/** Recursively collects every UEdGraphNode reachable from this graph - through Quest inner graphs, etc. */
-	void CollectAllNodesRecursive(const UEdGraph* Graph, TArray<UEdGraphNode*>& OutNodes)
+void FSimpleQuestEditorUtilities::CollectAllNodesRecursive(const UEdGraph* Graph, TArray<UEdGraphNode*>& OutNodes)
+{
+	if (!Graph) return;
+	for (UEdGraphNode* Node : Graph->Nodes)
 	{
-		if (!Graph) return;
-		for (UEdGraphNode* Node : Graph->Nodes)
+		if (!Node) continue;
+		OutNodes.Add(Node);
+		if (const UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Node))
 		{
-			if (!Node) continue;
-			OutNodes.Add(Node);
-			if (const UQuestlineNode_Quest* QuestNode = Cast<UQuestlineNode_Quest>(Node))
-			{
-				CollectAllNodesRecursive(QuestNode->GetInnerGraph(), OutNodes);
-			}
+			CollectAllNodesRecursive(QuestNode->GetInnerGraph(), OutNodes);
 		}
 	}
 }
@@ -2215,8 +2214,8 @@ FSimpleQuestEditorUtilities::FQuestTagValidationResult FSimpleQuestEditorUtiliti
 	    if (!EntryNode) continue;
 
 	    const FText Lead = FText::Format(
-	        NSLOCTEXT("SimpleQuestEditor", "ValidateUnusedRuleEntryLead",
-	            "[{0}] Rule Entry '{1}' is not referenced by any Rule Exit in the project. Remove it, or use Stale Quest Tags (Window → Developer Tools → Debug) to sweep unused rules alongside other stale references:"),
+	    NSLOCTEXT("SimpleQuestEditor", "ValidateUnusedRuleEntryLead",
+			"[{0}] Rule Entry '{1}' is not referenced by any Rule Exit in the project. Remove it, or use Stale Quest Tags (Tools → Debug) to sweep unused rules alongside other stale references:"),
 	        FText::FromString(AssetNameForNode(EntryNode)),
 	        FText::FromName(EntryPair.Key));
 

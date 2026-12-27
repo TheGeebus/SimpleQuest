@@ -21,27 +21,7 @@ The count lets several systems hold the same fact. If two generators each add `P
 
 Asking about a tag checks that exact tag. **Has Fact** on `Power` is false when only `Power.On` has been added.
 
-### When others are told
-
-By default, subscribers are told when a fact becomes true (0 to 1) and when it stops being true (1 to 0), and not about the counts in between. **Broadcast Mode** changes that for a single Add Fact or Remove Fact call:
-
-- **Boundary Only**, the default.
-- **Always** tells them on every call.
-- **Suppress** tells no one.
-
-Clear Fact has a **Suppress Broadcast** option instead. The count has already changed by the time anyone is told, so a handler that asks gets the new answer.
-
-Sometimes several facts change together, and nobody should hear about one before all of them have changed. In C++, put the calls inside an `FScopedFactChanges`:
-
-```cpp
-{
-    FScopedFactChanges Together(WorldState);
-    WorldState->RemoveFact(Tag_Door_Closed);
-    WorldState->AddFact(Tag_Door_Open);
-}   // both are published here, in this order
-```
-
-A handler for either one then finds the door open, and not closed.
+Anything watching a fact is told when it becomes true and when it stops being true, and not about the counts in between. You can leave the **Broadcast Mode** pin alone: [When others are told](#when-others-are-told) covers what it changes.
 
 ### Starting over
 
@@ -126,6 +106,39 @@ How early is early enough:
 - A game instance's **Init** event is too early. SimpleCore's subsystems don't exist until it has finished, so the nodes do nothing there and log a Warning. In C++, an override of `UGameInstance::Init` can restore once `Super::Init()` has returned.
 
 Decide what each fact means before you save it. *The bridge was repaired* belongs in a save. *The game is paused* doesn't, and would load a game that looks stuck.
+
+If a save takes several frames to load, so the facts can't be in place before your actors start, see [When the facts arrive late](#when-the-facts-arrive-late).
+
+---
+
+## Advanced
+
+Nothing above depends on this section. Read it when you need one of these:
+
+- [When others are told](#when-others-are-told): telling subscribers about every count change, or about none, and changing several facts as one.
+- [When the facts arrive late](#when-the-facts-arrive-late): holding back whatever watches facts until a slow load has finished.
+
+### When others are told
+
+By default, subscribers are told when a fact becomes true (0 to 1) and when it stops being true (1 to 0), and not about the counts in between. **Broadcast Mode** changes that for a single Add Fact or Remove Fact call:
+
+- **Boundary Only**, the default.
+- **Always** tells them on every call.
+- **Suppress** tells no one.
+
+Clear Fact has a **Suppress Broadcast** option instead. The count has already changed by the time anyone is told, so a handler that asks gets the new answer.
+
+Sometimes several facts change together, and nobody should hear about one before all of them have changed. In C++, put the calls inside an `FScopedFactChanges`:
+
+```cpp
+{
+    FScopedFactChanges Together(WorldState);
+    WorldState->RemoveFact(Tag_Door_Closed);
+    WorldState->AddFact(Tag_Door_Open);
+}   // both are published here, in this order
+```
+
+A handler for either one then finds the door open, and not closed.
 
 ### When the facts arrive late
 

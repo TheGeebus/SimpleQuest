@@ -58,7 +58,8 @@ public:
      * channel must reach its own subscribers.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleCore|Signals",
-        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
+        meta = (WorldContext = "WorldContextObject", HidePin = "WorldContextObject", DefaultToSelf = "WorldContextObject",
+            DisplayName = "Publish Message On Channels"))
     static void PublishMessageOnChannels(UObject* WorldContextObject, const TArray<FGameplayTag>& Channels,
         const FInstancedStruct& Payload, bool bAllChannels = false);
 

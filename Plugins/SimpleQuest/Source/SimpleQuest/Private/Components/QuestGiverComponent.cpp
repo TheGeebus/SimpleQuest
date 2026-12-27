@@ -115,7 +115,7 @@ void UQuestGiverComponent::SubscribeGiverQuest(FGameplayTag QuestTag)
 	{
 		UE_LOG(LogSimpleQuestSubscription, Warning,
 			TEXT("UQuestGiverComponent::SubscribeGiverQuest : '%s' holds stale tag '%s' - skipping subscribe. ")
-			TEXT("Use Stale Quest Tags (Window → Developer Tools → Debug) to clean up."),
+			TEXT("Use Stale Quest Tags (Tools → Debug) to clean up."),
 			GetOwner() ? *GetOwner()->GetActorNameOrLabel() : TEXT("unknown"), *QuestTag.ToString());
 		return;
 	}

@@ -18,7 +18,7 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 - **Several facts can change as one.** In C++, `FScopedFactChanges` holds back the events of every fact change made inside it until the last one is done. See [When others are told](Docs/WorldState.md#when-others-are-told).
 
-- **Documentation.** SimpleCore has its own README and docs.
+- **Documentation.** SimpleCore has its own README and docs: a first example built from an empty level, recipes, a page for signals and one for world state, a list of every Blueprint node, and a troubleshooting page.
 
 ### Changed
 

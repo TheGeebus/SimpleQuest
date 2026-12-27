@@ -133,7 +133,7 @@ Pressing the green button calls `Start Questline` on `QL_QuickStart`. The master
 6. The beacon's Trigger Component hears STARTED on the tag it watches and fires its own *On Quest Trigger Activated* event. The actor lights its aura.
 
 **Where to find the Facts Panel:**
-<img width="1200" alt="Where the Facts Panel lives: Window → Developer Tools → Debug → Facts Panel" src="https://github.com/user-attachments/assets/529690f4-bf70-46d7-b479-028ffcd14c7b" />
+<img width="1200" alt="Where the Facts Panel lives: Tools → Debug → Facts Panel" src="https://github.com/user-attachments/assets/529690f4-bf70-46d7-b479-028ffcd14c7b" />
 
 **The World State view on activation:**
 <img width="1200" alt="World State view, filter empty, right after walking in with several tags visible" src="https://github.com/user-attachments/assets/c268a0b1-ef3b-4f77-b593-fc372b68d2da" />

@@ -98,7 +98,7 @@ If you forget the flag, I'll say so rather than bounce the PR.
 
 **Build it.** Development Editor target, UE 5.6 at minimum. If the change touches version-sensitive engine API, say in the PR description which versions you actually built against - "5.6 only" is a fine answer and much better than silence.
 
-**Test it where the code is testable.** The automation tests live under `SimpleQuest.*` in the Session Frontend (Window > Developer Tools > Session Frontend > Automation), and under `Plugins/SimpleQuest/Source/*/Private/Tests/` in the tree. Run the whole `SimpleQuest` group before submitting, not just your own test.
+**Test it where the code is testable.** The automation tests live under `SimpleQuest.*` in the Session Frontend (Tools > Session Frontend, on the Automation tab), and under `Plugins/SimpleQuest/Source/*/Private/Tests/` in the tree. Run the whole `SimpleQuest` group before submitting, not just your own test.
 
 **Watch your test fail.** This is the one house rule I'd ask you to take seriously. A green test proves nothing until you've seen it go red for the right reason - break the thing it covers, confirm the test catches it, then put it back. More than one test in this repository sat green while proving nothing, and each was found this way rather than by reading them. If you add a test, sabotage it once. If the sabotage doesn't fail it, the test is measuring the wrong thing. Tests that are easily provable this way are weighed heavily when I review a PR.
 

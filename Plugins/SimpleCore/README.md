@@ -100,8 +100,11 @@ You need Unreal Engine 5.6, 5.7, or 5.8, and Visual Studio 2022 with C++20 suppo
 | Page                                      | What it covers                                                                         |
 |-------------------------------------------|----------------------------------------------------------------------------------------|
 | [Getting started](Docs/GettingStarted.md) | Installation, and a first working example in Blueprint and in C++                      |
+| [Recipes](Docs/Recipes.md)                | Which nodes to use for combat state, pickups, a defeated boss, saving, and a new game  |
 | [Signals](Docs/Signals.md)                | Publishing, subscribing, payloads, publishing on several tags, and cleaning up         |
 | [World state](Docs/WorldState.md)         | Facts, catch-up, the Observer component, and saving and loading                        |
+| [Blueprint nodes](Docs/BlueprintNodes.md) | Every node on one page, and what takes C++                                             |
+| [Troubleshooting](Docs/Troubleshooting.md)| What to check when an event doesn't run or a fact isn't there                          |
 | [Editor tools](Docs/EditorTools.md)       | The Facts Panel, adding your own view to it, logging, and testing                      |
 | [CHANGELOG](CHANGELOG.md)                 | What changed in each release                                                           |
 

@@ -282,7 +282,7 @@ void UQuestNodeBase::ResolveContextualTag(FName TagName)
     {
         UE_LOG(LogSimpleQuestActivation, Warning,
             TEXT("ResolveContextualTag: '%s' is not registered in the runtime tag manager - stale compiled node, skipping. ")
-            TEXT("Recompile the owning questline to refresh; if the problem persists, use Stale Quest Tags (Window → Developer Tools → Debug)."),
+            TEXT("Recompile the owning questline to refresh; if the problem persists, use Stale Quest Tags (Tools → Debug)."),
             *TagName.ToString());
         return;
     }
@@ -302,7 +302,7 @@ void UQuestNodeBase::ResolveAssetScopedAliasTags(const TArray<FName>& TagNames)
         {
             UE_LOG(LogSimpleQuestActivation, Warning,
                 TEXT("ResolveAssetScopedAliasTags: '%s' is not registered in the runtime tag manager - stale compiled alias, skipping. ")
-                TEXT("Recompile the owning questline to refresh; if the problem persists, use Stale Quest Tags (Window → Developer Tools → Debug)."),
+                TEXT("Recompile the owning questline to refresh; if the problem persists, use Stale Quest Tags (Tools → Debug)."),
                 *TagName.ToString());
             continue;
         }

@@ -157,5 +157,7 @@ The handlers are ordinary member functions. They don't need `UFUNCTION`.
 
 ## Next
 
+- [Recipes](Recipes.md): which nodes to use for other things a game needs.
 - [Signals](Signals.md): sending events of your own.
 - [World state](WorldState.md): more on facts, and how to save them.
+- [Troubleshooting](Troubleshooting.md): what to check when something doesn't happen.

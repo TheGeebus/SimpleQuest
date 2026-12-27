@@ -977,11 +977,14 @@ bool UQuestStateSubsystem::ApplySnapshot(const FSimpleQuestSaveSnapshot& Snapsho
 	// facts those runs were built from are still in place, so nothing armed against the old state outlives it.
 	OnSnapshotApplying.Broadcast();
 
+	int32 FactsRestored = 0;
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UWorldStateSubsystem* WorldState = GI->GetSubsystem<UWorldStateSubsystem>())
 		{
 			WorldState->RestoreFacts(Snapshot.WorldFacts);   // Layer 1 - fires OnAnyFactChanged
+			// Counted from the store, not the snapshot: RestoreFacts leaves out an entry that can't be a fact.
+			FactsRestored = WorldState->GetAllFacts().Num();
 		}
 	}
 
@@ -1011,7 +1014,7 @@ bool UQuestStateSubsystem::ApplySnapshot(const FSimpleQuestSaveSnapshot& Snapsho
 
 	OnAnyRegistryChanged.Broadcast();           // the "registry mutated, refresh" signal
 	UE_LOG(LogSimpleQuestState, Log, TEXT("ApplySnapshot: restored %d fact(s), %d resolution key(s), %d entry key(s); quest time continues from %.2fs"),
-		Snapshot.WorldFacts.Num(),
+		FactsRestored,
 		Snapshot.Resolutions.Num(),
 		Snapshot.Entries.Num(),
 		Snapshot.PlayTime);

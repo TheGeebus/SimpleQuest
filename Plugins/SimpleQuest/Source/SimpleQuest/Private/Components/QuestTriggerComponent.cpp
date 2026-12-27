@@ -60,7 +60,7 @@ void UQuestTriggerComponent::SubscribeTriggerStep(FGameplayTag StepTag)
     {
         UE_LOG(LogSimpleQuestSubscription, Warning,
             TEXT("UQuestTriggerComponent::SubscribeTriggerStep : '%s' holds stale step tag '%s' - skipping subscribe. ")
-            TEXT("Use Stale Quest Tags (Window → Developer Tools → Debug) to clean up."),
+            TEXT("Use Stale Quest Tags (Tools → Debug) to clean up."),
             GetOwner() ? *GetOwner()->GetActorNameOrLabel() : TEXT("unknown"), *StepTag.ToString());
         return;
     }

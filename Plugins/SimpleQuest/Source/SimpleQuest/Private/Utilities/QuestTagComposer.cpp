@@ -196,7 +196,7 @@ FGameplayTagContainer FQuestTagComposer::FilterToRegisteredTags(const FGameplayT
 		if (IsTagRegisteredInRuntime(Tag)) { Result.AddTag(Tag); continue; }
 		UE_LOG(LogSimpleQuestCompiler, Warning,
 			TEXT("%s : filtering stale tag '%s' - no longer registered. ")
-			TEXT("Use Stale Quest Tags (Window → Developer Tools → Debug) to clean up."),
+			TEXT("Use Stale Quest Tags (Tools → Debug) to clean up."),
 			*ContextLabel, *Tag.ToString());
 	}
 	return Result;

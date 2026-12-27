@@ -8,9 +8,49 @@ A new subscriber hears only what is published after it subscribes. If it needs t
 
 ---
 
-## Payloads
+## In Blueprint
 
-Any `USTRUCT` can be a payload:
+The nodes are under **SimpleCore > Signals**.
+
+### A signal with nothing attached
+
+Lightning strikes, and anything that cares should hear it. First make a tag for it, such as `Weather.Lightning`, the way [Getting started](GettingStarted.md#1-make-a-tag) does.
+
+In the Blueprint that makes the lightning:
+
+1. Add **Publish Message** where the strike happens.
+2. Set **Channel** to `Weather.Lightning`, and leave **Payload** unwired.
+
+In each Blueprint that reacts to it:
+
+1. From **Event BeginPlay**, add **Subscribe Message**, and set **Channel** to `Weather.Lightning`.
+2. Drag from the **On Signal Received** pin and choose **Add Custom Event**. The new event runs each time the signal is published, so the thunder goes there.
+3. From **Event End Play**, add **Unsubscribe Listener**.
+
+The Blueprint that publishes holds no reference to the ones that listen, and they hold none to it.
+
+### Attaching data
+
+A payload is a struct. Give it a field for each thing the listeners need, such as the place the lightning struck.
+
+- **To send it,** add the engine's **Make Instanced Struct** node, wire your struct into it, and wire its result into **Payload**.
+- **To read it,** pass your event's **Payload** pin to **Get Instanced Struct Value**. It gives you the struct back, and tells you whether the payload was the type you asked for.
+
+### The nodes
+
+- **Publish Message** takes a tag and a payload.
+- **Subscribe Message** calls your event for everything on the tag. The event receives **Matched Channel**, the published tag, and **Payload**.
+- **Subscribe Message Of Type** calls your event only for the payload type you pick. It lists C++ structs derived from `FSignalEventBase`. A struct made in Blueprint can be a payload, but it can't derive from a C++ struct, so it isn't in the list. Use Subscribe Message for those.
+
+[Blueprint nodes](BlueprintNodes.md) lists every node on one page.
+
+The nodes find the bus through the world of the object you call them from. In an object that has no world, they do nothing and log a Warning that names the node. The same goes for a game instance's **Init** event, which runs before the bus exists. In the editor, outside play, they do nothing and stay quiet.
+
+---
+
+## In C++
+
+A payload can be any `USTRUCT`:
 
 ```cpp
 #include "Events/SignalEventBase.h"
@@ -26,10 +66,6 @@ struct FDoorOpenedEvent : public FSignalEventBase
 ```
 
 `FSignalEventBase` is an empty struct, and deriving from it is optional. It puts your struct in the list on Blueprint's **Subscribe Message Of Type** node.
-
----
-
-## In C++
 
 Publish from anywhere that can reach the game instance:
 
@@ -62,18 +98,6 @@ Two more calls cover payloads whose exact type you don't know:
 
 - `SubscribeRawMessage<T>` calls you for the same payloads, but hands you the `FInstancedStruct`, so a derived struct keeps its own fields.
 - `PublishRawMessage` publishes an `FInstancedStruct` you already have, such as one you are passing on.
-
----
-
-## In Blueprint
-
-The nodes are under **SimpleCore > Signals**.
-
-- **Publish Message** takes a tag and a payload. Make the payload with the engine's **Make Instanced Struct** node.
-- **Subscribe Message** calls your event for everything on the tag. The event receives **Matched Channel**, the published tag, and **Payload**. Read the payload with **Get Instanced Struct Value**, which also tells you whether it was the type you asked for.
-- **Subscribe Message Of Type** calls your event only for the payload type you pick. It lists C++ structs derived from `FSignalEventBase`. A struct made in Blueprint can be a payload, but it can't derive from a C++ struct, so it isn't in the list. Use Subscribe Message for those.
-
-The nodes find the bus through the world of the object you call them from. In an object that has no world, they do nothing and log a Warning that names the node. The same goes for a game instance's **Init** event, which runs before the bus exists. In the editor, outside play, they do nothing and stay quiet.
 
 ---
 

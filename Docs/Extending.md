@@ -27,3 +27,5 @@ For full algorithmic replacement. Subclass `FQuestlineGraphCompiler` and registe
 ## Custom Orchestration
 
 Subclass `UQuestManagerSubsystem` in C++ and set it as the configured class in **Project Settings > Plugins > Simple Quest > QuestManagerClass**. Its lifecycle hooks are C++ virtual functions: override them to add analytics, integrate save systems, or inject custom activation logic without touching plugin source. A Blueprint subclass can be set as the configured class too, but none of the hooks can be overridden from Blueprint.
+
+A subclass can also describe a questline without running it. `DescribeQuestlineGraph` fills in what the Quest State subsystem's queries and catch-up read about a questline (each quest's tag, its display data, and its place in the order) and registers nothing, so the questline can't run in that game instance. `GetRootQuestlineAssets` lists the compiled questlines that no other questline places, which are the ones to describe; it returns nothing until the asset registry has finished scanning. Use the pair for a game that shows quests that run somewhere else.

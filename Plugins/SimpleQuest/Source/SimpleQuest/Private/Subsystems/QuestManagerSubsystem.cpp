@@ -148,6 +148,48 @@ namespace
 
         Signals->PublishMessageOnChannels(MoveTemp(Channels), FQuestActivationFailedEvent(InputTag, InputName, EQuestActivationBlocker::UnknownQuest, Payload));
     }
+
+    /** A utility node, such as Add Fact or a Prereq Gate, sits under a key that starts with Util_ and is not a gameplay tag. */
+    bool IsUtilityNodeKey(FName Key)
+    {
+        return Key.ToString().StartsWith(TEXT("Util_"));
+    }
+
+    /**
+     * A questline's compiled alias pairs, grouped by the contextual key each alias spells. Registration and description both
+     * read a node's aliases from here, so the two can't disagree about which spellings a node has.
+     */
+    TMap<FName, TArray<FName>> GroupCompiledAliasesByContextual(const UQuestlineGraph& Graph)
+    {
+        TMap<FName, TArray<FName>> AliasFNamesByContextual;
+        for (const FQuestCompiledNodeAlias& Alias : Graph.GetCompiledNodeAliases())
+        {
+            AliasFNamesByContextual.FindOrAdd(Alias.ContextualFName).Add(Alias.AliasFName);
+        }
+        return AliasFNamesByContextual;
+    }
+
+    /**
+     * Calls Op for each pipe-separated "Contextual=Other" pair in one of a questline asset's registry tags, written by
+     * UQuestlineGraph::GetAssetRegistryTags at save. A pair naming a tag that is no longer registered (an asset compiled
+     * against tags since removed) is skipped and counted in OutSkipped.
+     */
+    void ForEachCompiledTagPair(const FAssetData& Asset, const TCHAR* TagKey, int32& OutSkipped, TFunctionRef<void(FGameplayTag, FGameplayTag)> Op)
+    {
+        FString Value;
+        if (!Asset.GetTagValue(TagKey, Value) || Value.IsEmpty()) return;
+        TArray<FString> Pairs;
+        Value.ParseIntoArray(Pairs, TEXT("|"), true);
+        for (const FString& PairStr : Pairs)
+        {
+            FString Left, Right;
+            if (!PairStr.Split(TEXT("="), &Left, &Right)) { ++OutSkipped; continue; }
+            const FGameplayTag Contextual = UGameplayTagsManager::Get().RequestGameplayTag(FName(*Left), false);
+            const FGameplayTag Other      = UGameplayTagsManager::Get().RequestGameplayTag(FName(*Right), false);
+            if (!Contextual.IsValid() || !Other.IsValid()) { ++OutSkipped; continue; }
+            Op(Contextual, Other);
+        }
+    }
 }
 
 void UQuestManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -390,11 +432,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
     // resolve its own AssetScopedAliasTags at registration (the class-channel perspectives it publishes on). This
     // makes explicit the alias resolution the old AuthoredNodeGuid merge performed as a side effect - each placement
     // now resolves its aliases independently, with no dependence on a duplicate registration to merge against.
-    TMap<FName, TArray<FName>> AliasFNamesByContextual;
-    for (const FQuestCompiledNodeAlias& Alias : Graph->GetCompiledNodeAliases())
-    {
-        AliasFNamesByContextual.FindOrAdd(Alias.ContextualFName).Add(Alias.AliasFName);
-    }
+    const TMap<FName, TArray<FName>> AliasFNamesByContextual = GroupCompiledAliasesByContextual(*Graph);
 
     int32 NewlyRegistered = 0;
     int32 SkippedAlreadyRegistered = 0;
@@ -420,7 +458,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             // they do not merge. Cross-asset observers reach all placements of a class through the shared
             // AssetScopedAliasTag at publish time (see GetAssetScopedAliasTags and the multi-channel publish), not
             // through merged LoadedNodeInstances keys. Util_ keys remain per-context by design.
-            const bool bIsUtilityKey = Pair.Key.ToString().StartsWith(TEXT("Util_"));
+            const bool bIsUtilityKey = IsUtilityNodeKey(Pair.Key);
 
             // Compiled node instances live on the UQuestlineGraph asset and persist across PIE sessions. Wipe any
             // state the prior session left on them - subscription handles to a dead SignalSubsystem, deferred
@@ -477,37 +515,14 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
                 // Centralized: KnownQuests + alias mapping + container classification + display data, for canonical
                 // and every AssetScopedAliasTag the instance carries. The helper handles all perspective bookkeeping
                 // so this site doesn't have to mirror it.
-                RegisterAllNodePerspectives(Instance);
+                RegisterAllNodePerspectives(*Instance, Instance->GetContextualTag(), Instance->GetAssetScopedAliasTags());
             }
             ++NewlyRegistered;
         }
     }
 
-    // Asset-level display data - RegisterAllNodePerspectives writes per-NODE display data, but the
-    // questline ASSET (UQuestlineGraph) carries its own DisplayName / Description / DisplayData fields that need
-    // their own write to QSS under the questline's own tag. Without this, adopters querying GetDisplayName /
-    // GetDisplayDescription / GetDisplayData on the questline tag get an empty record (or a stale leftover from
-    // some unrelated registry write); the asset's authored fields are silently dropped.
-    if (UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr)
-    {
-        const FGameplayTag QuestlineTag = Graph->GetIdentityTag();
-        if (QuestlineTag.IsValid())
-        {
-            StateSubsystem->RegisterQuestTag(QuestlineTag, true);
-            StateSubsystem->RegisterDisplayData(QuestlineTag, Graph->GetAuthoredDisplayName(), Graph->GetDescription(), Graph->GetDisplayData());
-            // No ordering keys: a questline started on its own is nobody's node, so it has no place in anybody's
-            // authored walk, and it carries no bias either - two assets that never refer to each other have no
-            // authored relationship to express. Roots order by when they started, which FQuestOrdering reads from the
-            // entry registry. The unregistered-tag answers (bias 0, position INDEX_NONE) are already correct here.
-        }
-        else
-        {
-            UE_LOG(LogSimpleQuestActivation, Warning,
-                TEXT("RegisterQuestlineGraph: '%s' - no compiled identity tag for questline ID '%s'; recompile the asset if that is "
-                     "unexpected. Asset-level display data not stored; adopters querying display data on this tag receive empty."),
-                     *Graph->GetName(), *Graph->GetEffectiveID());
-        }
-    }
+    // Asset-level display data, under the questline's own tag. RegisterAllNodePerspectives covered the nodes.
+    RegisterQuestlineAssetDisplay(*Graph);
     
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("RegisterQuestlineGraph: '%s' - registered %d new node instance(s); skipped %d already registered (FName)"),
         *Graph->GetName(),
@@ -1293,21 +1308,19 @@ void UQuestManagerSubsystem::RegisterLoadedNodeInstance(FName Key, UQuestNodeBas
     LoadedNodeInstances.Add(Key, Instance);
 }
 
-void UQuestManagerSubsystem::RegisterAllNodePerspectives(const UQuestNodeBase* Instance) const
+void UQuestManagerSubsystem::RegisterAllNodePerspectives(const UQuestNodeBase& Node, FGameplayTag Canonical,
+    TConstArrayView<FGameplayTag> AliasTags) const
 {
-    if (!Instance) return;
-
-    const FGameplayTag Canonical = Instance->GetContextualTag();
     if (!Canonical.IsValid()) return;
 
     UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
     if (!StateSubsystem) return;
 
-    const bool bIsContainer = Instance->IsContainerNode();
-    const FText& InDisplayName = Instance->GetDisplayName();
-    const FText& InDescription = Instance->GetDescription();
-    UQuestDisplayData* InDisplayData = Instance->GetDisplayData();
-    
+    const bool bIsContainer = Node.IsContainerNode();
+    const FText& InDisplayName = Node.GetDisplayName();
+    const FText& InDescription = Node.GetDescription();
+    UQuestDisplayData* InDisplayData = Node.GetDisplayData();
+
     // Canonical: register directly as a node instance. RegisterAlias would bail on equal tags so we use RegisterQuestTag
     // explicitly, and this is the site that promotes a preloaded spelling to a node.
     StateSubsystem->RegisterQuestTag(Canonical, true);
@@ -1319,17 +1332,17 @@ void UQuestManagerSubsystem::RegisterAllNodePerspectives(const UQuestNodeBase* I
     // A LinkedQuestline placement speaks for the asset it placed: its identity gets the wrapper's mirrored facts and rides
     // the wrapper's publishes as a channel. Tell the registry, so catch-up treats the identity as this wrapper's
     // perspective rather than as a node of its own.
-    if (const FGameplayTag InnerIdentity = Instance->GetLinkedInnerIdentityTag(); InnerIdentity.IsValid())
+    if (const FGameplayTag InnerIdentity = Node.GetLinkedInnerIdentityTag(); InnerIdentity.IsValid())
     {
         StateSubsystem->RegisterPlacementIdentity(InnerIdentity, Canonical);
     }
     StateSubsystem->RegisterDisplayData(Canonical, InDisplayName, InDescription, InDisplayData);
     // Every perspective of a node carries the same bias - a node is one thing however it is spelled, and the
     // comparator may be handed any spelling.
-    StateSubsystem->RegisterOrderingKeys(Canonical, Instance->NodeInfo.OrderBias, Instance->NodeInfo.AuthoredPosition, Instance->NodeInfo.AuthoredSubtreeEnd);
+    StateSubsystem->RegisterOrderingKeys(Canonical, Node.NodeInfo.OrderBias, Node.NodeInfo.AuthoredPosition, Node.NodeInfo.AuthoredSubtreeEnd);
 
     // Aliases: register each as a perspective of Canonical. RegisterAlias folds in RegisterQuestTag internally.
-    for (const FGameplayTag& AliasTag : Instance->GetAssetScopedAliasTags())
+    for (const FGameplayTag& AliasTag : AliasTags)
     {
         if (!AliasTag.IsValid()) continue;
         StateSubsystem->RegisterAlias(AliasTag, Canonical);
@@ -1338,7 +1351,89 @@ void UQuestManagerSubsystem::RegisterAllNodePerspectives(const UQuestNodeBase* I
             StateSubsystem->RegisterContainerTag(AliasTag);
         }
         StateSubsystem->RegisterDisplayData(AliasTag, InDisplayName, InDescription, InDisplayData);
-        StateSubsystem->RegisterOrderingKeys(AliasTag, Instance->NodeInfo.OrderBias, Instance->NodeInfo.AuthoredPosition, Instance->NodeInfo.AuthoredSubtreeEnd);
+        StateSubsystem->RegisterOrderingKeys(AliasTag, Node.NodeInfo.OrderBias, Node.NodeInfo.AuthoredPosition, Node.NodeInfo.AuthoredSubtreeEnd);
+    }
+}
+
+void UQuestManagerSubsystem::RegisterQuestlineAssetDisplay(const UQuestlineGraph& Graph) const
+{
+    UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
+    if (!StateSubsystem) return;
+
+    // The questline ASSET carries its own DisplayName / Description / DisplayData fields, which need their own write under the
+    // questline's own tag. Without this, adopters querying GetDisplayName / GetDisplayDescription / GetDisplayData on the
+    // questline tag get an empty record (or a stale leftover from some unrelated registry write); the asset's authored fields
+    // are silently dropped.
+    const FGameplayTag QuestlineTag = Graph.GetIdentityTag();
+    if (!QuestlineTag.IsValid())
+    {
+        UE_LOG(LogSimpleQuestActivation, Warning,
+            TEXT("RegisterQuestlineAssetDisplay: '%s' - no compiled identity tag for questline ID '%s'; recompile the asset if that is "
+                 "unexpected. Asset-level display data not stored; adopters querying display data on this tag receive empty."),
+            *Graph.GetName(), *Graph.GetEffectiveID());
+        return;
+    }
+    StateSubsystem->RegisterQuestTag(QuestlineTag, true);
+    StateSubsystem->RegisterDisplayData(QuestlineTag, Graph.GetAuthoredDisplayName(), Graph.GetDescription(), Graph.GetDisplayData());
+    // No ordering keys: a questline started on its own is nobody's node, so it has no place in anybody's
+    // authored walk, and it carries no bias either - two assets that never refer to each other have no
+    // authored relationship to express. Roots order by when they started, which FQuestOrdering reads from the
+    // entry registry. The unregistered-tag answers (bias 0, position INDEX_NONE) are already correct here.
+}
+
+void UQuestManagerSubsystem::DescribeQuestlineGraph(const UQuestlineGraph* Graph) const
+{
+    if (!Graph) return;
+
+    // The keys RegisterQuestlineGraph resolves its nodes' tags from, resolved here without writing anything onto the nodes:
+    // they belong to the asset, and in PIE the server's game instance runs the very same objects.
+    const TMap<FName, TArray<FName>> AliasFNamesByContextual = GroupCompiledAliasesByContextual(*Graph);
+    UGameplayTagsManager& TagManager = UGameplayTagsManager::Get();
+
+    int32 Described = 0;
+    int32 Unregistered = 0;
+    TArray<FGameplayTag> AliasTags;
+    for (const auto& Pair : Graph->GetCompiledNodes())
+    {
+        // Registration gives a utility node no tag, so it has no perspective to describe.
+        const UQuestNodeBase* Node = Pair.Value;
+        if (!Node || IsUtilityNodeKey(Pair.Key)) continue;
+
+        const FGameplayTag Canonical = TagManager.RequestGameplayTag(Pair.Key, false);
+        if (!Canonical.IsValid())
+        {
+            ++Unregistered;
+            continue;
+        }
+
+        AliasTags.Reset();
+        if (const TArray<FName>* AliasNames = AliasFNamesByContextual.Find(Pair.Key))
+        {
+            for (const FName& AliasName : *AliasNames)
+            {
+                if (const FGameplayTag AliasTag = TagManager.RequestGameplayTag(AliasName, false); AliasTag.IsValid())
+                {
+                    AliasTags.Add(AliasTag);
+                }
+                else
+                {
+                    ++Unregistered;
+                }
+            }
+        }
+        RegisterAllNodePerspectives(*Node, Canonical, AliasTags);
+        ++Described;
+    }
+    RegisterQuestlineAssetDisplay(*Graph);
+
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("DescribeQuestlineGraph: '%s' - described %d node(s) into the catalog; no node registered or run"),
+        *Graph->GetName(), Described);
+    if (Unregistered > 0)
+    {
+        UE_LOG(LogSimpleQuestActivation, Warning,
+            TEXT("DescribeQuestlineGraph: '%s' - skipped %d compiled tag(s) not registered in the runtime tag manager. Recompile the "
+                 "questline to refresh; if the problem persists, use Stale Quest Tags (Tools → Debug)."),
+            *Graph->GetName(), Unregistered);
     }
 }
 
@@ -3682,11 +3777,8 @@ void UQuestManagerSubsystem::OnAssetRegistryReady()
     PreloadCompiledRelations();
 }
 
-void UQuestManagerSubsystem::PreloadCompiledRelations()
+TArray<FAssetData> UQuestManagerSubsystem::GetRootQuestlineAssets() const
 {
-    UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
-    if (!StateSubsystem) return;
-
     IAssetRegistry& AR = FAssetRegistryModule::GetRegistry();
     FARFilter Filter;
     Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
@@ -3694,54 +3786,50 @@ void UQuestManagerSubsystem::PreloadCompiledRelations()
     TArray<FAssetData> Assets;
     AR.GetAssets(Filter, Assets);
 
-    // Both tags are pipe-separated "Contextual=Other" pairs written by UQuestlineGraph::GetAssetRegistryTags at save. A pair
-    // naming a tag that is no longer registered (an asset compiled against tags since removed) is skipped and counted.
-    int32 Skipped = 0;
-    auto ForEachPair = [&Skipped](const FAssetData& Asset, const TCHAR* TagKey, TFunctionRef<void(FGameplayTag, FGameplayTag)> Op)
-    {
-        FString Value;
-        if (!Asset.GetTagValue(TagKey, Value) || Value.IsEmpty()) return;
-        TArray<FString> Pairs;
-        Value.ParseIntoArray(Pairs, TEXT("|"), true);
-        for (const FString& PairStr : Pairs)
-        {
-            FString Left, Right;
-            if (!PairStr.Split(TEXT("="), &Left, &Right)) { ++Skipped; continue; }
-            const FGameplayTag Contextual = UGameplayTagsManager::Get().RequestGameplayTag(FName(*Left), false);
-            const FGameplayTag Other      = UGameplayTagsManager::Get().RequestGameplayTag(FName(*Right), false);
-            if (!Contextual.IsValid() || !Other.IsValid()) { ++Skipped; continue; }
-            Op(Contextual, Other);
-        }
-    };
-
-    // Pass 1 - every identity some asset places. Those assets' own compiles never run while they are placed, so their pairs
-    // must not contribute: they would name spellings that are aliases in the root compile that does run.
+    // Every identity some asset places. Those assets' own compiles never run while they are placed, so they are not roots.
     TSet<FName> PlacedIdentities;
+    int32 Skipped = 0;
     for (const FAssetData& Asset : Assets)
     {
-        ForEachPair(Asset, TEXT("CompiledPlacementIdentities"), [&PlacedIdentities](FGameplayTag, FGameplayTag Identity)
+        ForEachCompiledTagPair(Asset, TEXT("CompiledPlacementIdentities"), Skipped, [&PlacedIdentities](FGameplayTag, FGameplayTag Identity)
         {
             PlacedIdentities.Add(Identity.GetTagName());
         });
     }
 
-    // Pass 2 - relations from root assets only.
-    int32 RootAssets = 0, AliasPairs = 0, IdentityPairs = 0;
+    TArray<FAssetData> Roots;
     for (const FAssetData& Asset : Assets)
     {
-        // An asset with no compiled identity has never been compiled and has nothing to preload; one that some other
-        // asset places is not a root - its own compile never runs while it is placed.
+        // An asset with no compiled identity has never been compiled and has nothing to offer.
         FString IdentityString;
         if (!Asset.GetTagValue(TEXT("CompiledIdentityTag"), IdentityString) || IdentityString.IsEmpty()) continue;
         if (PlacedIdentities.Contains(FName(*IdentityString))) continue;
-        ++RootAssets;
+        Roots.Add(Asset);
+    }
 
-        ForEachPair(Asset, TEXT("CompiledNodeAliases"), [&](FGameplayTag Contextual, FGameplayTag Alias)
+    UE_LOG(LogSimpleQuestActivation, Log,
+        TEXT("GetRootQuestlineAssets: %d root asset(s) of %d scanned, %d placement pair(s) skipped (unregistered tag)"),
+        Roots.Num(), Assets.Num(), Skipped);
+    return Roots;
+}
+
+void UQuestManagerSubsystem::PreloadCompiledRelations()
+{
+    UQuestStateSubsystem* StateSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UQuestStateSubsystem>() : nullptr;
+    if (!StateSubsystem) return;
+
+    // Relations from root assets only: a placed asset's pairs would name spellings that are aliases in the root compile that
+    // does run.
+    const TArray<FAssetData> Roots = GetRootQuestlineAssets();
+    int32 AliasPairs = 0, IdentityPairs = 0, Skipped = 0;
+    for (const FAssetData& Asset : Roots)
+    {
+        ForEachCompiledTagPair(Asset, TEXT("CompiledNodeAliases"), Skipped, [&](FGameplayTag Contextual, FGameplayTag Alias)
         {
             StateSubsystem->RegisterAlias(Alias, Contextual);
             ++AliasPairs;
         });
-        ForEachPair(Asset, TEXT("CompiledPlacementIdentities"), [&](FGameplayTag Contextual, FGameplayTag Identity)
+        ForEachCompiledTagPair(Asset, TEXT("CompiledPlacementIdentities"), Skipped, [&](FGameplayTag Contextual, FGameplayTag Identity)
         {
             StateSubsystem->RegisterPlacementIdentity(Identity, Contextual);
             ++IdentityPairs;
@@ -3749,8 +3837,8 @@ void UQuestManagerSubsystem::PreloadCompiledRelations()
     }
 
     UE_LOG(LogSimpleQuestActivation, Log,
-        TEXT("PreloadCompiledRelations: %d root asset(s) of %d scanned - %d alias pair(s), %d placement identit(y/ies) registered, %d pair(s) skipped (unregistered tag)"),
-        RootAssets, Assets.Num(), AliasPairs, IdentityPairs, Skipped);
+        TEXT("PreloadCompiledRelations: %d root asset(s) - %d alias pair(s), %d placement identit(y/ies) registered, %d pair(s) skipped (unregistered tag)"),
+        Roots.Num(), AliasPairs, IdentityPairs, Skipped);
 }
 
 void UQuestManagerSubsystem::WarmReachableGraphs(UQuestlineGraph* Graph)

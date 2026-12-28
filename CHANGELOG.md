@@ -162,6 +162,17 @@ event pins had fired since 0.8.1.
   instead of Clear All Facts: it clears the facts and ends every questline's
   run as well.
 
+- **A quest manager subclass can describe a questline without running it.**
+  `DescribeQuestlineGraph`, a new protected call on `UQuestManagerSubsystem`,
+  fills in what the Quest State subsystem's queries and catch-up read about a
+  questline: each quest's tag, its display data, and its place in the order.
+  It starts nothing. No node is registered and no prerequisite is watched, so
+  the questline can't run in that game instance. It is for a game that shows
+  quests that run somewhere else. `GetRootQuestlineAssets` lists the compiled
+  questlines that no other questline places, which are the ones to describe.
+  It returns nothing until the asset registry has finished scanning. Both are
+  C++ only.
+
 - **A Mapping can say which Quest each row is inside.** Set Nesting Column on
   a Mapping asset to one of your columns. Each cell holds the key of the
   Quest's row that the node sits inside, or `root` for the top level. An

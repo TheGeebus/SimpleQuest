@@ -4,6 +4,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -267,6 +269,23 @@ public:
 
 	static void Register(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)              { M->RegisterQuestlineGraph(Graph); }
 	static void Restore(UQuestManagerSubsystem* M, UQuestlineGraph* Graph)               { M->RestoreQuestlineGraph(Graph); }
+
+	/** Fills the quest catalog from a questline's compiled data without registering it, as a game that only shows quests does. */
+	static void Describe(const UQuestManagerSubsystem* M, const UQuestlineGraph* Graph)  { M->DescribeQuestlineGraph(Graph); }
+	static int32 RegisteredNodeCount(const UQuestManagerSubsystem* M)                    { return M->LoadedNodeInstances.Num(); }
+	/** The compiled questlines that no other questline places, as the manager reads them from the asset registry. */
+	static TArray<FAssetData> RootQuestlineAssets(const UQuestManagerSubsystem* M)       { return M->GetRootQuestlineAssets(); }
+
+	/** The name and description a quest or a questline shows, and where a quest sits in the authored order. */
+	template <typename TNode>
+	static void SetDisplay(TNode* Node, const FText& Name, const FText& Description)     { Node->DisplayName = Name; Node->Description = Description; }
+	template <typename TNode>
+	static void SetOrder(TNode* Node, const int32 Bias, const int32 Position, const int32 SubtreeEnd)
+	{
+		Node->NodeInfo.OrderBias = Bias;
+		Node->NodeInfo.AuthoredPosition = Position;
+		Node->NodeInfo.AuthoredSubtreeEnd = SubtreeEnd;
+	}
 	static FQuestAdvancementHold Hold(UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->HoldQuestAdvancement(Tag, TEXT("StepGateTest")); }
 	static void Release(UQuestManagerSubsystem* M, const FQuestAdvancementHold& Hold)    { M->ReleaseQuestAdvancement(Hold); }
 	static bool IsHeld(const UQuestManagerSubsystem* M, const FGameplayTag Tag)          { return M->IsQuestAdvancementHeld(Tag); }
@@ -6373,6 +6392,283 @@ bool FQuestStepGate_SaveAnywhereWaiting::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+namespace QuestStepGateTest
+{
+	/** A second game: its own game instance, quest manager, catalog, and facts. It shares only the questline asset with a fixture's. */
+	struct FSecondGame
+	{
+		FBareTestWorld World;
+		UQuestManagerSubsystem* Manager = nullptr;
+		UQuestStateSubsystem* QuestState = nullptr;
+		UWorldStateSubsystem* WorldState = nullptr;
+
+		bool Build(FAutomationTestBase& Test)
+		{
+			World.Create();
+			UGameInstance* GameInstance = World.GetTestWorld()->GetGameInstance();
+			if (!Test.TestNotNull(TEXT("the second game's game instance"), GameInstance)) return false;
+			Manager    = GameInstance->GetSubsystem<UQuestManagerSubsystem>();
+			QuestState = GameInstance->GetSubsystem<UQuestStateSubsystem>();
+			WorldState = GameInstance->GetSubsystem<UWorldStateSubsystem>();
+			return Test.TestNotNull(TEXT("the second game's quest manager"), Manager)
+				&& Test.TestNotNull(TEXT("the second game's quest catalog"), QuestState)
+				&& Test.TestNotNull(TEXT("the second game's world state"), WorldState);
+		}
+	};
+
+	/** What the quest catalog says about each of these tags, one line each, for a test that compares two games. */
+	TArray<FString> ReadCatalog(const UQuestStateSubsystem* QuestState, const TArray<FGameplayTag>& Tags)
+	{
+		const auto Join = [](TArray<FGameplayTag> In)
+		{
+			In.Sort([](const FGameplayTag& A, const FGameplayTag& B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+			return FString::JoinBy(In, TEXT(","), [](const FGameplayTag& Tag) { return Tag.ToString(); });
+		};
+		TArray<FString> Lines;
+		for (const FGameplayTag& Tag : Tags)
+		{
+			// The catalog warns when asked for the name of a tag it doesn't know, so only a known tag is asked.
+			const bool bKnown = QuestState->IsKnownQuestTag(Tag);
+			const FString Name = bKnown ? QuestState->GetDisplayName(Tag).ToString() : FString();
+			const FString Description = bKnown ? QuestState->GetDisplayDescription(Tag).ToString() : FString();
+			Lines.Add(FString::Printf(
+				TEXT("known=%d container=%d stands-for=[%s] also-called=[%s] places=%s inside-it=[%s] name='%s' description='%s' order=%d/%d/%d"),
+				bKnown, QuestState->IsContainerTag(Tag), *Join(QuestState->ResolveCanonicalTags(Tag)),
+				*Join(QuestState->GetAssetScopedAliasTagsForCanonical(Tag)), *QuestState->GetPlacementIdentityForCanonical(Tag).ToString(),
+				*Join(QuestState->GetChildQuestTags(Tag)), *Name, *Description, QuestState->GetOrderBias(Tag),
+				QuestState->GetAuthoredPosition(Tag), QuestState->GetAuthoredSubtreeEnd(Tag)));
+		}
+		return Lines;
+	}
+}
+
+/**
+ * A game that only describes a questline has the same catalog as a game that registers it. A network client is the first kind: the
+ * server runs the questline, and the client has to know what its quests are in order to show them.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCatalog_DescribedReadsLikeRegistered,
+	"SimpleQuest.Catalog.ADescribedQuestlineReadsLikeARegisteredOne", QuestStepGateTest::Flags)
+bool FQuestCatalog_DescribedReadsLikeRegistered::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// Two questlines, because one tag can't be both: in the first, Gated and Source share a tag, as two copies of one Step do. In the
+	// second, Chapter is a Linked Questline that places the questline with that tag.
+	for (const bool bChapterPlacesAQuestline : { false, true })
+	{
+		const TCHAR* Case = bChapterPlacesAQuestline ? TEXT("a placed questline") : TEXT("a shared tag");
+		const auto Label = [Case](const FString& Claim) { return FString::Printf(TEXT("%s: %s"), Case, *Claim); };
+
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetDisplay(F.Graph.Get(), INVTEXT("The Fixture"), INVTEXT("A questline built in code."));
+		FAccess::SetDisplay(F.Gated, INVTEXT("Open the gate"), INVTEXT("It is shut."));
+		FAccess::SetDisplay(F.Chapter, INVTEXT("Chapter One"), INVTEXT("Where it starts."));
+		FAccess::SetOrder(F.Gated, 3, 1, 1);
+		FAccess::SetOrder(F.Source, 0, 2, 2);
+		FAccess::SetOrder(F.Chapter, -2, 3, 6);
+		FAccess::SetOrder(F.Inner, 0, 4, 4);
+		FAccess::SetOrder(F.Nested, 0, 5, 6);
+		FAccess::SetOrder(F.Deep, 7, 6, 6);
+		UQuestStepGateTestUtility* Utility;
+		F.AddUtility(TAG_StepGate_Questline, Utility);   // has no tag, so neither game's catalog lists it
+		if (bChapterPlacesAQuestline)
+		{
+			FAccess::MakeLinkedQuestline(F.Chapter, TAG_StepGate_Linked);
+		}
+		else
+		{
+			FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Gated, TAG_StepGate_Linked);
+			FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Source, TAG_StepGate_Linked);
+		}
+		const TArray<FGameplayTag> Tags = { TAG_StepGate_Questline, TAG_StepGate_Gated, TAG_StepGate_Source, TAG_StepGate_Chapter,
+			TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep, TAG_StepGate_Linked };
+
+		// The first game describes the questline before any game has registered it, as a client in its own process does.
+		if (!TestFalse(*Label(TEXT("the first game's catalog knows Gated before the questline is described")),
+			F.QuestState->IsKnownQuestTag(TAG_StepGate_Gated)))
+		{
+			return false;
+		}
+		FAccess::Describe(F.Manager, F.Graph.Get());
+		const TArray<FString> Described = ReadCatalog(F.QuestState, Tags);
+
+		FSecondGame Second;
+		if (!Second.Build(*this)) return false;
+		FAccess::Register(Second.Manager, F.Graph.Get());
+		const TArray<FString> Registered = ReadCatalog(Second.QuestState, Tags);
+
+		// Detector check: the registered game's catalog has to hold something of each kind, or the comparison below matches two blanks.
+		const UQuestStateSubsystem* Reference = Second.QuestState;
+		bool bReferenceIsFull = TestTrue(*Label(TEXT("the registered game knows Deep")), Reference->IsKnownQuestTag(TAG_StepGate_Deep));
+		bReferenceIsFull &= TestTrue(*Label(TEXT("the registered game knows the questline")), Reference->IsKnownQuestTag(TAG_StepGate_Questline));
+		bReferenceIsFull &= TestTrue(*Label(TEXT("the registered game has Chapter as a container")), Reference->IsContainerTag(TAG_StepGate_Chapter));
+		bReferenceIsFull &= TestFalse(*Label(TEXT("the registered game has Gated as a container")), Reference->IsContainerTag(TAG_StepGate_Gated));
+		bReferenceIsFull &= TestEqual(*Label(TEXT("the registered game's name for Gated")),
+			Reference->GetDisplayName(TAG_StepGate_Gated).ToString(), FString(TEXT("Open the gate")));
+		bReferenceIsFull &= TestEqual(*Label(TEXT("the registered game's name for the questline")),
+			Reference->GetDisplayName(TAG_StepGate_Questline).ToString(), FString(TEXT("The Fixture")));
+		bReferenceIsFull &= TestEqual(*Label(TEXT("the registered game's order bias for Deep")), Reference->GetOrderBias(TAG_StepGate_Deep), 7);
+		bReferenceIsFull &= TestEqual(*Label(TEXT("the registered game's position for Chapter")),
+			Reference->GetAuthoredPosition(TAG_StepGate_Chapter), 3);
+		if (bChapterPlacesAQuestline)
+		{
+			bReferenceIsFull &= TestEqual(*Label(TEXT("the questline the registered game has Chapter placing")),
+				Reference->GetPlacementIdentityForCanonical(TAG_StepGate_Chapter).ToString(), TAG_StepGate_Linked.ToString());
+		}
+		else
+		{
+			const TArray<FGameplayTag> StandsFor = Reference->ResolveCanonicalTags(TAG_StepGate_Linked);
+			bReferenceIsFull &= TestTrue(*Label(TEXT("the registered game has the shared tag standing for both Gated and Source")),
+				StandsFor.Contains(TAG_StepGate_Gated) && StandsFor.Contains(TAG_StepGate_Source));
+		}
+		if (!bReferenceIsFull) return false;
+
+		for (int32 Index = 0; Index < Tags.Num(); ++Index)
+		{
+			TestEqual(*Label(FString::Printf(TEXT("what the described game's catalog says about %s"), *Tags[Index].ToString())),
+				Described[Index], Registered[Index]);
+		}
+	}
+	return true;
+}
+
+/** Describing a questline leaves its nodes as they were, and the manager registers none of them. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCatalog_DescribingRegistersNothing,
+	"SimpleQuest.Catalog.DescribingAQuestlineRegistersNothing", QuestStepGateTest::Flags)
+bool FQuestCatalog_DescribingRegistersNothing::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	const int32 RegisteredBefore = FAccess::RegisteredNodeCount(F.Manager);
+
+	FAccess::Describe(F.Manager, F.Graph.Get());
+
+	// A precondition, not a claim under test: every check after it would also pass if nothing had been described.
+	if (!TestTrue(TEXT("the catalog knows Gated once its questline is described"), F.QuestState->IsKnownQuestTag(TAG_StepGate_Gated)))
+	{
+		return false;
+	}
+	TestEqual(TEXT("nodes the manager registered while describing"), FAccess::RegisteredNodeCount(F.Manager) - RegisteredBefore, 0);
+	for (const UQuestStep* Step : { F.Gated, F.Source })
+	{
+		TestFalse(TEXT("a described Step has its tag written onto it"), Step->GetContextualTag().IsValid());
+		TestFalse(TEXT("the manager is bound to a described Step's start"), Step->OnNodeStarted.IsBound());
+		TestFalse(TEXT("the manager is bound to a described Step's completion"), Step->OnNodeCompleted.IsBound());
+	}
+	return true;
+}
+
+/**
+ * Describing a questline that is registered and running leaves it running, whether another game describes it or its own does. In PIE a
+ * client describes the very objects the server's game is running.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCatalog_DescribingLeavesARunningQuestlineAlone,
+	"SimpleQuest.Catalog.DescribingARunningQuestlineLeavesItRunning", QuestStepGateTest::Flags)
+bool FQuestCatalog_DescribingLeavesARunningQuestlineAlone::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	if (!F.StartLive(*this, F.Gated)) return false;
+	const UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+	const TArray<FGameplayTag> Tags = { TAG_StepGate_Questline, TAG_StepGate_Gated, TAG_StepGate_Source };
+	const FString ManagerBefore = FString::Join(FAccess::DescribeManager(F.Manager), TEXT("; "));
+	const FString CatalogBefore = FString::Join(ReadCatalog(F.QuestState, Tags), TEXT("; "));
+	const int32 RegisteredBefore = FAccess::RegisteredNodeCount(F.Manager);
+
+	FSecondGame Second;
+	if (!Second.Build(*this)) return false;
+	FAccess::Describe(Second.Manager, F.Graph.Get());   // another game, as a PIE client does
+	FAccess::Describe(F.Manager, F.Graph.Get());        // the game that is running it
+	FAccess::Describe(F.Manager, F.Graph.Get());        // and once more
+
+	// A precondition, as above.
+	if (!TestTrue(TEXT("the second game's catalog knows Gated once it has described the questline"),
+		Second.QuestState->IsKnownQuestTag(TAG_StepGate_Gated)))
+	{
+		return false;
+	}
+	TestEqual(TEXT("the tag on Gated, which the first game is running"), F.Gated->GetContextualTag().ToString(), TAG_StepGate_Gated.ToString());
+	TestTrue(TEXT("Gated still holds the objective it was running"), F.ObjectiveOf(F.Gated) == Objective);
+	TestTrue(TEXT("Gated is still running in the first game"), F.IsLive(TAG_StepGate_Gated));
+	TestEqual(TEXT("nodes the first game's manager has registered"), FAccess::RegisteredNodeCount(F.Manager), RegisteredBefore);
+	TestEqual(TEXT("what the first game's manager keeps"), FString::Join(FAccess::DescribeManager(F.Manager), TEXT("; ")), ManagerBefore);
+	TestEqual(TEXT("what the first game's catalog says"), FString::Join(ReadCatalog(F.QuestState, Tags), TEXT("; ")), CatalogBefore);
+
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	TestTrue(TEXT("Gated completes in the first game when its objective finishes"), F.IsCompleted(TAG_StepGate_Gated));
+	TestFalse(TEXT("Gated's completion reached the second game's facts"), FQuestLifecycleQuery::IsCompleted(Second.WorldState, TAG_StepGate_Gated));
+	return true;
+}
+
+/**
+ * A root questline is a compiled one that no other questline places. The manager reads that from what each saved questline says about
+ * itself in the asset registry, so this test reads the project's own questlines: only a saved asset says anything there.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCatalog_ARootIsPlacedByNoOther,
+	"SimpleQuest.Catalog.ARootQuestlineIsOneThatNoOtherPlaces", QuestStepGateTest::Flags)
+bool FQuestCatalog_ARootIsPlacedByNoOther::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+
+	FARFilter Filter;
+	Filter.ClassPaths.Add(UQuestlineGraph::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
+	TArray<FAssetData> Questlines;
+	FAssetRegistryModule::GetRegistry().GetAssets(Filter, Questlines);
+
+	// Every questline some questline places. A pair that names a tag which is no longer registered is left out, as the manager leaves it out.
+	const auto IsRegistered = [](const FString& TagName) { return UGameplayTagsManager::Get().RequestGameplayTag(FName(*TagName), false).IsValid(); };
+	TSet<FString> PlacedBySomething;
+	for (const FAssetData& Questline : Questlines)
+	{
+		FString Placements;
+		if (!Questline.GetTagValue(TEXT("CompiledPlacementIdentities"), Placements)) continue;
+		TArray<FString> Pairs;
+		Placements.ParseIntoArray(Pairs, TEXT("|"), true);
+		for (const FString& Pair : Pairs)
+		{
+			FString PlacedAs, Identity;
+			if (Pair.Split(TEXT("="), &PlacedAs, &Identity) && IsRegistered(PlacedAs) && IsRegistered(Identity)) { PlacedBySomething.Add(Identity); }
+		}
+	}
+	TArray<FString> Expected;
+	int32 Compiled = 0;
+	for (const FAssetData& Questline : Questlines)
+	{
+		FString Identity;
+		if (!Questline.GetTagValue(TEXT("CompiledIdentityTag"), Identity) || Identity.IsEmpty()) continue;
+		++Compiled;
+		if (!PlacedBySomething.Contains(Identity)) { Expected.Add(Questline.GetSoftObjectPath().ToString()); }
+	}
+	// Without a placed questline and an unplaced one there is nothing to tell apart. The plugin's QuickStart chapters have both.
+	if (Expected.IsEmpty() || Expected.Num() == Compiled)
+	{
+		AddWarning(FString::Printf(TEXT("Nothing to check: of %d compiled questline(s) in this project, %d are placed by another. ")
+			TEXT("This test needs at least one that is and one that isn't."), Compiled, Compiled - Expected.Num()));
+		return true;
+	}
+
+	TArray<FString> Roots;
+	for (const FAssetData& Root : FQuestStepGateTestAccess::RootQuestlineAssets(F.Manager)) { Roots.Add(Root.GetSoftObjectPath().ToString()); }
+	Roots.Sort();
+	Expected.Sort();
+	TestEqual(TEXT("the root questlines"), FString::Join(Roots, TEXT(", ")), FString::Join(Expected, TEXT(", ")));
+	return true;
+}
 
 #endif // WITH_DEV_AUTOMATION_TESTS
 

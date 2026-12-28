@@ -448,6 +448,25 @@ protected:
 	 */
 	virtual void ResetQuestState();
 
+	/**
+	 * Fills the state subsystem's catalog from a questline's compiled data and does nothing else. Writes each node's tag, its
+	 * aliases, whether it is a container, the asset a placement speaks for, its display data, and its ordering keys, plus the
+	 * questline's own display record: the records RegisterQuestlineGraph writes, so queries and catch-up answer the same way.
+	 * No node is registered, reset, or bound, no prerequisite rule starts watching, and nothing subscribes, so the questline
+	 * can't run here. For a game that shows quests which run somewhere else, such as a network client whose quest surfaces
+	 * catch up to the server's facts. Safe to repeat, and safe on a questline that is registered and running, here or in
+	 * another game instance: nothing is written onto its nodes.
+	 */
+	void DescribeQuestlineGraph(const UQuestlineGraph* Graph) const;
+
+	/**
+	 * Every compiled questline asset that no other asset places: the assets whose own compile runs when they start. A placed
+	 * asset is inlined into the compile of the asset that places it, where its own spellings are aliases, so describing or
+	 * preloading it on its own would list its nodes twice. Read from asset registry tags; loads nothing. Empty until the
+	 * asset registry has finished scanning.
+	 */
+	TArray<FAssetData> GetRootQuestlineAssets() const;
+
 private:
 	void LoadCompiledDisplayIni() const;
 	
@@ -684,17 +703,28 @@ private:
 	void RegisterLoadedNodeInstance(FName Key, UQuestNodeBase* Instance);
 		
 	/**
-	 * Pushes all per-perspective state-subsystem registrations for a freshly-registered node instance - its
-	 * canonical ContextualTag plus every AssetScopedAliasTag. Per perspective: KnownQuests, alias mapping (when not
-	 * the canonical), container classification, display data. Centralizes the registration bundle so the invariant
-	 * "every perspective gets the full bookkeeping" lives in one place.
+	 * Pushes all per-perspective state-subsystem registrations for one node - its canonical tag plus every alias. Per
+	 * perspective: KnownQuests, alias mapping (when not the canonical), container classification, display data, and ordering
+	 * keys. Centralizes the registration bundle so the invariant "every perspective gets the full bookkeeping" lives in one
+	 * place.
 	 *
-	 * Called by RegisterQuestlineGraph during instance registration. Idempotent across the underlying registrations:
-	 * multiple placements of the same sub-questline share a class-channel AssetScopedAliasTag, so each placement
-	 * registers it - re-registering an already-known tag / alias mapping / container classification / display-data
-	 * record is a no-op or harmless overwrite.
+	 * Takes the tags as arguments rather than reading them off the node. Registration resolves a node's tags from the compiled
+	 * keys and writes them onto the node; DescribeQuestlineGraph resolves the same keys and writes nothing onto the node, which
+	 * may belong to a questline that is running in another game instance (in PIE, the server's runs the very same objects).
+	 *
+	 * Called by RegisterQuestlineGraph during instance registration and by DescribeQuestlineGraph. Idempotent across the
+	 * underlying registrations: multiple placements of the same sub-questline share a class-channel AssetScopedAliasTag, so
+	 * each placement registers it - re-registering an already-known tag / alias mapping / container classification /
+	 * display-data record is a no-op or harmless overwrite.
 	 */
-	void RegisterAllNodePerspectives(const UQuestNodeBase* Instance) const;
+	void RegisterAllNodePerspectives(const UQuestNodeBase& Node, FGameplayTag Canonical, TConstArrayView<FGameplayTag> AliasTags) const;
+
+	/**
+	 * Writes a questline asset's own display record under its identity tag. The nodes' records come from
+	 * RegisterAllNodePerspectives; the asset carries its own DisplayName, Description, and DisplayData, which need their own
+	 * write. Shared by RegisterQuestlineGraph and DescribeQuestlineGraph.
+	 */
+	void RegisterQuestlineAssetDisplay(const UQuestlineGraph& Graph) const;
 
 	UPROPERTY()
 	TObjectPtr<USignalSubsystem> QuestSignalSubsystem;

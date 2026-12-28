@@ -609,11 +609,16 @@ event pins had fired since 0.8.1.
   Table still warns how many wires, nested nodes, and rewards the table has
   no place for. That warning said they "would be lost"; nothing was removed
   from the questline, so it now says they would not be written.
+  - Thanks to **DeadMorose777**, who reported the lost wires in
+    [issue #40](https://github.com/TheGeebus/SimpleQuest/issues/40) and the moved nodes in
+    [issue #39](https://github.com/TheGeebus/SimpleQuest/issues/39).
 
 - **A row nested inside itself is refused.** A row whose nesting leads back
   to itself, directly or through other rows, now stops the import with the
   row's name, and a re-import refuses to move a Quest into a Quest it already
   holds. Before, nothing checked for either.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #39](https://github.com/TheGeebus/SimpleQuest/issues/39).
 
 - **Re-import plans no longer warn about a `struct` column.** Since 0.8.0,
   planning an in-place re-import warned that column 'struct' matches no
@@ -709,6 +714,8 @@ event pins had fired since 0.8.1.
   ignored an event for its type was counted as having received it. Now only a
   call to your function counts. An event two matching subscriptions both hear
   still arrives once.
+  - Thanks to **DeadMorose777**, who reported this in
+    [issue #44](https://github.com/TheGeebus/SimpleQuest/issues/44).
 
 - **A function subscribed twice to the same tag is called once per event.** It
   was called twice when the event went out on a single tag.

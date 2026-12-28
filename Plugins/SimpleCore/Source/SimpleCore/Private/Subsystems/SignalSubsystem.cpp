@@ -19,6 +19,8 @@ void USignalSubsystem::PublishRawMessage(const FGameplayTag Channel, const FInst
 
     TRACE_CPUPROFILER_EVENT_SCOPE(USignalSubsystem_PublishRawMessage);
 
+    if (Channel.IsValid()) { OnMessagePublished.Broadcast(MakeArrayView(&Channel, 1), Payload, false); }
+
     TSet<FGameplayTag> VisitedTags;
     FGameplayTag CurrentTag = Channel;
     int32 LevelsFired = 0;
@@ -293,6 +295,8 @@ void USignalSubsystem::PublishMessageOnChannelsRaw(TArray<FGameplayTag> Channels
         }
     }
     if (CleanChannels.IsEmpty()) return;
+
+    OnMessagePublished.Broadcast(CleanChannels, Payload, bAllChannels);
 
     DispatchOnChannels(CleanChannels, Payload, bAllChannels);
 }

@@ -1082,6 +1082,215 @@ bool FSimpleCoreNodes_FactEventsWaitForAHold::RunTest(const FString& Parameters)
 }
 
 // -------------------------------------------------------------------------------------------------
+// Two delegates for a tool that writes down what the store and the bus did, in the order they did it:
+// OnFactWritten hears every write as it is made, and OnMessagePublished hears every publish before
+// its subscribers do.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateTaps_EveryWriteIsReportedAsItIsMade,
+	"SimpleCore.WorldState.Taps.EveryWriteIsReportedAsItIsMade", CatchUpTestFlags)
+bool FWorldStateTaps_EveryWriteIsReportedAsItIsMade::RunTest(const FString& Parameters)
+{
+	// One list of everything heard, in the order it was heard: each write, each event the store published, and OnAnyFactChanged.
+	// Declared ahead of the fixture so that it outlives the store and the bus it listens to.
+	TArray<FString> Heard;
+
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	UWorldStateSubsystem* WorldState = Fixture.WorldState;
+
+	const auto Leaf = [](const FGameplayTag& Tag)
+	{
+		FString Parents, Name;
+		return Tag.ToString().Split(TEXT("."), &Parents, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd) ? Name : Tag.ToString();
+	};
+	WorldState->OnFactWritten.AddLambda([&Heard, Leaf](const FGameplayTag Tag, const int32 NewCount, const bool bPublishes)
+	{
+		Heard.Add(FString::Printf(TEXT("write %s=%d%s"), *Leaf(Tag), NewCount, bPublishes ? TEXT(" published") : TEXT("")));
+	});
+	WorldState->OnAnyFactChanged.AddLambda([&Heard] { Heard.Add(TEXT("changed")); });
+	Fixture.Signals->OnMessagePublished.AddLambda([&Heard, Leaf](TConstArrayView<FGameplayTag>, const FInstancedStruct& Payload, bool)
+	{
+		const FWorldStateFactAddedEvent* Added = Payload.GetPtr<FWorldStateFactAddedEvent>();
+		const FWorldStateFactRemovedEvent* Removed = Payload.GetPtr<FWorldStateFactRemovedEvent>();
+		if (Added) { Heard.Add(TEXT("added ") + Leaf(Added->StateTag)); }
+		if (Removed) { Heard.Add(TEXT("removed ") + Leaf(Removed->StateTag)); }
+	});
+
+	// Everything heard since the last call, as one line, so a failure shows the whole order.
+	const auto Take = [&Heard]
+	{
+		const FString Line = FString::Join(Heard, TEXT(", "));
+		Heard.Reset();
+		return Line;
+	};
+
+	// Outside a scope: the write, then the event it causes if there is one, then OnAnyFactChanged.
+	WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("heard for a first add"), Take(), FString(TEXT("write Alpha=1 published, added Alpha, changed")));
+	WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("heard for a second add, which publishes nothing"), Take(), FString(TEXT("write Alpha=2, changed")));
+	WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("heard for a remove that leaves the fact true"), Take(), FString(TEXT("write Alpha=1, changed")));
+	WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("heard for the remove that ends the fact"), Take(), FString(TEXT("write Alpha=0 published, removed Alpha, changed")));
+	WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	WorldState->ClearFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("heard for a remove and a clear of a fact that isn't there"), Take(), FString());
+
+	// The broadcast mode decides whether the write says it publishes.
+	WorldState->AddFact(TAG_CatchUpFixture_Bravo, EFactBroadcastMode::Suppress);
+	TestEqual(TEXT("heard for a first add with Suppress"), Take(), FString(TEXT("write Bravo=1, changed")));
+	WorldState->AddFact(TAG_CatchUpFixture_Bravo, EFactBroadcastMode::Always);
+	TestEqual(TEXT("heard for a second add with Always"), Take(), FString(TEXT("write Bravo=2 published, added Bravo, changed")));
+	WorldState->ClearFact(TAG_CatchUpFixture_Bravo);
+	TestEqual(TEXT("heard for a clear of a fact counted twice"), Take(), FString(TEXT("write Bravo=0 published, removed Bravo, changed")));
+	WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	Take();
+	WorldState->ClearFact(TAG_CatchUpFixture_Bravo, /*bSuppressBroadcast*/ true);
+	TestEqual(TEXT("heard for a clear with its event suppressed"), Take(), FString(TEXT("write Bravo=0, changed")));
+
+	// Inside a scope each write is heard as it is made, ahead of every event, and the events wait for the scope to end.
+	{
+		const FScopedFactChanges Together(WorldState);
+		WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+		WorldState->AddFact(TAG_CatchUpFixture_Deep, EFactBroadcastMode::Suppress);
+		WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+		TestEqual(TEXT("heard inside a scope, before it ends"), Take(),
+			FString(TEXT("write Alpha=1 published, write Deep=1, write Alpha=0 published")));
+	}
+	TestEqual(TEXT("heard as the scope ends"), Take(), FString(TEXT("added Alpha, removed Alpha, changed")));
+
+	// Clear All Facts is one scope: every write, then every event.
+	WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Take();
+	WorldState->ClearAllFacts();
+	TestEqual(TEXT("heard for Clear All Facts with two facts in the store"), Take(),
+		FString(TEXT("write Alpha=0 published, write Deep=0 published, removed Alpha, removed Deep, changed")));
+
+	// Restore Facts replaces the store in one step, publishes nothing, and reports each count it changed, in tag order.
+	WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	WorldState->AddFact(TAG_CatchUpFixture_Unrelated);
+	Take();
+	TMap<FGameplayTag, int32> Loaded;
+	Loaded.Add(TAG_CatchUpFixture_Deep, 3);
+	Loaded.Add(TAG_CatchUpFixture_Bravo, 1);
+	Loaded.Add(TAG_CatchUpFixture_Alpha, 1);
+	WorldState->RestoreFacts(Loaded);
+	TestEqual(TEXT("heard for a restore that lowers one count, leaves one alone, adds a fact, and drops one"), Take(),
+		FString(TEXT("write Alpha=1, write Deep=3, write CatchUpFixtureOther=0, changed")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSignalTaps_EveryPublishIsReportedBeforeItsSubscribers,
+	"SimpleCore.Signal.Taps.EveryPublishIsReportedBeforeItsSubscribers", CatchUpTestFlags)
+bool FSignalTaps_EveryPublishIsReportedBeforeItsSubscribers::RunTest(const FString& Parameters)
+{
+	// What one call to OnMessagePublished said, and how many times the subscriber had been called by then.
+	struct FReport
+	{
+		TArray<FGameplayTag> Channels;
+		FInstancedStruct Payload;
+		bool bAllChannels = false;
+		int32 CallsByThen = 0;
+	};
+
+	// Both declared ahead of the fixture, so that they outlive the bus that reports to them.
+	TArray<FReport> Reports;
+	const TStrongObjectPtr<USignalDedupeTestListener> Subscriber(NewObject<USignalDedupeTestListener>());
+
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	USignalSubsystem* Signals = Fixture.Signals;
+
+	// One handler, subscribed to the root and to a tag beneath it. A publish that removes repeats calls it once.
+	Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_CatchUpFixture_Root, Subscriber.Get(), &USignalDedupeTestListener::HandlerA);
+	Signals->SubscribeMessage<FSignalDedupeTestEvent>(TAG_CatchUpFixture_Alpha, Subscriber.Get(), &USignalDedupeTestListener::HandlerA);
+	Signals->OnMessagePublished.AddLambda([&Reports, &Subscriber](const TConstArrayView<FGameplayTag> Channels, const FInstancedStruct& Payload,
+		const bool bAllChannels)
+	{
+		FReport& Report = Reports.AddDefaulted_GetRef();
+		Report.Channels = Channels;
+		Report.Payload = Payload;
+		Report.bAllChannels = bAllChannels;
+		Report.CallsByThen = Subscriber->CallsA;
+	});
+
+	// Each event carries its own number, so a report can be matched to the publish it is for.
+	const auto Event = [](const int32 Value)
+	{
+		FSignalDedupeTestEvent Numbered;
+		Numbered.Value = Value;
+		return Numbered;
+	};
+	const auto NumberOf = [](const FReport& Report)
+	{
+		const FSignalDedupeTestEvent* Numbered = Report.Payload.GetPtr<FSignalDedupeTestEvent>();
+		return Numbered ? Numbered->Value : -1;
+	};
+
+	// The three ways to publish, what each is reported as, and how many times it calls the subscriber.
+	struct FWay
+	{
+		const TCHAR* Name;
+		TFunction<void()> Publish;
+		TArray<FGameplayTag> ChannelsReported;
+		bool bAllChannelsReported;
+		int32 Calls;
+	};
+	const TArray<FGameplayTag> Untidy = { TAG_CatchUpFixture_Alpha, FGameplayTag(), TAG_CatchUpFixture_Deep, TAG_CatchUpFixture_Alpha };
+	const TArray<FGameplayTag> Tidy = { TAG_CatchUpFixture_Alpha, TAG_CatchUpFixture_Deep };
+	const TArray<FWay> Ways = {
+		{ TEXT("a publish on one channel"), [&] { Signals->PublishMessage(TAG_CatchUpFixture_Alpha, Event(1)); },
+			{ TAG_CatchUpFixture_Alpha }, false, 1 },
+		{ TEXT("a publish on several channels"), [&] { Signals->PublishMessageOnChannels(Untidy, Event(2)); }, Tidy, false, 1 },
+		{ TEXT("a publish on all of several channels"), [&] { Signals->PublishMessageOnChannels(Untidy, Event(3), true); }, Tidy, true, 3 },
+	};
+	for (const FWay& Way : Ways)
+	{
+		Reports.Reset();
+		Subscriber->CallsA = 0;
+		Way.Publish();
+		if (!TestEqual(*FString::Printf(TEXT("reports for %s"), Way.Name), Reports.Num(), 1)) return false;
+		const FReport Report = Reports[0];
+		TestTrue(*FString::Printf(TEXT("channels reported for %s: each valid one once, in the order given"), Way.Name),
+			Report.Channels == Way.ChannelsReported);
+		TestEqual(*FString::Printf(TEXT("all channels, as reported for %s"), Way.Name), Report.bAllChannels, Way.bAllChannelsReported);
+		TestEqual(*FString::Printf(TEXT("subscriber calls made before the report for %s"), Way.Name), Report.CallsByThen, 0);
+		TestEqual(*FString::Printf(TEXT("subscriber calls made by %s"), Way.Name), Subscriber->CallsA, Way.Calls);
+
+		// Published again from the report alone, it reaches the subscriber the same way.
+		const FGameplayTag ChannelGiven = Subscriber->LastChannelA;
+		Subscriber->CallsA = 0;
+		Subscriber->LastChannelA = FGameplayTag();
+		Signals->PublishMessageOnChannelsRaw(Report.Channels, Report.Payload, Report.bAllChannels);
+		TestEqual(*FString::Printf(TEXT("subscriber calls when %s is published again from its report"), Way.Name), Subscriber->CallsA, Way.Calls);
+		TestTrue(*FString::Printf(TEXT("the channel the subscriber is given when %s is published again from its report"), Way.Name),
+			Subscriber->LastChannelA == ChannelGiven);
+	}
+
+	// A publish nobody hears is still reported. One with no valid channel is not.
+	Reports.Reset();
+	Signals->PublishMessage(TAG_CatchUpFixture_Unrelated, Event(4));
+	Signals->PublishRawMessage(FGameplayTag(), FInstancedStruct::Make(Event(5)));
+	Signals->PublishMessageOnChannels(TArray<FGameplayTag>{ FGameplayTag() }, Event(6));
+	TestEqual(TEXT("reports for one publish nobody hears and two with no valid channel"), Reports.Num(), 1);
+	TestEqual(TEXT("the number of the event that was reported"), Reports.Num() > 0 ? NumberOf(Reports[0]) : -1, 4);
+
+	// A publish made by a subscriber is reported when it is made, partway through the publish that called the subscriber.
+	Reports.Reset();
+	Subscriber->CallsA = 0;
+	Subscriber->OnA = [Signals, &Event] { Signals->PublishMessage(TAG_CatchUpFixture_Unrelated, Event(8)); };
+	Signals->PublishMessage(TAG_CatchUpFixture_Deep, Event(7));
+	Subscriber->OnA = nullptr;
+	if (!TestEqual(TEXT("reports for a publish whose subscriber publishes"), Reports.Num(), 2)) return false;
+	TestTrue(TEXT("the outer publish is reported first, then the one its subscriber made"), NumberOf(Reports[0]) == 7 && NumberOf(Reports[1]) == 8);
+	TestEqual(TEXT("subscriber calls made before the inner publish was reported"), Reports[1].CallsByThen, 1);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
 // A node called from something that isn't part of a running game has nothing to act on, and says so by
 // name. Two callers are left quiet on purpose: the unsubscribe nodes, which run during teardown, and
 // anything in an editor world, where a Construction Script can run every frame.

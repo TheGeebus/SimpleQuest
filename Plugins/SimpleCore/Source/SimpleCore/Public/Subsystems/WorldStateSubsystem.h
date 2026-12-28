@@ -66,6 +66,9 @@ struct SIMPLECORE_API FWorldStateFactRemovedEvent : public FSignalEventBase
 /** Multicast fired after any mutation to WorldFacts. See UWorldStateSubsystem::OnAnyFactChanged for semantics. */
 DECLARE_MULTICAST_DELEGATE(FOnAnyFactChanged);
 
+/** Fired for each change to a fact's count, as it is made. See UWorldStateSubsystem::OnFactWritten. */
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnFactWritten, FGameplayTag /*Tag*/, int32 /*NewCount*/, bool /*bPublishes*/);
+
 /**
  * The events Blueprint's Subscribe To Fact Added and Subscribe To Fact Removed nodes call. They carry what the Observer
  * component's On Fact Added and On Fact Removed carry, so a graph reads the fact's tag and Catch Up from the event's pins.
@@ -264,6 +267,22 @@ public:
      */
     FOnAnyFactChanged OnAnyFactChanged;
 
+    /**
+     * Called for every change to a fact's count, at the moment it is made: once for each AddFact, RemoveFact, or ClearFact that
+     * changes something, and once per fact for ClearAllFacts. Inside an FScopedFactChanges it is still called for each change
+     * right away, where the fact events and OnAnyFactChanged wait for the scope to end. So it hears every write, in the order
+     * the writes were made, which is what a tool that records or mirrors the store needs.
+     *
+     * NewCount is the fact's count after the change, and zero when the fact is gone. bPublishes says whether the store publishes
+     * a fact added or fact removed event for this change. The call comes before that event.
+     *
+     * RestoreFacts replaces the whole store in one step. It calls this once for each fact whose count is different afterward, in
+     * tag order, with bPublishes false.
+     *
+     * Don't change a fact from a handler. Handlers bound after yours would hear of your change before the one that caused it.
+     */
+    FOnFactWritten OnFactWritten;
+
     // ── Readiness holds ──────────────────────────────────────────────────────────────────────────────────────────
     //
     // Most stores are complete when play begins. One that is filled from elsewhere afterwards - a network client whose
@@ -329,8 +348,11 @@ private:
     /** Set by any change, published or not, until OnAnyFactChanged has fired for it. */
     bool bAnyFactChanged = false;
 
-    /** Every change to a fact ends here, once it has been made. Publishes it now, or leaves that to the scope it was made in. */
-    void NoteChange(FGameplayTag Tag, bool bAdded, bool bPublish);
+    /**
+     * Every change to a fact ends here, once it has been made. Reports it to OnFactWritten, then publishes it now or leaves that
+     * to the scope it was made in.
+     */
+    void NoteChange(FGameplayTag Tag, int32 NewCount, bool bAdded, bool bPublish);
     void PublishChanges();
 
     /** Who is still filling the store - see AddReadinessHold. Empty means ready. */

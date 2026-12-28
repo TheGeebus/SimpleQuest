@@ -173,6 +173,18 @@ event pins had fired since 0.8.1.
   It returns nothing until the asset registry has finished scanning. Both are
   C++ only.
 
+- **SimpleCore: a tool can hear every publish and every fact write.** Two
+  delegates for a tool that records or passes on what happens, such as a log,
+  a replay, or a network mirror. `OnMessagePublished` on `USignalSubsystem`
+  is called once for every publish, before its subscribers, with the channels
+  it went out on. `OnFactWritten` on `UWorldStateSubsystem` is called for
+  every change to a fact's count as it is made, with the new count and
+  whether the store publishes a fact event for it. It is called right away
+  even when several changes are grouped so that their events go out together,
+  so it hears the writes in the order they were made. Restore Facts reports
+  each count it changed. Gameplay code subscribes to a channel or a fact
+  instead. Both are C++ only.
+
 - **A Mapping can say which Quest each row is inside.** Set Nesting Column on
   a Mapping asset to one of your columns. Each cell holds the key of the
   Quest's row that the node sits inside, or `root` for the top level. An

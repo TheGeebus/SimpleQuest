@@ -61,6 +61,9 @@ struct FSignalSubscriberRecord
  */
 DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnSignalReceived, FGameplayTag, MatchedChannel, FInstancedStruct, Payload);
 
+/** What USignalSubsystem::OnMessagePublished calls. Channels is only good for the length of the call, so a handler that must keep it should copy it. */
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnSignalPublished, TConstArrayView<FGameplayTag> /*Channels*/, const FInstancedStruct& /*Payload*/, bool /*bAllChannels*/);
+
 UCLASS()
 class SIMPLECORE_API USignalSubsystem : public UGameInstanceSubsystem
 {
@@ -198,6 +201,20 @@ public:
      * broadcast-ordering contract that state-before-broadcast subscribers depend on keeps holding.
      */
     int32 UnsubscribeFromChannel(FGameplayTag Channel, UObject* Listener);
+
+    /**
+     * Called once for every publish, before any subscriber hears it and whether or not anyone is subscribed. For a tool that
+     * writes down or passes on what the bus carries, such as a log, a replay, or a network mirror. Gameplay code subscribes to
+     * a channel instead.
+     *
+     * Channels is the channel the event went out on, or the whole set for a publish on several, with invalid tags and repeats
+     * already dropped. bAllChannels is as the publisher passed it, and false for a publish on one channel. Calling
+     * PublishMessageOnChannelsRaw with the same three reaches the same handlers the same number of times.
+     *
+     * A publish made by a subscriber is reported when it is made, partway through the publish that called the subscriber.
+     * Nothing is reported for a publish with no valid channel, or once the game is shutting down.
+     */
+    FOnSignalPublished OnMessagePublished;
 
     /**
      * Identity for "this object, called through this function" - the deduplication key for a publish. See

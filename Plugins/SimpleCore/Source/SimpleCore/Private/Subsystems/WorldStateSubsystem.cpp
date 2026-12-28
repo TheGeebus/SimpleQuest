@@ -31,7 +31,7 @@ void UWorldStateSubsystem::AddFact(const FGameplayTag Tag, const EFactBroadcastM
 		NewCount,
 		bShouldBroadcast ? TEXT("yes") : TEXT("no"));
 
-	NoteChange(Tag, true, bShouldBroadcast);
+	NoteChange(Tag, NewCount, true, bShouldBroadcast);
 }
 
 void UWorldStateSubsystem::RemoveFact(const FGameplayTag Tag, const EFactBroadcastMode BroadcastMode)
@@ -50,7 +50,7 @@ void UWorldStateSubsystem::RemoveFact(const FGameplayTag Tag, const EFactBroadca
 		Remaining,
 		bShouldBroadcast ? TEXT("yes") : TEXT("no"));
 
-	NoteChange(Tag, false, bShouldBroadcast);
+	NoteChange(Tag, Remaining, false, bShouldBroadcast);
 }
 
 void UWorldStateSubsystem::ClearFact(const FGameplayTag Tag, const bool bSuppressBroadcast)
@@ -62,7 +62,7 @@ void UWorldStateSubsystem::ClearFact(const FGameplayTag Tag, const bool bSuppres
 		*Tag.ToString(),
 		bSuppressBroadcast ? TEXT("no") : TEXT("yes"));
 
-	NoteChange(Tag, false, !bSuppressBroadcast);
+	NoteChange(Tag, 0, false, !bSuppressBroadcast);
 }
 
 void UWorldStateSubsystem::ClearAllFacts(const bool bSuppressBroadcast)
@@ -92,10 +92,13 @@ FScopedFactChanges::~FScopedFactChanges()
 	WorldState->PublishChanges();
 }
 
-void UWorldStateSubsystem::NoteChange(const FGameplayTag Tag, const bool bAdded, const bool bPublish)
+void UWorldStateSubsystem::NoteChange(const FGameplayTag Tag, const int32 NewCount, const bool bAdded, const bool bPublish)
 {
 	if (bPublish) { UnpublishedChanges.Add({ Tag, bAdded }); }
 	bAnyFactChanged = true;
+
+	// Before anything is published, so whoever is bound hears of the write ahead of the event it causes.
+	OnFactWritten.Broadcast(Tag, NewCount, bPublish);
 	if (OpenChangeScopes == 0) { PublishChanges(); }
 }
 
@@ -334,6 +337,23 @@ void UWorldStateSubsystem::RestoreFacts(const TMap<FGameplayTag, int32>& InFacts
 	UnpublishedChanges.Reset();
 
 	UE_LOG(LogSimpleCore, Log, TEXT("WorldState::RestoreFacts: %d fact(s) restored, replacing %d"), WorldFacts.Num(), Before.Num());
+
+	// One step for the store, and one report for each fact whose count it changed. In tag order, so the same restore is reported
+	// the same way every time.
+	if (OnFactWritten.IsBound())
+	{
+		TArray<FGameplayTag> Changed;
+		for (const TPair<FGameplayTag, int32>& Fact : Before)
+		{
+			if (WorldFacts.FindRef(Fact.Key) != Fact.Value) { Changed.Add(Fact.Key); }
+		}
+		for (const TPair<FGameplayTag, int32>& Fact : WorldFacts)
+		{
+			if (!Before.Contains(Fact.Key)) { Changed.Add(Fact.Key); }
+		}
+		Changed.Sort([](const FGameplayTag& A, const FGameplayTag& B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+		for (const FGameplayTag& Tag : Changed) { OnFactWritten.Broadcast(Tag, WorldFacts.FindRef(Tag), false); }
+	}
 	OnAnyFactChanged.Broadcast();
 }
 

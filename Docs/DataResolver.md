@@ -4,6 +4,8 @@
 
 Progression data lives in `.uasset` graphs, and binary assets don't diff, don't merge, and don't open in the tools narrative and design teams already use. The Data Resolver moves that data in and out of plain text without giving up the graph as the source of truth for structure.
 
+See also [Diagram: Pipeline of the Data Resolver](DataResolverDiagram.md), which shows each stage between a Questline graph and its files, and where a Mapping, a Format, or your own tool plugs in.
+
 ## Export, import, and re-import
 
 **Export** writes a questline to a folder of flat tables - one per node type, plus a single `edges` table holding every connection as `{from, type, to}`. Routing, nesting, and prerequisite wiring are one primitive underneath, so one edge table describes all three. The output is text: diffable in a pull request, editable in a spreadsheet, greppable.

@@ -102,6 +102,7 @@ You need Unreal Engine 5.6, 5.7, or 5.8, Visual Studio 2022 or Xcode with C++20 
 | [Reacting to quest events](Docs/ReactingToQuestEvents.md)               | Listening to quest state from Blueprint, from C++, and through components                      |
 | [Diagram: Lifecycle of a Step](Docs/StepLifecycleDiagram.md)            | A diagram illustrating the flow of events throughout the lifecycle of a single Step            |
 | [Data Resolver](Docs/DataResolver.md)                                   | Progression data as text tables: export, edit, re-import, and gate it in CI                    |
+| [Diagram: Pipeline of the Data Resolver](Docs/DataResolverDiagram.md)   | A diagram of each stage between a Questline graph and its files, and what plugs in where       |
 | [Feature tour](Docs/Features.md)                                        | Every major feature, one paragraph each                                                        |
 | [Architecture](Docs/Architecture.md)                                    | The compiler, the runtime, and SimpleCore underneath                                           |
 | [SimpleCore](Plugins/SimpleCore/README.md)                              | The event bus and fact store underneath, for using them directly                               |

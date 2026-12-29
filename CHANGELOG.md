@@ -842,6 +842,21 @@ event pins had fired since 0.8.1.
   panel now has its own place in the saved layout. If you already have several
   docked, close them and open them again once to get this.
 
+- **A Giver already in the level lists what the loaded game offers.** A Quest
+  Giver Component that was in the level when you called Restore Quest State or
+  Reset Quest State kept the lists it had before. It went on offering a quest
+  the loaded game doesn't offer, with Can Give Any Quests saying yes. It
+  didn't list a quest the save has waiting for a Giver, so Give All Quests
+  skipped it. A Giver that registered after the load was already right. Now a
+  Giver drops what the new state doesn't offer as soon as the state is
+  replaced, and lists a saved offer when that quest's questline is back and
+  the quest can be given. On Give Availability Changed reports both with a new
+  Reason, State Replaced. In C++, `OnQuestStateReplaced` and `OnOffersRestored`
+  on `UQuestStateSubsystem` are called at those two moments, for anything else
+  that keeps its own copy of quest state.
+  - Thanks to **DeadMorose777**, who reported this in
+    [pull request #54](https://github.com/TheGeebus/SimpleQuest/pull/54).
+
 - **Closing a Facts Panel clears the settings of any view in it.** Before, only
   the settings of the two built-in views were cleared. A view added by another
   plugin is now covered if it saves its settings under the panel's key.

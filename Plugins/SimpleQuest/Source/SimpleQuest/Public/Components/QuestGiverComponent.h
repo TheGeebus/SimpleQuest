@@ -66,11 +66,21 @@ enum class EGiveAvailabilityChangeReason : uint8
 	Deactivated,
 
 	/**
-	 * Initial state populated at BeginPlay from any quests already pending-giver when this
-	 * component came online. Currently* containers reflect the captured snapshot; Newly*
-	 * containers may be non-empty if pre-existing quests were caught up.
+	 * Initial state populated at BeginPlay from any quests already pending-giver when this component came online. Also broadcast
+	 * when Add Tags To Give adds a quest at runtime that is already pending-giver. Containers describing the current status of
+	 * pending quests (CurrentEnabled and CurrentActivated) reflect the captured snapshot. Of the containers describing new
+	 * changes, only NewlyActivated and NewlyEnabled are filled, and at least one of them is: a giver that finds nothing pending
+	 * broadcasts no change with this Reason.
 	 */
 	InitialCatchUp,
+
+	/**
+	 * A save was loaded or a new game was started, and this giver's lists were brought in line with it. Broadcast when the quest
+	 * state is replaced, for the quests it no longer offers (NewlyUnavailable, NewlyDeactivated). Broadcast again as each
+	 * questline of a save comes back, for the quests that save has waiting for a giver (NewlyActivated, NewlyEnabled, and
+	 * NewlyUnavailable for one whose prereqs the save has unmet).
+	 */
+	StateReplaced,
 };
 
 
@@ -343,6 +353,15 @@ private:
 	 * Caller snapshots prior state and broadcasts.
 	 */
 	void SyncOfferWithFacts(FGameplayTag QuestTag);
+
+	/**
+	 * Loading a save or starting a new game replaces the facts the lists are read from, and publishes no event for it. These two
+	 * bring the lists in line. The first runs when the state is replaced, and only takes quests OFF the lists. The second runs
+	 * each time a questline of the save is back, and reads the quests that questline has waiting for a giver, which is when one of
+	 * them can go ON a list: until then it can't be given.
+	 */
+	void HandleQuestStateReplaced();
+	void HandleOffersRestored(const TArray<FGameplayTag>& QuestTags);
 
 	/** Shared cleanup body for the deactivation and end-event paths. */
 	void HandleQuestLeftGiverSurface(FGameplayTag Channel);

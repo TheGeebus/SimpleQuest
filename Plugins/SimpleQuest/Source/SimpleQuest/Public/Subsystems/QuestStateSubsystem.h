@@ -33,6 +33,9 @@ class UWorldStateSubsystem;
  */
 DECLARE_MULTICAST_DELEGATE(FOnAnyRegistryChanged);
 
+/** What UQuestStateSubsystem::OnOffersRestored calls. QuestTags has each quest's own tag, the one its events carry as QuestTag. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnQuestOffersRestored, const TArray<FGameplayTag>& /*QuestTags*/);
+
 /**
  * Public read-side surface for quest state queries: past resolutions (rich-record half of the two-layer
  * state architecture; SimpleCore's UWorldStateSubsystem provides the boolean-fact half) and present-tense
@@ -298,7 +301,23 @@ public:
      * you care about the whole map" signal for inspection surfaces (Quest State Facts Panel, future telemetry
      * tools). Fires synchronously inside the mutation method, after the per-quest publish (if any).
      */
-    FOnAnyRegistryChanged OnAnyRegistryChanged;
+	FOnAnyRegistryChanged OnAnyRegistryChanged;
+
+	/**
+	 * Called when a snapshot has replaced quest state: a save was loaded, or a new game cleared it. The facts change in one swap
+	 * that publishes no event for any of them, so anything that keeps its own copy of what they say reads them again here.
+	 *
+	 * A quest the snapshot has waiting for a Giver can't be given yet, and whether its prerequisites are met isn't known yet. Its
+	 * questline comes back after this, and OnOffersRestored says when.
+	 */
+	FSimpleMulticastDelegate OnQuestStateReplaced;
+
+	/**
+	 * Called each time a questline from a save is back, with the quests in it that are waiting for a Giver. From here they can be
+	 * given, and whether their prerequisites are met is known. No event is published for them, so a Giver that registered before
+	 * the load reads them again here. Not called for a questline that has no quest waiting.
+	 */
+	FOnQuestOffersRestored OnOffersRestored;
 
 
 	// ── Present-tense activation queries ─────────────────────────────────────────────────────────────────

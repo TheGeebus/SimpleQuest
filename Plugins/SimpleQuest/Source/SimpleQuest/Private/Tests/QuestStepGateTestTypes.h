@@ -325,6 +325,7 @@ public:
 	UFUNCTION()
 	void OnGiveAvailabilityChanged(FGiveAvailabilityChange Change)
 	{
+		AvailabilityReasons.Add(Change.Reason);
 		for (const FGameplayTag& Quest : Change.NewlyEnabled)     { Hear(NameOf(Quest) + TEXT(" Available")); }
 		for (const FGameplayTag& Quest : Change.NewlyUnavailable) { Hear(NameOf(Quest) + TEXT(" Unavailable")); }
 	}
@@ -353,6 +354,9 @@ public:
 	TArray<EQuestActivationBlocker> GiveRefusalReasons;
 	TArray<EQuestActivationBlocker> ActivationFailureReasons;
 	TArray<FString> Sequence;
+
+	/** The reason each availability change from a Quest Giver Component carried, in the order they arrived. */
+	TArray<EGiveAvailabilityChangeReason> AvailabilityReasons;
 
 	/** ENTRY RECORDED events, by quest. */
 	TMap<FGameplayTag, int32> EntriesRecorded;

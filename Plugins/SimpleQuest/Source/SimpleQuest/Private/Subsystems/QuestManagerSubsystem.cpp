@@ -1597,6 +1597,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
 
     int32 RestoredCount = 0;
     int32 RearmedCount = 0;
+    TArray<FGameplayTag> OffersBack;   // the quests in this questline that the save has waiting for a giver
     for (const auto& Pair : Graph->GetCompiledNodes())
     {
         UQuestNodeBase* Node = Pair.Value;
@@ -1643,11 +1644,12 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
 
         // A node waiting for its giver. Its facts came back with the save, but what the offer is waiting on isn't saved: the
         // prerequisite status a give is checked against, and the watch that reports it changing and publishes ENABLED and
-        // DISABLED. Without them every restored offer reads as ready. Nothing is published here; catch-up tells late subscribers
-        // where the offer stands.
+        // DISABLED. Without them every restored offer reads as ready. Nothing is published here. A subscriber that registers
+        // later catches up when it registers, and a Giver that is registered already is told at the end of this function.
         if (StateSubsystem && FQuestLifecycleQuery::IsPendingGiver(WorldState, NodeTag))
         {
             Node->bWasGiverGated = true;
+            OffersBack.Add(NodeTag);
             const FQuestPrereqStatus PrereqStatus = Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, StateSubsystem);
             StateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
             const bool bEnabled = FQuestLifecycleQuery::IsEnabled(WorldState, StateSubsystem, NodeTag);
@@ -1737,6 +1739,17 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - reconstituted %d live objective(s), re-armed %d deferred activation(s)"),
         *Graph->GetName(), RestoredCount, RearmedCount);
     CarryOnIfRestored();
+
+    // No event said that these offers came back, so a Giver that registered before the load is told here. Last, when the questline
+    // is whole, so a game that gives a quest the moment it hears of one gives a quest that is ready. One of them may have been given
+    // on the way here, which is why a Giver reads the facts instead of taking this list as its answer. Not told if a new game or
+    // another load has replaced this one.
+    if (StateSubsystem && StateReplacedAt == LoadedAt && !OffersBack.IsEmpty())
+    {
+        UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - telling Givers that %d quest(s) are waiting for one again"),
+            *Graph->GetName(), OffersBack.Num());
+        StateSubsystem->OnOffersRestored.Broadcast(OffersBack);
+    }
 }
 
 void UQuestManagerSubsystem::RestorePendingGraphs()

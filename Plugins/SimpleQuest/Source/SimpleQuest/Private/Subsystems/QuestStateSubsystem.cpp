@@ -1042,6 +1042,10 @@ bool UQuestStateSubsystem::ApplySnapshot(const FSimpleQuestSaveSnapshot& Snapsho
 	// re-checks now (the manager forwards this to its prerequisite rules).
 	OnSnapshotApplied.Broadcast();
 
+	// Then anything that keeps its own copy of what the facts say, such as a Quest Giver Component's lists. After the re-check
+	// above, so it reads facts that have settled.
+	OnQuestStateReplaced.Broadcast();
+
 	OnAnyRegistryChanged.Broadcast();           // the "registry mutated, refresh" signal
 	UE_LOG(LogSimpleQuestState, Log, TEXT("ApplySnapshot: restored %d fact(s), %d resolution key(s), %d entry key(s); quest time continues from %.2fs"),
 		FactsRestored,

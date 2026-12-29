@@ -34,6 +34,14 @@ void UQuestGiverComponent::PerformDeferredRegistration()
 {
 	Super::PerformDeferredRegistration();
 	if (!HasBegunPlay()) return;   // a handler told about a fact destroyed the owner
+
+	// Loading a save or starting a new game changes what is on offer without an event to say so, and these two say it instead.
+	// Bound before the lists are first read, so that EndPlay unbinds them if a handler RegisterQuestGiver calls destroys the owner.
+	if (UQuestStateSubsystem* StateSubsystem = ResolveQuestStateSubsystem())
+	{
+		StateSubsystem->OnQuestStateReplaced.AddUObject(this, &UQuestGiverComponent::HandleQuestStateReplaced);
+		StateSubsystem->OnOffersRestored.AddUObject(this, &UQuestGiverComponent::HandleOffersRestored);
+	}
 	RegisterQuestGiver();
 }
 
@@ -44,6 +52,8 @@ void UQuestGiverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UQuestStateSubsystem* StateSubsystem = ResolveQuestStateSubsystem())
 	{
 		StateSubsystem->UnregisterAllRoleSources(this);
+		StateSubsystem->OnQuestStateReplaced.RemoveAll(this);   // both were bound in PerformDeferredRegistration
+		StateSubsystem->OnOffersRestored.RemoveAll(this);
 	}
 	SubscriptionHandlesByTag.Empty();
 	Super::EndPlay(EndPlayReason);
@@ -151,6 +161,46 @@ void UQuestGiverComponent::SyncOfferWithFacts(FGameplayTag QuestTag)
 	const bool bGivesIt = QuestTagsToGive.HasTagExact(QuestTag);
 	PutOn(ActivatedQuestTags, bGivesIt && FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag));
 	PutOn(EnabledQuestTags, bGivesIt && FQuestLifecycleQuery::IsEnabled(WorldState, ResolveQuestStateSubsystem(), QuestTag));
+}
+
+void UQuestGiverComponent::HandleQuestStateReplaced()
+{
+	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
+	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
+	for (const FGameplayTag& QuestTag : QuestTagsToGive) SyncOfferWithFacts(QuestTag);
+
+	// Nothing goes ON a list here. A quest the new state has on offer can't be given until its questline is back, and
+	// HandleOffersRestored reads it again then.
+	ActivatedQuestTags = ActivatedQuestTags.FilterExact(PriorActivated);
+	EnabledQuestTags = EnabledQuestTags.FilterExact(PriorEnabled);
+
+	UE_LOG(LogSimpleQuestSubscription, Verbose,
+		TEXT("UQuestGiverComponent::HandleQuestStateReplaced : '%s' - quest state was replaced; on offer %d -> %d, ready to give %d -> %d"),
+		GetOwner() ? *GetOwner()->GetActorNameOrLabel() : TEXT("unknown"),
+		PriorActivated.Num(), ActivatedQuestTags.Num(), PriorEnabled.Num(), EnabledQuestTags.Num());
+	BroadcastAvailabilityChange(PriorActivated, PriorEnabled, EGiveAvailabilityChangeReason::StateReplaced);
+}
+
+void UQuestGiverComponent::HandleOffersRestored(const TArray<FGameplayTag>& QuestTags)
+{
+	const UQuestStateSubsystem* StateSubsystem = ResolveQuestStateSubsystem();
+	if (!StateSubsystem) return;
+
+	const FGameplayTagContainer PriorActivated = ActivatedQuestTags;
+	const FGameplayTagContainer PriorEnabled = EnabledQuestTags;
+	for (const FGameplayTag& QuestTag : QuestTagsToGive)
+	{
+		// QuestTags has each quest's own tag. A tag this giver offers can be one that several copies of a quest share, so it is
+		// matched through the copies it reaches, the way a give finds them.
+		const TArray<FGameplayTag> Copies = StateSubsystem->ResolveCanonicalTags(QuestTag);
+		if (Copies.ContainsByPredicate([&QuestTags](const FGameplayTag& Copy) { return QuestTags.Contains(Copy); })) SyncOfferWithFacts(QuestTag);
+	}
+
+	UE_LOG(LogSimpleQuestSubscription, Verbose,
+		TEXT("UQuestGiverComponent::HandleOffersRestored : '%s' - %d offer(s) are back; on offer %d -> %d, ready to give %d -> %d"),
+		GetOwner() ? *GetOwner()->GetActorNameOrLabel() : TEXT("unknown"), QuestTags.Num(),
+		PriorActivated.Num(), ActivatedQuestTags.Num(), PriorEnabled.Num(), EnabledQuestTags.Num());
+	BroadcastAvailabilityChange(PriorActivated, PriorEnabled, EGiveAvailabilityChangeReason::StateReplaced);
 }
 
 void UQuestGiverComponent::OnQuestActivatedEventReceived(FGameplayTag Channel, const FQuestActivatedEvent& Event)

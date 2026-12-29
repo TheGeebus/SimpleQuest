@@ -563,6 +563,14 @@ namespace QuestStepGateTest
 		/** Brings the questline back as a save load does, in place of Register(). Put the saved facts in world state first. */
 		void Restore() { FQuestStepGateTestAccess::Restore(Manager, Graph.Get()); }
 
+		/** A questline asset has the same path in every game. This one is made anew for each, so the save has to be told where it is now. */
+		void NameItsQuestline(FSimpleQuestSaveSnapshot& Save) const
+		{
+			const FSoftObjectPath Path(Graph.Get());
+			for (TArray<FSoftObjectPath>* Paths : { &Save.ActiveGraphs, &Save.ToDo.Graphs }) { if (!Paths->IsEmpty()) { *Paths = { Path }; } }
+			for (FQuestToDo& Item : Save.ToDo.Items) { if (!Item.Graph.IsNull()) { Item.Graph = Graph.Get(); } }
+		}
+
 		/** Also records what happens to Gated from its offer to its start. Not in Build, which would change the other tests' sequences. */
 		void ListenToTheOffer()
 		{
@@ -5704,14 +5712,6 @@ namespace QuestStepGateTest
 			return Reward;
 		}
 
-		/** A questline asset has the same path in every game. This one is made anew for each, so the save has to be told where it is now. */
-		void NameItsQuestline(FSimpleQuestSaveSnapshot& Save) const
-		{
-			const FSoftObjectPath Path(Graph.Get());
-			for (TArray<FSoftObjectPath>* Paths : { &Save.ActiveGraphs, &Save.ToDo.Graphs }) { if (!Paths->IsEmpty()) { *Paths = { Path }; } }
-			for (FQuestToDo& Item : Save.ToDo.Items) { if (!Item.Graph.IsNull()) { Item.Graph = Graph.Get(); } }
-		}
-
 		/** What a component that registers now is told has happened already, in ListenToEverything's words. */
 		TArray<FString> CaughtUp() const
 		{
@@ -6667,6 +6667,295 @@ bool FQuestCatalog_ARootIsPlacedByNoOther::RunTest(const FString& Parameters)
 	Roots.Sort();
 	Expected.Sort();
 	TestEqual(TEXT("the root questlines"), FString::Join(Roots, TEXT(", ")), FString::Join(Expected, TEXT(", ")));
+	return true;
+}
+
+/**
+ * A Quest Giver Component's lists say what it can give now. Loading a save or starting a new game changes that without an event for each
+ * quest, so a Giver that registered beforehand is brought in line in two steps. When the state is replaced, it drops what the new state
+ * doesn't offer. When a questline of the save is back, it lists the quests that save has waiting for a Giver, which is when they can be
+ * given and their prerequisites are known. The Giver that registers after the load is the control.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GiverAcrossALoad,
+	"SimpleQuest.StepGate.AGiverListsWhatTheLoadedGameOffers", QuestStepGateTest::Flags)
+bool FQuestStepGate_GiverAcrossALoad::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+	using FLibrary = USimpleQuestBlueprintLibrary;
+	using EReason = EGiveAvailabilityChangeReason;
+	const auto NameOfReason = [](const EReason Reason) { return UEnum::GetValueAsString(Reason); };
+
+	// A Giver that registers before its questline does asks about a quest nobody has described yet.
+	AddExpectedMessagePlain(TEXT("is not a known quest tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+
+	enum class ESaved { OnOffer, DoorShut, Blocked, BothOnOffer };
+	const auto Build = [this](FFixture& F, const ESaved Kind = ESaved::OnOffer)
+	{
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Source);
+		if (Kind == ESaved::BothOnOffer) { FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated); }
+		if (Kind == ESaved::DoorShut) { FAccess::Prerequisites(F.Source).AddFactLeaf(TAG_StepGate_DoorOpen); }
+		return true;
+	};
+
+	// The saves that the new games below load. In each one the questline has started and Source waits for a Giver.
+	const auto SaveAGame = [this, &Build](const ESaved Kind, FSimpleQuestSaveSnapshot& OutSave)
+	{
+		FFixture F;
+		if (!Build(F, Kind)) return false;
+		const auto HasAGiver = [&F](const FGameplayTag Tag)
+		{
+			F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(Tag));
+		};
+		HasAGiver(TAG_StepGate_Source);
+		if (Kind == ESaved::BothOnOffer) { HasAGiver(TAG_StepGate_Gated); }
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (Kind == ESaved::Blocked) { F.Block(TAG_StepGate_Source); }
+
+		const bool bCanBeGiven = Kind == ESaved::OnOffer || Kind == ESaved::BothOnOffer;
+		if (!TestTrue(TEXT("the game that is saved: Source is on offer"), F.IsPendingGiver(TAG_StepGate_Source))
+			|| !TestEqual(TEXT("the game that is saved: Source can be given"), F.IsEnabled(TAG_StepGate_Source), bCanBeGiven))
+		{
+			return false;
+		}
+		OutSave = FLibrary::CaptureQuestState(F.World.GetTestWorld());
+		return true;
+	};
+	FSimpleQuestSaveSnapshot OnOffer, DoorShut, Blocked, BothOnOffer;
+	if (!SaveAGame(ESaved::OnOffer, OnOffer) || !SaveAGame(ESaved::DoorShut, DoorShut) || !SaveAGame(ESaved::Blocked, Blocked)
+		|| !SaveAGame(ESaved::BothOnOffer, BothOnOffer))
+	{
+		return false;
+	}
+
+	// What a Giver says of one quest, in words, so a failure reads as the two lists.
+	const auto Says = [](const UQuestGiverComponent* Giver, const FGameplayTag Tag)
+	{
+		return FString::Printf(TEXT("%s, %s"), Giver->GetActivatedQuests().HasTagExact(Tag) ? TEXT("on offer") : TEXT("not on offer"),
+			Giver->IsQuestEnabled(Tag) ? TEXT("can be given") : TEXT("can't be given"));
+	};
+	const FString Ready(TEXT("on offer, can be given"));
+	const FString NotReady(TEXT("on offer, can't be given"));
+	const FString Nothing(TEXT("not on offer, can't be given"));
+
+	for (const bool bRegisteredFirst : { false, true })
+	{
+		const TCHAR* When = bRegisteredFirst ? TEXT("before") : TEXT("after");
+		const FString Case = FString::Printf(TEXT("a new game, the Giver registered %s the load: "), When);
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = bRegisteredFirst ? F.PlaceGiver({ TAG_StepGate_Source }) : nullptr;
+		FSimpleQuestSaveSnapshot Save = OnOffer;
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+		if (!Giver) { Giver = F.PlaceGiver({ TAG_StepGate_Source }); }
+
+		TestEqual(*(Case + TEXT("what the Giver says of Source")), Says(Giver, TAG_StepGate_Source), Ready);
+		TestEqual(*(Case + TEXT("times its owner was told Source is available")), F.Listener->Count(TEXT("Source Available")), 1);
+		if (F.Listener->AvailabilityReasons.Num() == 1)
+		{
+			TestEqual(*(Case + TEXT("the reason its owner was given")), NameOfReason(F.Listener->AvailabilityReasons[0]),
+				NameOfReason(bRegisteredFirst ? EReason::StateReplaced : EReason::InitialCatchUp));
+		}
+		Giver->GiveAllQuests();
+		TestTrue(*(Case + TEXT("Give All Quests started Source")), F.IsLive(TAG_StepGate_Source) && F.ObjectiveOf(F.Source) != nullptr);
+		TestEqual(*(Case + TEXT("times its owner was told Source was given")), F.Listener->Count(TEXT("Source Given")), 1);
+	}
+	{
+		// The two steps apart. A quest the save has on offer is listed when its questline is back, and not before.
+		const FString Case = TEXT("a save applied, its questlines brought back later: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		FSimpleQuestSaveSnapshot Save = OnOffer;
+		F.NameItsQuestline(Save);
+
+		FLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save);
+		if (!TestTrue(*(Case + TEXT("once applied, the facts have Source on offer")), F.IsPendingGiver(TAG_StepGate_Source))) return false;
+		TestEqual(*(Case + TEXT("what the Giver says of Source before the questline is back")), Says(Giver, TAG_StepGate_Source), Nothing);
+		TestEqual(*(Case + TEXT("times its owner was told anything before the questline is back")), F.Listener->AvailabilityReasons.Num(), 0);
+
+		FLibrary::RestoreQuestGraphs(F.World.GetTestWorld());
+		TestEqual(*(Case + TEXT("what the Giver says of Source once the questline is back")), Says(Giver, TAG_StepGate_Source), Ready);
+		TestEqual(*(Case + TEXT("times its owner was told Source is available")), F.Listener->Count(TEXT("Source Available")), 1);
+	}
+	{
+		const FString Case = TEXT("a save with Source's prerequisite unmet: ");
+		FFixture F;
+		if (!Build(F, ESaved::DoorShut)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		FSimpleQuestSaveSnapshot Save = DoorShut;
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+
+		TestEqual(*(Case + TEXT("what the Giver says of Source once loaded")), Says(Giver, TAG_StepGate_Source), NotReady);
+		TestEqual(*(Case + TEXT("times its owner was told Source is available, once loaded")), F.Listener->Count(TEXT("Source Available")), 0);
+
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestEqual(*(Case + TEXT("what the Giver says of Source once it is met")), Says(Giver, TAG_StepGate_Source), Ready);
+		TestEqual(*(Case + TEXT("times its owner was told Source is available, once it is met")), F.Listener->Count(TEXT("Source Available")), 1);
+	}
+	{
+		const FString Case = TEXT("a save with Source Blocked: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		FSimpleQuestSaveSnapshot Save = Blocked;
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+
+		TestEqual(*(Case + TEXT("what the Giver says of Source once loaded")), Says(Giver, TAG_StepGate_Source), NotReady);
+		F.ClearBlock(TAG_StepGate_Source);
+		TestEqual(*(Case + TEXT("what the Giver says of Source once the block is cleared")), Says(Giver, TAG_StepGate_Source), Ready);
+	}
+	{
+		// Each questline says which of its quests are back. A Giver reads those again, and leaves alone a quest whose questline isn't.
+		const FString Case = TEXT("told that only Source is back: ");
+		FFixture F;
+		if (!Build(F, ESaved::BothOnOffer)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source, TAG_StepGate_Gated });
+		FSimpleQuestSaveSnapshot Save = BothOnOffer;
+		F.NameItsQuestline(Save);
+		FLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save);
+		if (!TestTrue(*(Case + TEXT("once applied, the facts have both on offer")),
+			F.IsPendingGiver(TAG_StepGate_Source) && F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+		F.QuestState->OnOffersRestored.Broadcast({ TAG_StepGate_Source });
+		TestEqual(*(Case + TEXT("what the Giver says of Source")), Says(Giver, TAG_StepGate_Source), Ready);
+		TestEqual(*(Case + TEXT("what the Giver says of Gated")), Says(Giver, TAG_StepGate_Gated), Nothing);
+
+		FLibrary::RestoreQuestGraphs(F.World.GetTestWorld());
+		TestEqual(*(Case + TEXT("what the Giver says of Gated once the questline is back")), Says(Giver, TAG_StepGate_Gated), Ready);
+	}
+	{
+		// A game that takes an offer the moment it hears of one. It hears when the quest is ready to be given, so the give starts it.
+		const FString Case = TEXT("a game that gives Source the moment it is told of it: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		F.Listener->Answers.Add(TEXT("Source Available"), [Giver]() { Giver->GiveQuest(TAG_StepGate_Source); });
+		FSimpleQuestSaveSnapshot Save = OnOffer;
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+
+		TestTrue(*(Case + TEXT("Source runs, with its objective")), F.IsLive(TAG_StepGate_Source) && F.ObjectiveOf(F.Source) != nullptr);
+		TestEqual(*(Case + TEXT("times its owner was told Source was given")), F.Listener->Count(TEXT("Source Given")), 1);
+		TestEqual(*(Case + TEXT("what the Giver says of Source afterward")), Says(Giver, TAG_StepGate_Source), Nothing);
+	}
+	{
+		// A save taken partway through the questline's start, so it holds work that was still to come. Loading it does that work first, and
+		// only then says that the saved offer is back, so a game that answers by giving the quest finds nothing left over from the save.
+		const FString Case = TEXT("a save with work still to come: ");
+		const auto Heard = [](const FFixture& F)
+		{
+			return FString::Join(F.Listener->Sequence.FilterByPredicate([](const FString& Each)
+			{
+				return Each.EndsWith(TEXT(" Available")) || Each.EndsWith(TEXT(" Given"));
+			}), TEXT(", "));
+		};
+
+		FSimpleQuestSaveSnapshot Save;
+		bool bSaved = false;
+		{
+			FFixture F;
+			if (!Build(F, ESaved::BothOnOffer)) return false;
+			F.PlaceGiver({ TAG_StepGate_Source, TAG_StepGate_Gated });
+			F.Listener->WhateverHappens = [&](const FString& What)
+			{
+				if (bSaved || What != TEXT("Source Available")) return;
+				bSaved = true;
+				Save = FLibrary::CaptureQuestState(F.World.GetTestWorld());
+			};
+			FAccess::StartQuestline(F.Manager, F.Graph.Get());
+			if (!TestEqual(*(Case + TEXT("what the Giver's owner heard in the game that is saved")), Heard(F),
+				FString(TEXT("Source Available, Gated Available")))
+				|| !TestTrue(*(Case + TEXT("the save was taken with something still to come")), bSaved && !Save.ToDo.Items.IsEmpty()))
+			{
+				return false;
+			}
+		}
+
+		FFixture F;
+		if (!Build(F, ESaved::BothOnOffer)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source, TAG_StepGate_Gated });
+		F.Listener->Answers.Add(TEXT("Source Available"), [Giver]() { Giver->GiveQuest(TAG_StepGate_Source); });
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+		TestEqual(*(Case + TEXT("what the Giver's owner heard, in order")), Heard(F),
+			FString(TEXT("Gated Available, Source Available, Source Given")));
+		TestTrue(*(Case + TEXT("Source runs and Gated is on offer")), F.IsLive(TAG_StepGate_Source) && F.IsPendingGiver(TAG_StepGate_Gated));
+	}
+	{
+		// The component is still there, as one is when its level streams out, so only its own unbinding keeps it from hearing.
+		const FString Case = TEXT("a Giver that ended play before the load: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		static_cast<UActorComponent*>(Giver)->EndPlay(EEndPlayReason::RemovedFromWorld);   // public on the base class
+		if (!TestFalse(*(Case + TEXT("the Giver is still in play")), Giver->HasBegunPlay())) return false;
+		FSimpleQuestSaveSnapshot Save = OnOffer;
+		F.NameItsQuestline(Save);
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+		TestEqual(*(Case + TEXT("times its owner was told anything")), F.Listener->AvailabilityReasons.Num(), 0);
+	}
+	{
+		// The same game, gone back to an earlier save in which Source was still on offer.
+		const FString Case = TEXT("the same game, back to a save with Source on offer: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestEqual(*(Case + TEXT("what the Giver says of Source before the save")), Says(Giver, TAG_StepGate_Source), Ready)) return false;
+		const FSimpleQuestSaveSnapshot Save = FLibrary::CaptureQuestState(F.World.GetTestWorld());
+		Giver->GiveAllQuests();
+		if (!TestTrue(*(Case + TEXT("after the give, Source runs and the Giver has nothing to give")),
+			F.IsLive(TAG_StepGate_Source) && !Giver->CanGiveAnyQuests())) return false;
+
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+		TestEqual(*(Case + TEXT("what the Giver says of Source once loaded")), Says(Giver, TAG_StepGate_Source), Ready);
+		TestEqual(*(Case + TEXT("times its owner was told Source is available, before the save and after the load")),
+			F.Listener->Count(TEXT("Source Available")), 2);
+		if (F.Listener->AvailabilityReasons.Num() > 0)
+		{
+			TestEqual(*(Case + TEXT("the last reason its owner was given")), NameOfReason(F.Listener->AvailabilityReasons.Last()),
+				NameOfReason(EReason::StateReplaced));
+		}
+	}
+	{
+		// The same game, gone back to a save from before the questline started.
+		const FString Case = TEXT("the same game, back to a save from before the offer: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		const FSimpleQuestSaveSnapshot Save = FLibrary::CaptureQuestState(F.World.GetTestWorld());
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestEqual(*(Case + TEXT("what the Giver says of Source before the load")), Says(Giver, TAG_StepGate_Source), Ready)) return false;
+
+		FLibrary::RestoreQuestState(F.World.GetTestWorld(), Save);
+		if (!TestFalse(*(Case + TEXT("once loaded, the facts have Source on offer")), F.IsPendingGiver(TAG_StepGate_Source))) return false;
+		TestEqual(*(Case + TEXT("what the Giver says of Source once loaded")), Says(Giver, TAG_StepGate_Source), Nothing);
+		TestFalse(*(Case + TEXT("Can Give Any Quests")), Giver->CanGiveAnyQuests());
+		TestEqual(*(Case + TEXT("times its owner was told Source is unavailable")), F.Listener->Count(TEXT("Source Unavailable")), 1);
+		if (F.Listener->AvailabilityReasons.Num() > 0)
+		{
+			TestEqual(*(Case + TEXT("the last reason its owner was given")), NameOfReason(F.Listener->AvailabilityReasons.Last()),
+				NameOfReason(EReason::StateReplaced));
+		}
+	}
+	{
+		const FString Case = TEXT("a new game started with Reset Quest State: ");
+		FFixture F;
+		if (!Build(F)) return false;
+		UQuestGiverComponent* Giver = F.PlaceGiver({ TAG_StepGate_Source });
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestEqual(*(Case + TEXT("what the Giver says of Source beforehand")), Says(Giver, TAG_StepGate_Source), Ready)) return false;
+
+		FLibrary::ResetQuestState(F.World.GetTestWorld());
+		TestEqual(*(Case + TEXT("what the Giver says of Source afterward")), Says(Giver, TAG_StepGate_Source), Nothing);
+		TestFalse(*(Case + TEXT("Can Give Any Quests")), Giver->CanGiveAnyQuests());
+		TestEqual(*(Case + TEXT("times its owner was told Source is unavailable")), F.Listener->Count(TEXT("Source Unavailable")), 1);
+	}
 	return true;
 }
 

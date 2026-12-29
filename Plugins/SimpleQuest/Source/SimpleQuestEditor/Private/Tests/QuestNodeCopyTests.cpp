@@ -170,9 +170,9 @@ bool FQuestNodeCopy_PastedWithItsSource::RunTest(const FString& Parameters)
 	TestCompiledSource(*this, TEXT("the original"), F.Graph, F.Chapter, F.First);
 
 	if (!TestEqual(TEXT("the next undo"), GEditor->Trans->GetUndoContext().Title.ToString(), TransactionTitle)) return false;
-	if (!TestTrue(TEXT("the undo ran"), GEditor->UndoTransaction())) return false;
+	if (!TestTrue(TEXT("the undo ran"), UndoWithoutToast())) return false;
 	TestFalse(TEXT("the pasted Chapter is still in the graph after the undo"), F.Root->Nodes.Contains(Pasted));
-	if (!TestTrue(TEXT("the redo ran"), GEditor->RedoTransaction())) return false;
+	if (!TestTrue(TEXT("the redo ran"), RedoWithoutToast())) return false;
 	if (!TestTrue(TEXT("the redo brought the pasted Chapter back"), F.Root->Nodes.Contains(Pasted))) return false;
 	CheckBoth(TEXT("redone"));
 	return true;

@@ -6,6 +6,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "EdGraph/EdGraph.h"
+#include "Editor.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Graph/QuestlineGraphSchema.h"
 #include "ISimpleQuestEditorModule.h"
 #include "Display/QuestDisplayData.h"
@@ -75,6 +77,31 @@ namespace QuestTestFixtures
 		TArray<UEdGraphPin*> SignalPins;
 		Entry->GetPinsByRole(EQuestPinRole::NamedOutcomeOut, SignalPins);
 		for (UEdGraphPin* Pin : SignalPins) { Pin->MakeLinkTo(Target->GetPinByRole(EQuestPinRole::ExecIn)); }
+	}
+
+	/** How many toasts the editor has on screen. It gives each one a window of its own, so this counts those. */
+	inline int32 ToastsOnScreen()
+	{
+		TArray<TSharedRef<SWindow>> Windows;
+		FSlateNotificationManager::Get().GetWindows(Windows);
+		return Windows.Num();
+	}
+
+	/**
+	 * Undoes the last transaction as the editor's Undo command does, without the "Undo: ..." toast the editor shows for one. The
+	 * switch is the editor's own, and with it set no toast is made at all.
+	 */
+	inline bool UndoWithoutToast()
+	{
+		FGuardValue_Bitfield(GEditor->bSquelchTransactionNotification, true);
+		return GEditor->UndoTransaction();
+	}
+
+	/** Redoes it as the editor's Redo command does, without the "Redo: ..." toast. */
+	inline bool RedoWithoutToast()
+	{
+		FGuardValue_Bitfield(GEditor->bSquelchTransactionNotification, true);
+		return GEditor->RedoTransaction();
 	}
 
 	/**

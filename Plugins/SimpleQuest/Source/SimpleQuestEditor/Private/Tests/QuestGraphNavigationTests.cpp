@@ -5,6 +5,7 @@
 
 #include "EdGraph/EdGraph.h"
 #include "Editor.h"
+#include "Editor/TransBuffer.h"
 #include "Editor/Transactor.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -95,13 +96,22 @@ bool FQuestNavigation_UndoneInnerGraphIsNotRefreshed::RunTest(const FString& Par
 		FOnGraphChanged::FDelegate::CreateLambda([&RefreshCount](const FEdGraphEditAction&) { ++RefreshCount; }));
 	ON_SCOPE_EXIT { InnerGraph->RemoveOnGraphChangedHandler(Handle); };
 
+	// The editor shows a toast for an undo unless it is told not to, and it reads that switch while the undo runs. So does this.
+	bool bToastWasOff = false;
+	UTransBuffer* Transactions = Cast<UTransBuffer>(GEditor->Trans);
+	if (!TestNotNull(TEXT("the editor's transaction buffer"), Transactions)) return false;
+	const FDelegateHandle UndoHandle = Transactions->OnUndo().AddLambda(
+		[&bToastWasOff](const FTransactionContext&, bool) { bToastWasOff = GEditor->bSquelchTransactionNotification; });
+	ON_SCOPE_EXIT { Transactions->OnUndo().Remove(UndoHandle); };
+
 	if (!TestEqual(TEXT("the next undo"), GEditor->Trans->GetUndoContext().Title.ToString(), TransactionTitle)) return false;
-	if (!TestTrue(TEXT("the undo ran"), GEditor->UndoTransaction())) return false;
+	if (!TestTrue(TEXT("the undo ran"), QuestTestFixtures::UndoWithoutToast())) return false;
+	TestTrue(TEXT("the editor's undo toast was switched off while the undo ran"), bToastWasOff);
 	TestFalse(TEXT("the undone Quest node's inner graph is valid"), IsValid(InnerGraph));
 	TestEqual(TEXT("refreshes the undo sent to the inner graph it took away"), RefreshCount, 0);
 
 	RefreshCount = 0;
-	if (!TestTrue(TEXT("the redo ran"), GEditor->RedoTransaction())) return false;
+	if (!TestTrue(TEXT("the redo ran"), QuestTestFixtures::RedoWithoutToast())) return false;
 	TestTrue(TEXT("the redone Quest node's inner graph is valid"), IsValid(InnerGraph));
 	TestNotNull(TEXT("the redone inner graph's schema"), InnerGraph->GetSchema());
 	TestTrue(TEXT("the redo refreshed the inner graph it brought back"), RefreshCount > 0);

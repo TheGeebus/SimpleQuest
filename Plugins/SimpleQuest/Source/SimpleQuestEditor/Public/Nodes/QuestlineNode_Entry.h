@@ -11,6 +11,19 @@
 
 class UQuestlineNode_ContentBase;
 
+/** What Refresh from Sources changed on a Start node. All three are zero when the node already matched what is wired in. */
+struct FStartNodeRefreshResult
+{
+	/** Pins added, counting one that had been hidden and is shown again. */
+	int32 Imported = 0;
+
+	/** Pins hidden because their source is no longer wired in. One with a wire stays on the node as a stale pin. */
+	int32 MarkedStale = 0;
+
+	/** Pins whose source node was renamed since the last refresh. */
+	int32 Relabeled = 0;
+};
+
 UCLASS()
 class UQuestlineNode_Entry : public UQuestlineNodeBase
 {
@@ -60,11 +73,17 @@ public:
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 
 	/**
-	 * Scans the parent graphs for outcome pins routing into this Entry and imports them as source-qualified specs. Safe to
-	 * call repeatedly - identity matching prevents duplicates and refreshes CachedSourceLabel when the source was renamed.
-	 * Invoked from the context menu's "Import Outcome Pins" entry and the details panel's "Refresh from Sources" button.
+	 * Refresh from Sources. Scans the parent graphs for outcome pins routing into this Entry and imports them as source-qualified
+	 * specs. Safe to call repeatedly - identity matching prevents duplicates and refreshes CachedSourceLabel when the source was
+	 * renamed. Returns what it changed and shows nothing.
 	 */
-	void ImportOutcomePinsFromParent();
+	FStartNodeRefreshResult ImportOutcomePinsFromParent();
+
+	/**
+	 * Runs ImportOutcomePinsFromParent and says what it did in a toast. Invoked from the context menu's "Import Outcome Pins"
+	 * entry and the details panel's "Refresh from Sources" button.
+	 */
+	void ImportOutcomePinsFromParentAndNotify();
 
 	/** The signals that are wired into this graph from its parent graphs right now, whether or not this node has a pin for them. */
 	TArray<FIncomingSignalPinSpec> FindSignalsWiredIn() const;

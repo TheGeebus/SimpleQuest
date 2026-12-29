@@ -21,7 +21,7 @@
  * Builds the disambiguated display/pin name for an exposed spec, given all exposed specs on the same Entry node.
  * Graded: bare outcome name when unique; source-qualified when the outcome appears on multiple specs; cross-asset-qualified
  * when the source label also collides across different parent assets. The returned name is used BOTH as the internal
- * FName for the pin and as its human-readable label — runtime routing uses the FName form.
+ * FName for the pin and as its human-readable label - runtime routing uses the FName form.
  */
 FName UQuestlineNode_Entry::BuildDisambiguatedPinName(const FIncomingSignalPinSpec& Spec, const TArray<FIncomingSignalPinSpec>& AllSpecs)
 {
@@ -88,7 +88,7 @@ void UQuestlineNode_Entry::AllocateDefaultPins()
 {
 	/**
 	 * One pin per exposed spec. Specific-outcome specs have valid Outcome; any-outcome-from-source specs have invalid Outcome
-	 * but valid SourceNodeGuid. Both valid states generate pins — only drop specs with invalid source identity.
+	 * but valid SourceNodeGuid. Both valid states generate pins - only drop specs with invalid source identity.
 	 */
 	TArray<FName> OutcomeNames = GetSignalPinNames();
 	OutcomeNames.Remove(NAME_None);
@@ -98,11 +98,11 @@ void UQuestlineNode_Entry::AllocateDefaultPins()
 		CreatePin(EGPD_Output, TEXT("QuestOutcome"), Name);
 	}
 
-	// Per-graph unconditional entry pin. Distinct from content nodes' "Any Outcome" sentinel — this represents "the graph was
+	// Per-graph unconditional entry pin. Distinct from content nodes' "Any Outcome" sentinel - this represents "the graph was
 	// entered," not "this node completed with any outcome." Name chosen to reflect graph-level semantics.
 	CreatePin(EGPD_Output, TEXT("QuestActivation"), TEXT("Entered"));
 
-	// Deactivation — fires when the parent Quest node is deactivated.
+	// Deactivation - fires when the parent Quest node is deactivated.
 	if (bShowDeactivationPins)
 	{
 		CreatePin(EGPD_Output, TEXT("QuestDeactivated"), TEXT("Deactivated"));
@@ -114,7 +114,7 @@ void UQuestlineNode_Entry::PostLoad()
 	Super::PostLoad();
 
 	/**
-	 * Migration — rename "Any Outcome" to "Entered" on the per-graph unconditional sentinel pin (Session 22 rename).
+	 * Migration - rename "Any Outcome" to "Entered" on the per-graph unconditional sentinel pin (Session 22 rename).
 	 * Preserves wiring because we mutate the existing pin in place rather than reconstructing.
 	 */
 	int32 RenamedSentinelCount = 0;
@@ -131,12 +131,12 @@ void UQuestlineNode_Entry::PostLoad()
 	if (RenamedSentinelCount > 0)
 	{
 		UE_LOG(LogSimpleQuest, Log,
-			TEXT("UQuestlineNode_Entry::PostLoad: migrated '%s' — %d 'Any Outcome' pin(s) renamed to 'Entered'."),
+			TEXT("UQuestlineNode_Entry::PostLoad: migrated '%s' - %d 'Any Outcome' pin(s) renamed to 'Entered'."),
 			*GetName(), RenamedSentinelCount);
 	}
 
 	/**
-	 * Scrub unqualified specs — invalid state in the post-legacy-removal model. Only present on assets authored during
+	 * Scrub unqualified specs - invalid state in the post-legacy-removal model. Only present on assets authored during
 	 * Session 19 or earlier; a warning surfaces them so the designer knows to re-run Import.
 	 */
 	int32 RemovedCount = 0;
@@ -266,7 +266,7 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 		return;
 	}
 
-	// Node-body context — Import and Clear Unused.
+	// Node-body context - Import and Clear Unused.
 	FToolMenuSection& Section = Menu->AddSection(TEXT("EntryNode"), NSLOCTEXT("SimpleQuestEditor", "EntryNodeSection", "Start"));
 
 	Section.AddMenuEntry(
@@ -277,7 +277,7 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 		FSlateIcon(),
 		FUIAction(FExecuteAction::CreateLambda([NodePtr = const_cast<UQuestlineNode_Entry*>(this)]()
 		{
-			NodePtr->ImportOutcomePinsFromParent();
+			NodePtr->ImportOutcomePinsFromParentAndNotify();
 		}))
 	);
 
@@ -285,7 +285,7 @@ void UQuestlineNode_Entry::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNode
 		TEXT("ClearUnusedIncomingPins"),
 		NSLOCTEXT("SimpleQuestEditor", "ClearUnusedIncomingPins_Label", "Clear Unused Incoming Pins"),
 		NSLOCTEXT("SimpleQuestEditor", "ClearUnusedIncomingPins_Tooltip",
-			"Unexpose every incoming signal pin that has no downstream wiring. Spec entries are kept — re-run Import to re-expose them."),
+			"Unexpose every incoming signal pin that has no downstream wiring. Spec entries are kept - re-run Import to re-expose them."),
 		FSlateIcon(),
 		FUIAction(FExecuteAction::CreateLambda([NodePtr = const_cast<UQuestlineNode_Entry*>(this)]()
 		{
@@ -317,7 +317,7 @@ TArray<FIncomingSignalPinSpec> UQuestlineNode_Entry::FindSignalsWiredIn() const
 
 		/**
 		 * Two accepted source-pin shapes: QuestOutcome (specific outcome from a parent node) and QuestActivation with pin name
-		 * "Any Outcome" (unconditional source — any-outcome-from-this-parent spec). Entry "Entered" pins never appear here —
+		 * "Any Outcome" (unconditional source - any-outcome-from-this-parent spec). Entry "Entered" pins never appear here -
 		 * the walker scopes to parent graphs and doesn't descend into child graphs' own Entry pins.
 		 */
 		FGameplayTag Outcome;
@@ -328,7 +328,7 @@ TArray<FIncomingSignalPinSpec> UQuestlineNode_Entry::FindSignalsWiredIn() const
 		}
 		else if (Source.Pin->PinType.PinCategory == TEXT("QuestActivation") && Source.Pin->PinName == TEXT("Any Outcome"))
 		{
-			// Leave Outcome invalid — marks this as an any-outcome-from-source spec.
+			// Leave Outcome invalid - marks this as an any-outcome-from-source spec.
 		}
 		else
 		{
@@ -350,7 +350,7 @@ TArray<FIncomingSignalPinSpec> UQuestlineNode_Entry::FindSignalsWiredIn() const
 	return Signals;
 }
 
-void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
+FStartNodeRefreshResult UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 {
 	const TArray<FIncomingSignalPinSpec> Targets = FindSignalsWiredIn();
 
@@ -379,14 +379,7 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 	const bool bWouldImport       = SpecsToAdd.Num() > 0 || IndicesToReEnable.Num() > 0;
 	const bool bWouldPrune        = StaleIndices.Num() > 0;
 	const bool bWouldRefreshLabel = IndicesToRefreshLabel.Num() > 0;
-	if (!bWouldImport && !bWouldPrune && !bWouldRefreshLabel)
-	{
-		FNotificationInfo Info(NSLOCTEXT("SimpleQuestEditor", "NoParentOutcomes",
-			"No outcome tags are routed into this graph's parent Activate pin"));
-		Info.ExpireDuration = 3.0f;
-		FSlateNotificationManager::Get().AddNotification(Info);
-		return;
-	}
+	if (!bWouldImport && !bWouldPrune && !bWouldRefreshLabel) return FStartNodeRefreshResult();   // nothing to change, so no transaction
 
 	const FScopedTransaction Transaction(NSLOCTEXT("SimpleQuestEditor", "ImportOutcomePins_Undo", "Import Outcome Pins"));
 	Modify();
@@ -411,39 +404,53 @@ void UQuestlineNode_Entry::ImportOutcomePinsFromParent()
 
 	if (ImportedCount > 0 || StaleIndices.Num() > 0 || IndicesToRefreshLabel.Num() > 0) RefreshOutcomePins(PreviousNames);
 
-	// Four-way toast matrix. Label-refresh alone falls through to a dedicated message.
-	if (ImportedCount > 0 && StaleIndices.Num() > 0)
+	FStartNodeRefreshResult Result;
+	Result.Imported = ImportedCount;
+	Result.MarkedStale = StaleIndices.Num();
+	Result.Relabeled = IndicesToRefreshLabel.Num();
+	return Result;
+}
+
+void UQuestlineNode_Entry::ImportOutcomePinsFromParentAndNotify()
+{
+	const FStartNodeRefreshResult Did = ImportOutcomePinsFromParent();
+
+	// Four-way toast matrix, and a fifth message when nothing changed. Label-refresh alone falls through to a dedicated message.
+	FText Message;
+	float Duration = 3.0f;
+	if (Did.Imported > 0 && Did.MarkedStale > 0)
 	{
-		FNotificationInfo Info(FText::Format(
+		Message = FText::Format(
 			NSLOCTEXT("SimpleQuestEditor", "ImportedAndPrunedOutcomes", "Imported {0} outcome pin(s); flagged {1} stale pin(s) for cleanup"),
-			FText::AsNumber(ImportedCount), FText::AsNumber(StaleIndices.Num())));
-		Info.ExpireDuration = 3.5f;
-		FSlateNotificationManager::Get().AddNotification(Info);
+			FText::AsNumber(Did.Imported), FText::AsNumber(Did.MarkedStale));
+		Duration = 3.5f;
 	}
-	else if (ImportedCount > 0)
+	else if (Did.Imported > 0)
 	{
-		FNotificationInfo Info(FText::Format(
+		Message = FText::Format(
 			NSLOCTEXT("SimpleQuestEditor", "ImportedOutcomes", "Imported {0} outcome pin(s)"),
-			FText::AsNumber(ImportedCount)));
-		Info.ExpireDuration = 3.0f;
-		FSlateNotificationManager::Get().AddNotification(Info);
+			FText::AsNumber(Did.Imported));
 	}
-	else if (StaleIndices.Num() > 0)
+	else if (Did.MarkedStale > 0)
 	{
-		FNotificationInfo Info(FText::Format(
+		Message = FText::Format(
 			NSLOCTEXT("SimpleQuestEditor", "PrunedOutcomes", "Flagged {0} stale pin(s) for cleanup; no new outcomes to import"),
-			FText::AsNumber(StaleIndices.Num())));
-		Info.ExpireDuration = 3.0f;
-		FSlateNotificationManager::Get().AddNotification(Info);
+			FText::AsNumber(Did.MarkedStale));
 	}
-	else if (IndicesToRefreshLabel.Num() > 0)
+	else if (Did.Relabeled > 0)
 	{
-		FNotificationInfo Info(FText::Format(
+		Message = FText::Format(
 			NSLOCTEXT("SimpleQuestEditor", "RefreshedSourceLabels", "Refreshed source labels for {0} spec(s)"),
-			FText::AsNumber(IndicesToRefreshLabel.Num())));
-		Info.ExpireDuration = 3.0f;
-		FSlateNotificationManager::Get().AddNotification(Info);
+			FText::AsNumber(Did.Relabeled));
 	}
+	else
+	{
+		Message = NSLOCTEXT("SimpleQuestEditor", "NoParentOutcomes", "No outcome tags are routed into this graph's parent Activate pin");
+	}
+
+	FNotificationInfo Info(Message);
+	Info.ExpireDuration = Duration;
+	FSlateNotificationManager::Get().AddNotification(Info);
 }
 
 void UQuestlineNode_Entry::FollowCopiedSources(const TMap<FGuid, const UQuestlineNode_ContentBase*>& CopyByOriginal)
@@ -489,7 +496,7 @@ void UQuestlineNode_Entry::RemoveIncomingPinByName(FName PinName)
 
 	/**
 	 * Two-path resolution: if the pin corresponds to an exposed spec (by recomputed disambiguated name), flip bExposed and let
-	 * RefreshOutcomePins remove the pin cleanly. If no spec matches, this is an orphan pin left from a prior data-shape change —
+	 * RefreshOutcomePins remove the pin cleanly. If no spec matches, this is an orphan pin left from a prior data-shape change -
 	 * remove it directly so the designer can recover a tidy node.
 	 */
 	int32 MatchIndex = INDEX_NONE;
@@ -540,7 +547,7 @@ void UQuestlineNode_Entry::ClearUnusedIncomingPins()
 	if (UnusedIndices.Num() == 0)
 	{
 		FNotificationInfo Info(NSLOCTEXT("SimpleQuestEditor", "NoUnusedIncomingPins",
-			"No unused incoming pins to clear — every exposed pin has downstream wiring."));
+			"No unused incoming pins to clear - every exposed pin has downstream wiring."));
 		Info.ExpireDuration = 3.0f;
 		FSlateNotificationManager::Get().AddNotification(Info);
 		return;

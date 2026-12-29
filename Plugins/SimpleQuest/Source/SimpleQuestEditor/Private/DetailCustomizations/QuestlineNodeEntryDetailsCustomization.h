@@ -17,10 +17,10 @@ class FReply;
  * view grouped by source content node. Each group header shows the source's display label, with an asset qualifier appended
  * when two sources share a label across different parent assets. Each leaf row shows an outcome label ("Any Outcome" for
  * any-outcome-from-source specs, otherwise the tag leaf) and a checkbox bound to the spec's bExposed field via the property-
- * handle system — so toggling fires PostEditChangeProperty with MemberProperty=IncomingSignals, which the node's existing
+ * handle system - so toggling fires PostEditChangeProperty with MemberProperty=IncomingSignals, which the node's existing
  * handler converts into a RefreshOutcomePins call for clean pin sync.
  *
- * Header row offers a Refresh from Sources button that invokes ImportOutcomePinsFromParent (same action as the context menu)
+ * Header row offers a Refresh from Sources button that invokes ImportOutcomePinsFromParentAndNotify (same action as the context menu)
  * then forces a panel re-layout via PropertyUtilities so newly-imported specs show up immediately.
  */
 class FQuestlineNodeEntryDetailsCustomization : public IDetailCustomization

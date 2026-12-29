@@ -27,7 +27,7 @@ void FQuestlineNodeEntryDetailsCustomization::CustomizeDetails(IDetailLayoutBuil
 {
 	TArray<TWeakObjectPtr<UObject>> CustomizedObjects;
 	DetailBuilder.GetObjectsBeingCustomized(CustomizedObjects);
-	if (CustomizedObjects.Num() != 1) return; // multi-edit not supported — specs are per-instance
+	if (CustomizedObjects.Num() != 1) return; // multi-edit not supported - specs are per-instance
 
 	UQuestlineNode_Entry* EntryNode = Cast<UQuestlineNode_Entry>(CustomizedObjects[0].Get());
 	if (!EntryNode) return;
@@ -36,7 +36,7 @@ void FQuestlineNodeEntryDetailsCustomization::CustomizeDetails(IDetailLayoutBuil
 	PropertyUtilities = DetailBuilder.GetPropertyUtilities();
 
 	/**
-	 * Hide the raw IncomingSignals array — our custom rows below drive the same data via child handles. The property handle
+	 * Hide the raw IncomingSignals array - our custom rows below drive the same data via child handles. The property handle
 	 * is still retrieved here so we can reach per-element bExposed handles through IPropertyHandleArray below, which keeps
 	 * Undo/Redo and PostEditChangeProperty firing naturally on toggle.
 	 */
@@ -97,7 +97,7 @@ void FQuestlineNodeEntryDetailsCustomization::CustomizeDetails(IDetailLayoutBuil
 	for (int32 i = 0; i < EntryNode->IncomingSignals.Num(); ++i)
 	{
 		const FIncomingSignalPinSpec& Spec = EntryNode->IncomingSignals[i];
-		if (!Spec.SourceNodeGuid.IsValid()) continue; // defensive — PostLoad already scrubs these
+		if (!Spec.SourceNodeGuid.IsValid()) continue; // defensive - PostLoad already scrubs these
 		BySource.FindOrAdd(Spec.SourceNodeGuid).Add(i);
 	}
 
@@ -201,7 +201,7 @@ FReply FQuestlineNodeEntryDetailsCustomization::OnRefreshClicked()
 {
 	if (UQuestlineNode_Entry* Node = CustomizedNode.Get())
 	{
-		Node->ImportOutcomePinsFromParent();
+		Node->ImportOutcomePinsFromParentAndNotify();
 
 		// Force panel re-layout so freshly-imported specs appear without requiring a selection cycle.
 		if (const TSharedPtr<IPropertyUtilities> Utils = PropertyUtilities.Pin())

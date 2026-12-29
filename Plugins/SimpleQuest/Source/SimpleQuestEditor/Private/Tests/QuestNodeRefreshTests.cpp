@@ -13,6 +13,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
 #include "Nodes/QuestlineNode_Step.h"
 #include "ScopedTransaction.h"
+#include "Tests/QuestGraphFixture.h"
 #include "UObject/Package.h"
 
 namespace QuestNodeRefreshTest
@@ -84,7 +85,7 @@ bool FQuestNodeRefresh_ConditionPins::RunTest(const FString& Parameters)
 		const FString NextUndo = GEditor->Trans->GetUndoContext().Title.ToString();
 		if (!TestEqual(*Claim(TEXT("the next undo is the refresh")), NextUndo, FString(TEXT("Refresh Node(s)")))) continue;
 
-		GEditor->UndoTransaction();
+		QuestTestFixtures::UndoWithoutToast();
 		TestNull(*Claim(TEXT("Condition_1 after undoing the refresh")), Node->FindPin(TEXT("Condition_1")));
 	}
 	return true;

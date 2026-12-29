@@ -11,6 +11,7 @@
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteOr.h"
 #include "Nodes/Prerequisites/QuestlineNode_PrerequisiteVariadicBase.h"
+#include "Tests/QuestGraphFixture.h"
 #include "UObject/Package.h"
 
 namespace
@@ -91,11 +92,11 @@ bool FQuestPrereqNode_ConditionPinEditsUndo::RunTest(const FString& Parameters)
 			TestEqual(*Claim(TEXT("adding makes three conditions")), CountConditionPins(Node), 3);
 			if (!TestEqual(*Claim(TEXT("the next undo is the add")), NextUndoTitle(), FString(TEXT("Add Condition Pin")))) continue;
 
-			GEditor->UndoTransaction();
+			QuestTestFixtures::UndoWithoutToast();
 			TestEqual(*Claim(TEXT("undoing the add restores the count")), Node->GetConditionPinCount(), 2);
 			TestEqual(*Claim(TEXT("undoing the add restores the pins")), CountConditionPins(Node), 2);
 
-			GEditor->RedoTransaction();
+			QuestTestFixtures::RedoWithoutToast();
 			TestEqual(*Claim(TEXT("redoing the add puts the pin back")), CountConditionPins(Node), 3);
 		}
 
@@ -108,7 +109,7 @@ bool FQuestPrereqNode_ConditionPinEditsUndo::RunTest(const FString& Parameters)
 			TestEqual(*Claim(TEXT("removing leaves two conditions")), CountConditionPins(Node), 2);
 			if (!TestEqual(*Claim(TEXT("the next undo is the remove")), NextUndoTitle(), FString(TEXT("Remove Condition Pin")))) continue;
 
-			GEditor->UndoTransaction();
+			QuestTestFixtures::UndoWithoutToast();
 			TestEqual(*Claim(TEXT("undoing the remove restores the count")), Node->GetConditionPinCount(), 3);
 			TestEqual(*Claim(TEXT("undoing the remove restores the pins")), CountConditionPins(Node), 3);
 		}
@@ -127,7 +128,7 @@ bool FQuestPrereqNode_ConditionPinEditsUndo::RunTest(const FString& Parameters)
 			TestTrue(*Claim(TEXT("the remove moves C's wire to Condition_1")), AreLinked(Node, TEXT("Condition_1"), SourceC));
 			if (!TestEqual(*Claim(TEXT("the next undo is the remove")), NextUndoTitle(), FString(TEXT("Remove Condition Pin")))) continue;
 
-			GEditor->UndoTransaction();
+			QuestTestFixtures::UndoWithoutToast();
 			TestTrue(*Claim(TEXT("undo leaves A's wire on Condition_0")), AreLinked(Node, TEXT("Condition_0"), SourceA));
 			TestTrue(*Claim(TEXT("undo puts C's wire back on Condition_2")), AreLinked(Node, TEXT("Condition_2"), SourceC));
 			UEdGraphPin* Middle = Node->FindPin(TEXT("Condition_1"));

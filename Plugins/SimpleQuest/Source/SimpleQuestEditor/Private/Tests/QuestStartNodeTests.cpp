@@ -201,9 +201,9 @@ bool FQuestStartNode_RenamedSource::RunTest(const FString& Parameters)
 	TestStarts(*this, TEXT("renamed"), F, TEXT("Any (Prologue)"), F.Opening);
 	TestFalse(TEXT("renamed: the Start node has a stale pin"), F.Start->HasStalePins());
 
-	if (!TestTrue(TEXT("the undo ran"), GEditor->UndoTransaction())) return false;
+	if (!TestTrue(TEXT("the undo ran"), UndoWithoutToast())) return false;
 	TestStarts(*this, TEXT("undone"), F, TEXT("Any (First)"), F.Opening);
-	if (!TestTrue(TEXT("the redo ran"), GEditor->RedoTransaction())) return false;
+	if (!TestTrue(TEXT("the redo ran"), RedoWithoutToast())) return false;
 	TestStarts(*this, TEXT("redone"), F, TEXT("Any (Prologue)"), F.Opening);
 	return true;
 }
@@ -720,6 +720,49 @@ bool FQuestStartNode_PinsInALinkedQuestline::RunTest(const FString& Parameters)
 		TestTrue(*(Linked + TEXT(", once First is done: Opening is Live")), Play.IsLive(Linked + TEXT(".Chapter.Opening")));
 		TestTrue(*(Linked + TEXT(", once First is done: Closing's prerequisite is met")), Play.IsMet(Case.Questline, Linked + TEXT(".Chapter.Closing")));
 	}
+	return true;
+}
+
+/**
+ * Refresh from Sources returns what it changed, which is what the editor's toast is written from. Called this way it shows no toast: that
+ * is left to the menu entry and the details button, so a test can refresh a Start node without one.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStartNode_RefreshResult,
+	"SimpleQuest.StartNode.RefreshFromSourcesReturnsWhatItChanged", QuestStartNodeTest::Flags)
+bool FQuestStartNode_RefreshResult::RunTest(const FString& Parameters)
+{
+	using namespace QuestStartNodeTest;
+	const int32 ToastsAtFirst = ToastsOnScreen();
+
+	FStartFixture F(TEXT("/Temp/QuestStartRefreshResult"));
+	const auto Refresh = [&F]()
+	{
+		const FStartNodeRefreshResult Did = F.Start->ImportOutcomePinsFromParent();
+		return FString::Printf(TEXT("%d imported, %d marked stale, %d relabeled"), Did.Imported, Did.MarkedStale, Did.Relabeled);
+	};
+
+	TestEqual(TEXT("a refresh with nothing wired in"), Refresh(), FString(TEXT("0 imported, 0 marked stale, 0 relabeled")));
+
+	Wire(F.First, F.Chapter);
+	Wire(F.Second, F.Chapter);
+	TestEqual(TEXT("a refresh with two Steps wired in"), Refresh(), FString(TEXT("2 imported, 0 marked stale, 0 relabeled")));
+	TestEqual(TEXT("a second refresh with nothing changed"), Refresh(), FString(TEXT("0 imported, 0 marked stale, 0 relabeled")));
+
+	F.SetExposed(0, false);
+	TestEqual(TEXT("a refresh after one pin was hidden in the details"), Refresh(), FString(TEXT("1 imported, 0 marked stale, 0 relabeled")));
+
+	F.First->NodeLabel = FText::FromString(TEXT("Prologue"));
+	TestEqual(TEXT("a refresh after one source was renamed"), Refresh(), FString(TEXT("0 imported, 0 marked stale, 1 relabeled")));
+
+	Unwire(F.Second, F.Chapter);
+	TestEqual(TEXT("a refresh after one source was unwired"), Refresh(), FString(TEXT("0 imported, 1 marked stale, 0 relabeled")));
+
+	Wire(F.Second, F.Chapter);
+	Unwire(F.First, F.Chapter);
+	TestEqual(TEXT("a refresh after one source was wired back in and the other unwired"), Refresh(),
+		FString(TEXT("1 imported, 1 marked stale, 0 relabeled")));
+
+	TestEqual(TEXT("toasts those refreshes put on screen"), ToastsOnScreen() - ToastsAtFirst, 0);
 	return true;
 }
 

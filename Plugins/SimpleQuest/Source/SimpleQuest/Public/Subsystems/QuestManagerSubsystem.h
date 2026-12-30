@@ -161,11 +161,11 @@ protected:
 	/**
 	 * Registers a graph's compiled node instances into LoadedNodeInstances WITHOUT firing entry nodes.
 	 * Wires CachedGameInstance, OnRegisteredWithManager (so e.g. UActivationGroupListenerNode can subscribe
-	 * to its group signal channel at instance lifetime), the per-node delegate binds, and the
+	 * to its group signal channel at instance lifetime), and the
 	 * container-classification push to UQuestStateSubsystem. Used by both
 	 * ActivateQuestlineGraph (which calls this then fires entry tags) and the startup autoload path for
-	 * listener-bearing graphs picked up via HasActivationGroupListener asset registry scan. Not idempotent on
-	 * the same graph, because it would bind the delegates again; callers must deduplicate.
+	 * listener-bearing graphs picked up via HasActivationGroupListener asset registry scan. A node already
+	 * registered is skipped, but the rest runs again, so callers must deduplicate.
 	 */
 	virtual void RegisterQuestlineGraph(UQuestlineGraph* Graph);
 	
@@ -487,7 +487,7 @@ private:
 
 	/**
 	 * The one gate on a running Step's progress. Trigger fires ask it through CheckQuestObjectives, and the live objective asks it
-	 * through UQuestStep::OnNodeProgressRequested. Block refuses every request. Prerequisites refuse only input, and only under
+	 * through UQuestStep::AllowObjectiveProgress. Block refuses every request. Prerequisites refuse only input, and only under
 	 * Gate Progression; a completion they can't stop here is held by HandleOnNodeCompleted.
 	 *
 	 * Returns true if the request may go through. Otherwise publishes FQuestProgressRefusedEvent with the reason, then returns
@@ -917,19 +917,37 @@ private:
 	FDelegateHandle SnapshotApplyingHandle;
 	FDelegateHandle SnapshotAppliedHandle;
 	
-	UFUNCTION()
+	/**
+	 * This and the other HandleOnNode functions are what a node reports. A node calls them on the quest manager of the game its
+	 * FQuestNodeCall names, so when two games in one process share a questline's compiled nodes, each game hears about its own runs.
+	 */
 	void HandleOnNodeCompleted(UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity);
-	UFUNCTION()
 	void HandleOnNodeProgress(UQuestStep* Step, FQuestObjectiveTriggerContext ProgressData);
-	UFUNCTION()
+
+	/** A Step passes on its live objective's refusal. Publishes FQuestTriggerResponseEvent(Refused) on the Step's tag channel. */
 	void HandleOnNodeRefused(UQuestStep* Step, FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext);
-	UFUNCTION()
+
+	/**
+	 * A Step passes on its live objective's manual trigger deactivation. Publishes FQuestTriggerDeactivatedEvent(Manual). The Completed
+	 * and Interrupted ones are published next to FQuestEndedEvent and FQuestDeactivatedEvent, not here.
+	 */
 	void HandleOnNodeTriggerDeactivation(UQuestStep* Step, FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext);
-	UFUNCTION()
+
+	/**
+	 * A Step passes on its live objective's per-actor satisfaction signal. Publishes FQuestTriggerSatisfiedEvent on the Step's tag
+	 * channel for Trigger Components to filter and react to.
+	 */
 	void HandleOnNodeTriggerSatisfied(UQuestStep* Step, FQuestObjectiveTriggerContext Context);
-	UFUNCTION()
 	void HandleOnNodeStarted(UQuestNodeBase* Node, FGameplayTag InContextualTag);
-	UFUNCTION()
+
+	/**
+	 * A node calls this every time an activation attempt reaches it and does not advance it - on the first arrival when a
+	 * prerequisite is unmet, and again on each wake-and-re-check that still fails. The manager records the attempt; the
+	 * node does not write state itself.
+	 *
+	 * The attempt leaves no other trace, because the node's own state is unchanged - which is what being refused means.
+	 * Without this, a surface asking "did something just try to advance this and fail?" has nothing to read.
+	 */
 	void HandleOnNodeActivationRefused(UQuestNodeBase* Node, FGameplayTag InContextualTag);
 	
 	/**
@@ -945,7 +963,7 @@ private:
 	 */
 	void HandleGiveBlockedForRecord(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event);
 	
-	UFUNCTION()
+	/** A utility node calls this when its work is done. Activates what the node leads to; the node itself gets no lifecycle facts. */
 	void HandleOnNodeForwardActivated(UQuestNodeBase* Node);
 	
 	void HandleGiveQuestEvent(FGameplayTag Channel, const FQuestGivenEvent& Event);

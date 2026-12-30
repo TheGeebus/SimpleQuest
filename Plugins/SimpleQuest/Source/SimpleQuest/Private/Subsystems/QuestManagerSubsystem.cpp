@@ -479,18 +479,8 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             RegisterLoadedNodeInstance(Pair.Key, Instance);
             Instance->RegisterWithGameInstance(GetGameInstance());
             Instance->OnRegisteredWithManager(MakeNodeCall());
-            Instance->OnNodeCompleted.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeCompleted);
-            Instance->OnNodeStarted.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeStarted);
-            Instance->OnNodeActivationRefused.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeActivationRefused);
-            Instance->OnNodeForwardActivated.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeForwardActivated);
             if (UQuestStep* Step = Cast<UQuestStep>(Instance))
             {
-                Step->OnNodeProgress.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeProgress);
-                Step->OnNodeRefused.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeRefused);
-                Step->OnNodeProgressRequested.BindUObject(this, &UQuestManagerSubsystem::AllowStepProgress);
-                Step->OnNodeTriggerDeactivation.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeTriggerDeactivation);
-                Step->OnNodeTriggerSatisfied.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeTriggerSatisfied);
-                
                 // Pre-warm target classes so HandleOnNodeStarted's hot-path .Get() skips the LoadSynchronous
                 // stall when the step activates. The engine's loaded-asset cache keeps async-loaded UClasses
                 // resident - the completion callback is a no-op because the load itself is the side effect we
@@ -1945,7 +1935,7 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
     // Forward the FQuestContextBase fields from the Step's merged activation context - without this, the
     // outbound payload arrives with empty Instigator / CustomData / OriginTag / OriginChain even when
     // ActivateQuest / GiveQuest / etc. passed populated Params. UQuestStep::ActivateInternal stamps the
-    // merged context into ReceivedRuntimeContext before Super fires OnNodeStarted, so by the time this
+    // merged context into ReceivedRuntimeContext before Super reports the start, so by the time this
     // helper runs on the publish path the data is ready to forward. Closes the read-from half of the
     // bidirectional adopter pipeline for attribution data.
     if (const UQuestStep* Step = Cast<UQuestStep>(Node))

@@ -13,7 +13,7 @@ void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, 
 {
 	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. Group listeners do their work
 	// via OnRegisteredWithManager (instance-lifetime signal subscription) and OnGroupSignalReceived; this override
-	// exists only to suppress the base class's OnNodeStarted dispatch in case any path ever calls Activate on a
+	// exists only to suppress the base class's start report in case any path ever calls Activate on a
 	// Listener instance.
 }
 

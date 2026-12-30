@@ -27,15 +27,15 @@ void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualT
 
 void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-	// The caller's input, with what the manager stamped on it. Taken before OnNodeStarted, because the manager's start record reads it, and
+	// The caller's input, with what the manager stamped on it. Taken before the start is reported, because the manager's start record reads it, and
 	// because a subscriber to the Step's events can activate this Step again.
 	ReceivedRuntimeContext = PendingActivationContext;
 	PendingActivationContext = FQuestObjectiveRuntimeContext{};
 
 	// The manager starts the objective, once it has written the Step's state and published ACTIVATED and STARTED. A subscriber to either can
 	// end the Step, or call Resolve Quest on it, and then this start gets no objective.
-	if (OnNodeStarted.IsBound()) Super::ActivateInternal(Call, InContextualTag);
-	else                         StartObjective(Call, ReceivedRuntimeContext, InContextualTag);
+	if (Call.GetManager()) Super::ActivateInternal(Call, InContextualTag);
+	else                   StartObjective(Call, ReceivedRuntimeContext, InContextualTag);
 }
 
 void UQuestStep::StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, const FGameplayTag InContextualTag)
@@ -218,7 +218,7 @@ void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity
 		// objective refuses it at the source.
 		ScheduleCompletedObjectiveRelease(Call);
 	}
-	OnNodeCompleted.ExecuteIfBound(this, OutcomeTag, PathIdentity);
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
 void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, const FGameplayTag OutcomeTag, const FName PathIdentity)
@@ -226,32 +226,35 @@ void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRunti
 	ReceivedRuntimeContext = Received;
 	CompletionContext = Context;
 	CompletionForwardParams = ForwardParams;
-	OnNodeCompleted.ExecuteIfBound(this, OutcomeTag, PathIdentity);
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
+// The live objective's delegates come in through the next five functions, and a delegate carries no game. So each asks the game this Step
+// remembers, until the manager is the one an objective tells.
 void UQuestStep::OnObjectiveProgress(FQuestObjectiveTriggerContext ProgressContext)
 {
-	OnNodeProgress.ExecuteIfBound(this, ProgressContext);
+	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeProgress(this, ProgressContext);
 }
 
 void UQuestStep::OnObjectiveRefused(FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext)
 {
-	OnNodeRefused.ExecuteIfBound(this, RefusalReason, TriggerContext);
+	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeRefused(this, RefusalReason, TriggerContext);
 }
 
 void UQuestStep::OnObjectiveTriggerDeactivation(FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext)
 {
-	OnNodeTriggerDeactivation.ExecuteIfBound(this, OutcomeTag, FinalContext);
+	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeTriggerDeactivation(this, OutcomeTag, FinalContext);
 }
 
 void UQuestStep::OnObjectiveTriggerSatisfied(FQuestObjectiveTriggerContext Context)
 {
-	OnNodeTriggerSatisfied.ExecuteIfBound(this, Context);
+	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeTriggerSatisfied(this, Context);
 }
 
 bool UQuestStep::AllowObjectiveProgress(const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
 {
-	return !OnNodeProgressRequested.IsBound() || OnNodeProgressRequested.Execute(this, Request, Context);
+	UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager();
+	return !Manager || Manager->AllowStepProgress(this, Request, Context);
 }
 
 void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call)

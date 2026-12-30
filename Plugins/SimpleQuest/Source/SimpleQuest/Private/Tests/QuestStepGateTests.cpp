@@ -6558,8 +6558,6 @@ bool FQuestCatalog_DescribingRegistersNothing::RunTest(const FString& Parameters
 	for (const UQuestStep* Step : { F.Gated, F.Source })
 	{
 		TestFalse(TEXT("a described Step has its tag written onto it"), Step->GetContextualTag().IsValid());
-		TestFalse(TEXT("the manager is bound to a described Step's start"), Step->OnNodeStarted.IsBound());
-		TestFalse(TEXT("the manager is bound to a described Step's completion"), Step->OnNodeCompleted.IsBound());
 	}
 	return true;
 }
@@ -7054,6 +7052,116 @@ bool FQuestNodeCall_AStartedQuestStopsWaiting::RunTest(const FString& Parameters
 	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
 	TestEqual(TEXT("times Chapter has started in the first game, after the second game's door opened"), First.StartsOf(TAG_StepGate_Chapter), StartsInFirst);
 	TestEqual(TEXT("times Chapter has started in the second game, after its door opened"), Second.StartsOf(TAG_StepGate_Chapter), StartsInSecond);
+	return true;
+}
+
+/**
+ * A Step starts in the game that activated it. The Step tells the quest manager of the game in its call that it has started, and that
+ * manager writes the Step's state and starts its objective. The report used to go to the game that loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStepStartsInItsOwnGame,
+	"SimpleQuest.NodeCall.AStepStartsInTheGameThatActivatedIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStepStartsInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+
+	// The second game loads the questline after the first, so it is the game each node last registered with.
+	First.Register();
+	Second.Register();
+
+	First.RequestActivation(TAG_StepGate_Source);
+	TestTrue(TEXT("Source is Live in the first game, which activated it"), First.IsLive(TAG_StepGate_Source));
+	TestFalse(TEXT("Source is Live in the second game"), Second.IsLive(TAG_StepGate_Source));
+	TestEqual(TEXT("times Source has started in the first game"), First.StartsOf(TAG_StepGate_Source), 1);
+	TestEqual(TEXT("times Source has started in the second game"), Second.StartsOf(TAG_StepGate_Source), 0);
+	return true;
+}
+
+/**
+ * An activation a prerequisite refuses is recorded in the game that asked for it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ARefusalIsRecordedInItsOwnGame,
+	"SimpleQuest.NodeCall.ARefusedActivationIsRecordedInTheGameThatAskedForIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ARefusalIsRecordedInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FQuestStepGateTestAccess::Prerequisites(First.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	First.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.Chapter->IsAwaitingPrerequisite())) return false;
+	TestEqual(TEXT("refused activations of Chapter on record in the first game, which asked"),
+		First.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 1);
+	TestEqual(TEXT("refused activations of Chapter on record in the second game"),
+		Second.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 0);
+	return true;
+}
+
+/**
+ * What a utility node leads to is activated in the game that reached the utility node. The node tells the quest manager of the game in
+ * its call that its work is done, and that manager activates what comes next.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AUtilityNodeLeadsOnInItsOwnGame,
+	"SimpleQuest.NodeCall.WhatAUtilityNodeLeadsToStartsInTheGameThatReachedIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AUtilityNodeLeadsOnInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestAddFact* Adder = nullptr;
+	FQuestStepGateTestAccess::AddEntry(First.Graph.Get(), First.AddUtility(TAG_StepGate_Questline, Adder));
+	FQuestStepGateTestAccess::AddFact(Adder, TAG_StepGate_DoorOpen);
+	FQuestStepGateTestAccess::WireForward(Adder, TAG_StepGate_Source);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	FQuestStepGateTestAccess::StartQuestline(First.Manager, First.Graph.Get());
+	TestTrue(TEXT("Source, which the Add Fact node leads to, is Live in the first game"), First.IsLive(TAG_StepGate_Source));
+	TestFalse(TEXT("Source is Live in the second game"), Second.IsLive(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * A Step's objective is registered with the game that started the Step, and taken off that game's list when the Step ends there. The
+ * Step is handed the call for both, and asks it which game.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnObjectiveIsRegisteredWithItsOwnGame,
+	"SimpleQuest.NodeCall.AStepsObjectiveIsRegisteredWithTheGameThatStartedIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnObjectiveIsRegisteredWithItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+	First.RequestActivation(TAG_StepGate_Source);
+	if (!TestTrue(TEXT("Source is Live in the first game, which activated it"), First.IsLive(TAG_StepGate_Source))) return false;
+
+	TestNotNull(TEXT("the objective the first game lists for Source"), First.QuestState->GetActiveObjectiveForTag(TAG_StepGate_Source));
+	TestNull(TEXT("the objective the second game lists for Source"), Second.QuestState->GetActiveObjectiveForTag(TAG_StepGate_Source));
+
+	First.Resolve(TAG_StepGate_Source, TAG_StepGate_Done);
+	if (!TestTrue(TEXT("Source completed in the first game, which resolved it"), First.IsCompleted(TAG_StepGate_Source))) return false;
+	TestNull(TEXT("the objective the first game lists for Source once Source is resolved"),
+		First.QuestState->GetActiveObjectiveForTag(TAG_StepGate_Source));
 	return true;
 }
 

@@ -169,24 +169,6 @@ class SIMPLEQUEST_API UQuestNodeBase : public UObject
     friend class FQuestRunTeardownTestAccess;
 
 public:
-    DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnNodeStarted, UQuestNodeBase*, Node, FGameplayTag, InContextualTag);
-    DECLARE_DYNAMIC_DELEGATE_ThreeParams(FOnNodeCompleted, UQuestNodeBase*, Node, FGameplayTag, OutcomeTag, FName, PathIdentity);
-    DECLARE_DYNAMIC_DELEGATE_OneParam (FOnNodeForwardActivated, UQuestNodeBase*, Node);
-    
-    /**
-     * Fired every time an activation attempt reaches this node and does not advance it - on the first arrival when a
-     * prerequisite is unmet, and again on each wake-and-re-check that still fails. The manager records the attempt; the
-     * node does not write state itself.
-     *
-     * The attempt leaves no other trace, because the node's own state is unchanged - which is what being refused means.
-     * Without this, a surface asking "did something just try to advance this and fail?" has nothing to read.
-     */
-    DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnNodeActivationRefused, UQuestNodeBase*, Node, FGameplayTag, InContextualTag);
-
-    FOnNodeStarted OnNodeStarted;
-    FOnNodeCompleted OnNodeCompleted;
-    FOnNodeActivationRefused OnNodeActivationRefused;
-
     virtual UWorld* GetWorld() const override;
     
     /**
@@ -215,12 +197,6 @@ public:
     virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) {}
     
     /**
-     * Fired by utility nodes (SetBlocked, ClearBlocked, GroupSignalSetter, GroupSignalGetter) instead of OnNodeStarted/OnNodeCompleted.
-     * Manager chains NextNodesOnForward without writing any lifecycle facts.
-     */
-    FOnNodeForwardActivated OnNodeForwardActivated;
-
-    /**
      * Entry point for node activation. Base implementation evaluates PrerequisiteExpression against WorldState; activates immediately
      * if satisfied, otherwise defers. UQuestStep overrides this to bypass prerequisite gating for non-giver steps (prerequisites gate
      * progression or completion instead - see EPrerequisiteGateMode).
@@ -241,7 +217,7 @@ public:
     
 protected:
     /**
-     * Called when prerequisites are confirmed satisfied. Sets ContextualTag and fires OnNodeStarted. Override in subclasses
+     * Called when prerequisites are confirmed satisfied. Tells the call's quest manager the node has started. Override in subclasses
      * for additional activation behavior; always call Super::ActivateInternal first.
      */
     virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
@@ -263,8 +239,8 @@ protected:
     virtual bool UseSymmetricPrereqSubscription() const { return false; }
     
     /**
-     * Called by utility nodes instead of the normal activation/completion lifecycle. Default implementation fires OnNodeForwardActivated
-     * so the manager can chain NextNodesOnForward. Utility nodes call this after completing their utility action.
+     * Called by utility nodes instead of the normal activation/completion lifecycle. Default implementation tells the call's quest manager,
+     * which activates what the node leads to. Utility nodes call this after completing their utility action.
      */
     virtual void ForwardActivation(const FQuestNodeCall& Call);
 

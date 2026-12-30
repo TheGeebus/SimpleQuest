@@ -57,12 +57,15 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
     
     // Waiting comes first, so a subscriber that meets the prerequisite on the spot is heard.
     DeferActivation(Call, InContextualTag);
-    if (!bSatisfied) OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
+    if (!bSatisfied)
+    {
+        if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeActivationRefused(this, InContextualTag);
+    }
 }
 
 void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-    OnNodeStarted.ExecuteIfBound(this, InContextualTag);
+    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeStarted(this, InContextualTag);
 }
 
 void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
@@ -73,7 +76,7 @@ void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag
 
 void UQuestNodeBase::ForwardActivation(const FQuestNodeCall& Call)
 {
-    OnNodeForwardActivated.ExecuteIfBound(this);
+    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeForwardActivated(this);
 }
 
 void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pieces)
@@ -245,7 +248,7 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
     // Hold-aware from here down. A held leaf source reads as Indeterminate, which falls through the same door as
     // unsatisfied: do not activate, do not unsubscribe, keep waiting. A deferred node already knows how to wait, so a
     // hold only changes WHEN it stops waiting, never how.
-    const UQuestManagerSubsystem* Manager = Call.GetManager();
+    UQuestManagerSubsystem* Manager = Call.GetManager();
     const auto IsSourceHeld = [Manager](FGameplayTag Source) { return Manager && Manager->IsQuestAdvancementHeld(Source); };
     const bool bSatisfied = PrerequisiteExpression.EvaluateWithHolds(WorldState, StateSubsystem, IsSourceHeld) == EPrereqTriState::Satisfied;
     UE_LOG(LogSimpleQuestActivation, Verbose,
@@ -256,7 +259,7 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
 
     if (!bSatisfied)
     {
-        OnNodeActivationRefused.ExecuteIfBound(this, DeferredContextualTag);
+        if (Manager) Manager->HandleOnNodeActivationRefused(this, DeferredContextualTag);
         return;
     }
 

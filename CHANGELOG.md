@@ -430,6 +430,14 @@ event pins had fired since 0.8.1.
   `OnRegisteredWithManager`, and `OnQuestStateReplaced`, and pass it on to
   `Super`, `WorkThenForward`, and `ForwardActivation`.
 
+- **Nine delegates are removed from the quest node classes.** They are
+  `OnNodeStarted`, `OnNodeCompleted`, `OnNodeActivationRefused`, and
+  `OnNodeForwardActivated` on `UQuestNodeBase`, and `OnNodeProgress`,
+  `OnNodeRefused`, `OnNodeProgressRequested`, `OnNodeTriggerDeactivation`,
+  and `OnNodeTriggerSatisfied` on `UQuestStep`. The quest manager bound them
+  when it loaded a questline, and nothing else in the plugin used them.
+  **This is a breaking change only if your own C++ bound one of them.**
+
 ### Fixes
 
 - **Messages about stale tags name the right menu.** Six log warnings and one
@@ -890,8 +898,17 @@ event pins had fired since 0.8.1.
   works in its own game.** Add Fact and the other nodes that do something
   and then pass their activation on did it in the game that loaded the
   questline last, whichever game reached them. Each now does its work in the
-  game that reached it. What it leads to is still activated in the last
-  game; that part isn't fixed yet.
+  game that reached it, and what it leads to starts there too.
+
+- **When two games in one process run the same questline, a Step starts in
+  the game that activated it.** A node told the quest manager what happened
+  to it through delegates the manager bound when it loaded the questline, so
+  every report reached the game that loaded it last. A node now tells the
+  quest manager of the game that called it. A Step's start, an activation
+  its prerequisites refuse, and the registration of its objective each land
+  in the game that asked. An objective that completes, reports progress, or
+  refuses a trigger still reports to the last game; that part isn't fixed
+  yet.
 
 ### Documentation
 

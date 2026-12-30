@@ -28,49 +28,13 @@ class SIMPLEQUEST_API UQuestStep : public UQuestNodeBase
 	friend class FQuestStepGateTestAccess;
 
 public:
-	DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnNodeProgress, UQuestStep*, Step, FQuestObjectiveTriggerContext, ProgressData);
-	FOnNodeProgress OnNodeProgress;
-
-	DECLARE_DYNAMIC_DELEGATE_ThreeParams(FOnNodeRefused, UQuestStep*, Step, FGameplayTag, RefusalReason, FQuestObjectiveTriggerContext, TriggerContext);
-		
-	/**
-	 * Fired by OnObjectiveRefused (forwarded from the live objective's OnQuestObjectiveRefused broadcast). Manager binds
-	 * and publishes FQuestTriggerResponseEvent(Refused) on the step's tag channel.
-	 */
-	FOnNodeRefused OnNodeRefused;
-
-	DECLARE_DYNAMIC_DELEGATE_ThreeParams(FOnNodeTriggerDeactivation, UQuestStep*, Step, FGameplayTag, OutcomeTag, FQuestObjectiveTriggerContext, FinalContext);
-	
-	/**
-	 * Fired by OnObjectiveTriggerDeactivation (forwarded from the live objective's OnQuestObjectiveTriggerDeactivation
-	 * broadcast - manual fires only; the Completed / Interrupted auto-publishes happen manager-side adjacent to
-	 * FQuestEndedEvent / FQuestDeactivatedEvent). Manager binds and publishes FQuestTriggerDeactivatedEvent(Manual).
-	 */
-	FOnNodeTriggerDeactivation OnNodeTriggerDeactivation;
-
-	DECLARE_DYNAMIC_DELEGATE_TwoParams(FOnNodeTriggerSatisfied, UQuestStep*, Step, FQuestObjectiveTriggerContext, Context);
-
-	/**
-	 * Bound by the manager. Forwards the Objective's per-actor satisfaction signal so the manager publishes
-	 * FQuestTriggerSatisfiedEvent on the step's tag channel for Trigger Components to filter and react to.
-	 */
-	FOnNodeTriggerSatisfied OnNodeTriggerSatisfied;
-
-	DECLARE_DELEGATE_RetVal_ThreeParams(bool, FOnNodeProgressRequested, UQuestStep*, EQuestProgressRequest, const FQuestObjectiveTriggerContext&);
-
-	/**
-	 * Bound by the manager, which answers whether the live objective may count a unit, report progress, or complete right now.
-	 * When the answer is no, the manager has published FQuestProgressRefusedEvent on the step's tag channel before it returns.
-	 */
-	FOnNodeProgressRequested OnNodeProgressRequested;
-
 	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 
 	virtual bool IsStepNode() const override { return true; }
 	
 	/**
 	 * Save-restore replay. Rebuilds the live objective from a saved activation snapshot WITHOUT firing the lifecycle
-	 * (no OnNodeStarted, so no SetQuestLive / lifecycle events / entry record - those fired at the original start and
+	 * (no start report, so no SetQuestLive / lifecycle events / entry record - those fired at the original start and
 	 * were restored in bulk). Stamps EQuestActivationProvenance::Restored on the runtime context so the objective can
 	 * distinguish a load from a fresh start. Called by UQuestManagerSubsystem::RestoreQuestlineGraph for each Step the
 	 * restored WorldState marks Live. IncomingParams is the caller's saved runtime input (FQuestEntryArrival::
@@ -139,7 +103,7 @@ protected:
 public:
 	/**
 	 * The runtime half of the activation context handed to the objective - the caller's IncomingParams plus the
-	 * framework-stamped Provenance and IncomingOutcomeTag. Set in ActivateInternal before OnNodeStarted fires, so
+	 * framework-stamped Provenance and IncomingOutcomeTag. Set in ActivateInternal before the start is reported, so
 	 * HandleOnNodeStarted's RecordEntry captures a populated snapshot for the registry's start record. Also drives
 	 * chain propagation: ChainToNextNodes reads IncomingParams.OriginChain to extend the forwarded chain for
 	 * downstream steps. Cleared in DeactivateInternal.

@@ -420,13 +420,15 @@ event pins had fired since 0.8.1.
   Blueprint child of one was never used, because the compiler makes every
   node itself. To change what a Step does, write an objective.
 
-- **`ActivateInternal` has a new first parameter.** It is an
+- **A C++ node's functions have a new first parameter.** It is an
   `FQuestNodeCall`, and it says which game the node is working for: ask it
   for the world, the quest manager, and the other subsystems. Every game in
   the process that runs a questline shares its compiled nodes, so a node is
-  told on each call. **This is a breaking change if your C++ node overrides
-  `ActivateInternal` or `Activate`:** add the parameter to your override and
-  pass it on to `Super`.
+  told on each call. **This is a breaking change if you wrote a C++ node:**
+  add the parameter to your overrides of `Activate`, `ActivateInternal`,
+  `DeactivateInternal`, `ForwardActivation`, `DoWork`, `EndRun`,
+  `OnRegisteredWithManager`, and `OnQuestStateReplaced`, and pass it on to
+  `Super`, `WorkThenForward`, and `ForwardActivation`.
 
 ### Fixes
 
@@ -883,6 +885,13 @@ event pins had fired since 0.8.1.
   is now told which game is activating it. A Quest that is already waiting
   on its prerequisites still wakes on the last game's fact changes; that
   part isn't fixed yet.
+
+- **When two games in one process run the same questline, a utility node
+  works in its own game.** Add Fact and the other nodes that do something
+  and then pass their activation on did it in the game that loaded the
+  questline last, whichever game reached them. Each now does its work in the
+  game that reached it. What it leads to is still activated in the last
+  game; that part isn't fixed yet.
 
 ### Documentation
 

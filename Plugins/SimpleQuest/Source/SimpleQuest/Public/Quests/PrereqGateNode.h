@@ -37,7 +37,7 @@ protected:
 	virtual void ResetTransientState() override;
 	
 	/** Clears LastFiredEventID when a run ends, as ResetTransientState does between PIE sessions. Always call Super first. */
-	virtual void EndRun() override;
+	virtual void EndRun(const FQuestNodeCall& Call) override;
 
 private:
 	/**

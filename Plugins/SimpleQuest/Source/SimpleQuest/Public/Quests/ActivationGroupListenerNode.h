@@ -34,7 +34,7 @@ protected:
 	FGameplayTag GroupTag;
 
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void OnRegisteredWithManager() override;
+	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) override;
 	virtual void ResetTransientState() override;
 	virtual void BeginDestroy() override;
 

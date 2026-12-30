@@ -11,12 +11,12 @@ void UActivationGroupSetterNode::ActivateInternal(const FQuestNodeCall& Call, FG
 {
     // Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent.
 
-    WorkThenForward(GroupTag.IsValid() ? 1 : 0);
+    WorkThenForward(Call, GroupTag.IsValid() ? 1 : 0);
 }
 
-void UActivationGroupSetterNode::DoWork(const int32 Index)
+void UActivationGroupSetterNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-    UGameInstance* GI = CachedGameInstance.Get();
+    UGameInstance* GI = Call.GetGame();
     if (!GI) return;
 
     // Transient signal: payload threads PendingActivationContext + OriginChain + OriginatingEventID reaching this

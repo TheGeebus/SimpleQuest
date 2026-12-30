@@ -146,7 +146,7 @@ public:
 	FGameplayTag LastCustomTag;
 
 	/** Passes its activation on without being activated, as an Activation Group does when it opens. */
-	void Open() { ForwardActivation(); }
+	void Open() { ForwardActivation(CallFromCachedGame()); }
 
 protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override
@@ -155,7 +155,7 @@ protected:
 		LastOriginChain = PendingActivationContext.IncomingParams.OriginChain;
 		LastCustomTag = PendingActivationContext.IncomingParams.CustomTag;
 		if (Work) { Work(); }
-		ForwardActivation();
+		ForwardActivation(Call);
 	}
 };
 

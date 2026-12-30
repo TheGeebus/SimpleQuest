@@ -6992,5 +6992,70 @@ bool FQuestNodeCall_ActivationChecksItsOwnGame::RunTest(const FString& Parameter
 	return true;
 }
 
+/**
+ * A utility node does its work in the game that activated it. That game's quest manager carries the work out, and the node asks the
+ * call for that game's facts. Both used to be the game that loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_UtilityWorkIsDoneInItsOwnGame,
+	"SimpleQuest.NodeCall.AUtilityNodeDoesItsWorkInTheGameThatActivatedIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_UtilityWorkIsDoneInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestAddFact* Adder = nullptr;
+	FQuestStepGateTestAccess::AddEntry(First.Graph.Get(), First.AddUtility(TAG_StepGate_Questline, Adder));
+	FQuestStepGateTestAccess::AddFact(Adder, TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+
+	// The second game loads the questline after the first, so it is the game each node last registered with.
+	First.Register();
+	Second.Register();
+
+	FQuestStepGateTestAccess::StartQuestline(First.Manager, First.Graph.Get());
+	TestTrue(TEXT("the first game, which started the questline, has the fact its Add Fact node adds"), First.WorldState->HasFact(TAG_StepGate_DoorOpen));
+	TestFalse(TEXT("the second game has that fact"), Second.WorldState->HasFact(TAG_StepGate_DoorOpen));
+	return true;
+}
+
+/**
+ * A Quest that waited on its prerequisites and then started is no longer subscribed to them, on any game's bus. With two games sharing
+ * the questline, the subscription is on the bus of the game that loaded it last, so that is where it has to be released.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStartedQuestStopsWaiting,
+	"SimpleQuest.NodeCall.AQuestThatStartedNoLongerWakesOnItsPrerequisites", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStartedQuestStopsWaiting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FQuestStepGateTestAccess::Prerequisites(First.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// It waits, is Blocked, has its prerequisite met while Blocked, and starts when the block is cleared: the first game's manager asks it
+	// to look again.
+	First.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.Chapter->IsAwaitingPrerequisite())) return false;
+	First.Block(TAG_StepGate_Chapter);
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	First.ClearBlock(TAG_StepGate_Chapter);
+	if (!TestFalse(TEXT("Chapter is still waiting once the block is cleared"), First.Chapter->IsAwaitingPrerequisite())) return false;
+
+	// A subscription left behind hears this, and starts Chapter a second time.
+	const int32 StartsInFirst = First.StartsOf(TAG_StepGate_Chapter);
+	const int32 StartsInSecond = Second.StartsOf(TAG_StepGate_Chapter);
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter has started in the first game, after the second game's door opened"), First.StartsOf(TAG_StepGate_Chapter), StartsInFirst);
+	TestEqual(TEXT("times Chapter has started in the second game, after its door opened"), Second.StartsOf(TAG_StepGate_Chapter), StartsInSecond);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

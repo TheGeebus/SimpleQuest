@@ -96,7 +96,7 @@ protected:
 	 * prerequisite in the run that is ending; left in place, the next run's first activation would drain it and fire the
 	 * old run's entry routes.
 	 */
-	virtual void EndRun() override;
+	virtual void EndRun(const FQuestNodeCall& Call) override;
 
 public:
 	FORCEINLINE const TArray<FName>& GetEntryStepTags() const { return EntryStepTags; }

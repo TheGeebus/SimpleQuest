@@ -28,5 +28,5 @@ protected:
 	FGameplayTag GroupTag;
 
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void DoWork(int32 Index) override;
+	virtual void DoWork(const FQuestNodeCall& Call, int32 Index) override;
 };

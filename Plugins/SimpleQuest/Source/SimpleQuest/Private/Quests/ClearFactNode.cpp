@@ -11,12 +11,12 @@ void UClearFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag I
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's ClearFact, which hard-removes the entry regardless of ref-count and broadcasts the boundary
 	// event by default. Distinct from Remove Fact (which decrements; only removes on 1→0).
-	WorkThenForward(1);
+	WorkThenForward(Call, 1);
 }
 
-void UClearFactNode::DoWork(const int32 Index)
+void UClearFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	UWorldStateSubsystem* WorldState = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UWorldStateSubsystem>() : nullptr;
+	UWorldStateSubsystem* WorldState = Call.GetWorldState();
 	if (!WorldState) return;
 
 	// All of them change before anyone hears about the first.

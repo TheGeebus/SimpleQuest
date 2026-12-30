@@ -478,7 +478,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
 
             RegisterLoadedNodeInstance(Pair.Key, Instance);
             Instance->RegisterWithGameInstance(GetGameInstance());
-            Instance->OnRegisteredWithManager();
+            Instance->OnRegisteredWithManager(MakeNodeCall());
             Instance->OnNodeCompleted.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeCompleted);
             Instance->OnNodeStarted.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeStarted);
             Instance->OnNodeActivationRefused.BindDynamic(this, &UQuestManagerSubsystem::HandleOnNodeActivationRefused);
@@ -1078,7 +1078,7 @@ void UQuestManagerSubsystem::RecheckPrerequisiteRules()
         UQuestNodeBase* Node = Pair.Value;
         if (!Node || Visited.Contains(Node)) continue;
         Visited.Add(Node);
-        Node->OnQuestStateReplaced();
+        Node->OnQuestStateReplaced(MakeNodeCall());
     }
 }
 
@@ -1135,7 +1135,7 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
         if (const UQuestStep* Step = Cast<UQuestStep>(Instance); Step && Step->GetLiveObjective()) ++Tally.ReleasedObjectives;
 
         // Now, not in step 4 with the rest: a Step ending below can be what meets this node's prerequisite, and it would start.
-        if (Instance->CancelDeferredActivation()) ++Tally.DisarmedNodes;
+        if (Instance->CancelDeferredActivation(MakeNodeCall())) ++Tally.DisarmedNodes;
 
         const FGameplayTag Tag = Instance->GetContextualTag();
         if (bPublish && (FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag) || UnfinishedRuns.Contains(Tag)))
@@ -1203,7 +1203,7 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
             UnfinishedRuns.Remove(Tag);
             StoredOutcomes.Remove(Tag);
         }
-        Instance->EndRun();
+        Instance->EndRun(MakeNodeCall());
     }
     for (const FGameplayTag& IdentityTag : IdentityTags)
     {
@@ -1621,7 +1621,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
                 Quest->PendingEntryActivations = Saved.Arrivals;
                 if (Quest->PendingEntryActivations.IsEmpty()) Quest->PendingEntryActivations.Add(Deferred);   // an older save has only the last one
             }
-            Node->DeferActivation(Node->GetContextualTag());
+            Node->DeferActivation(MakeNodeCall(), Node->GetContextualTag());
             DoFirst(EQuestToDoKind::Wake, Node, Node->GetContextualTag());
             ++RearmedCount;
             UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - re-armed deferred activation for '%s'"),
@@ -1700,7 +1700,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
 
         // The objective only gets its progress back once it has started, so until then a save takes it from here.
         if (bHasObjectiveState) PendingObjectiveStates.Add(NodeGuid, ObjectiveState);
-        Step->RestoreObjective(IncomingParams, NodeTag);
+        Step->RestoreObjective(MakeNodeCall(), IncomingParams, NodeTag);
         UQuestObjective* Objective = bHasObjectiveState && StateReplacedAt == LoadedAt ? Step->GetLiveObjective() : nullptr;
         if (Objective) Objective->RestoreObjectiveState(ObjectiveState);
         if (StateReplacedAt != LoadedAt) return;
@@ -3525,7 +3525,7 @@ void UQuestManagerSubsystem::ActivateAndComplete(const FGameplayTag QuestTag, co
 
     // Not through ActivateNodeByTag, where its Giver, its prerequisites, or a hold would stop it. An earlier activation may still be waiting
     // on those prerequisites, and must not start the quest later.
-    Node->CancelDeferredActivation();
+    Node->CancelDeferredActivation(MakeNodeCall());
     Node->ActivateInternal(MakeNodeCall(), QuestTag);
 }
 
@@ -3556,7 +3556,7 @@ void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, con
     // held here while it waits for its Giver, when nothing inside it is running, or after a load, when it was Blocked at its exit.
     if (Step)
     {
-        Step->InterruptObjective();
+        Step->InterruptObjective(MakeNodeCall());
         if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag)) return;   // that cleanup ended the Step, or completed it
     }
 
@@ -3623,7 +3623,7 @@ void UQuestManagerSubsystem::EndEverythingInside(const FGameplayTag QuestTag)
 
     // The Quest's own loose ends. It may have been activated again and be waiting on a prerequisite, which would start it after it
     // completes. A questline's Live was written when it started, so nothing clears it if nothing in it was active.
-    if (Node) Node->EndRun();
+    if (Node) Node->EndRun(MakeNodeCall());
     else      DeriveGraphLive(QuestTag);
 
     UE_LOG(LogSimpleQuestActivation, Log,

@@ -76,13 +76,13 @@ public:
 	 * restored WorldState marks Live. IncomingParams is the caller's saved runtime input (FQuestEntryArrival::
 	 * ActivationParamsSnapshot); the Step's authored config re-derives here from its own UPROPERTYs.
 	 */
-	void RestoreObjective(const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag);
+	void RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag);
 
 	/**
 	 * Stops a running objective before it has finished: tells it Interrupted, then lets go of it. Does nothing when there is none,
 	 * or when it has already completed. The Step itself stays as it is; whoever calls this decides what happens to it.
 	 */
-	void InterruptObjective();
+	void InterruptObjective(const FQuestNodeCall& Call);
 
 	/**
 	 * How many times InterruptObjective has been called: something other than the objective decided how this Step ends. Compared before
@@ -91,16 +91,16 @@ public:
 	FORCEINLINE int32 GetTimesInterrupted() const { return TimesInterrupted; }
 
 	/** Creates this Step's objective and activates it. The last thing a start does. */
-	void StartObjective(const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+	void StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
 	/** Completes this Step as if its objective had just finished this way, for a save that was made while that was happening. */
-	void FinishAs(const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
+	void FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
 
 protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void DeactivateInternal(FGameplayTag InContextualTag) override;
+	virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void ResetTransientState() override;
-	virtual void EndRun() override;
+	virtual void EndRun(const FQuestNodeCall& Call) override;
 	
 	/** The objective that defines how this step is completed. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
@@ -192,21 +192,21 @@ private:
 	 * OnObjectiveActivated. The instantiation half of activation with no lifecycle side effects - shared by the normal
 	 * ActivateInternal path and the save-restore RestoreObjective path.
 	 */
-	void InstantiateLiveObjective(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
 	/**
 	 * Unbinds this Step from LiveObjective, marks the objective released, and drops the reference. The single place the
 	 * Step lets go of an objective: at the end of the frame a completion happened in, immediately on interruption, and
 	 * defensively if a new activation arrives while an old objective is still held.
 	 */
-	void ReleaseLiveObjective();
+	void ReleaseLiveObjective(const FQuestNodeCall& Call);
 
 	/**
 	 * Queues ReleaseLiveObjective for the next tick, so the completing frame's execution chain - the Blueprint work
 	 * placed after a Complete Objective node, and the manager's whole resolution cascade - runs with this Step still
 	 * listening. Releases immediately when there is no world to schedule against.
 	 */
-	void ScheduleCompletedObjectiveRelease();
+	void ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call);
 	
 public:
 	FORCEINLINE TSoftClassPtr<UQuestObjective> GetQuestObjective() const { return QuestObjective; }

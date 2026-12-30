@@ -31,7 +31,7 @@ void UPrereqGateNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag 
 		TEXT("UPrereqGateNode: forwarding activation (incoming=%s, eventGuid=%s)"),
 		*InContextualTag.ToString(),
 		Incoming.IsValid() ? *Incoming.AuthoredNodeGuid.ToString(EGuidFormats::Short) : TEXT("(invalid)"));
-	ForwardActivation();
+	ForwardActivation(Call);
 }
 
 void UPrereqGateNode::ResetTransientState()
@@ -40,9 +40,9 @@ void UPrereqGateNode::ResetTransientState()
 	LastFiredEventID = FOriginatingEventID{};
 }
 
-void UPrereqGateNode::EndRun()
+void UPrereqGateNode::EndRun(const FQuestNodeCall& Call)
 {
-	Super::EndRun();
+	Super::EndRun(Call);
 	LastFiredEventID = FOriginatingEventID{};
 }
 

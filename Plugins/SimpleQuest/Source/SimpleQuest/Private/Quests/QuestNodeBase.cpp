@@ -31,7 +31,7 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
     if (bBypassPrerequisitesOnce)
     {
         bBypassPrerequisitesOnce = false;
-        CancelDeferredActivation();
+        CancelDeferredActivation(Call);
         ActivateInternal(Call, InContextualTag);
         return;
     }
@@ -56,7 +56,7 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
         bSatisfied ? TEXT("it is Blocked") : TEXT("prerequisite unsatisfied (bBypassPrerequisites would force it Live)"));
     
     // Waiting comes first, so a subscriber that meets the prerequisite on the spot is heard.
-    DeferActivation(InContextualTag);
+    DeferActivation(Call, InContextualTag);
     if (!bSatisfied) OnNodeActivationRefused.ExecuteIfBound(this, InContextualTag);
 }
 
@@ -65,24 +65,24 @@ void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag I
     OnNodeStarted.ExecuteIfBound(this, InContextualTag);
 }
 
-void UQuestNodeBase::DeactivateInternal(FGameplayTag InContextualTag)
+void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
     // Cancel any deferred prereq subscriptions that are still live
-    CancelDeferredActivation();
+    CancelDeferredActivation(Call);
 }
 
-void UQuestNodeBase::ForwardActivation()
+void UQuestNodeBase::ForwardActivation(const FQuestNodeCall& Call)
 {
     OnNodeForwardActivated.ExecuteIfBound(this);
 }
 
-void UQuestNodeBase::WorkThenForward(const int32 Pieces)
+void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pieces)
 {
-    UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+    UQuestManagerSubsystem* Manager = Call.GetManager();
     if (!Manager)
     {
-        for (int32 Index = 0; Index < Pieces; ++Index) DoWork(Index);
-        ForwardActivation();
+        for (int32 Index = 0; Index < Pieces; ++Index) DoWork(Call, Index);
+        ForwardActivation(Call);
         return;
     }
 
@@ -108,7 +108,7 @@ void UQuestNodeBase::ResetTransientState()
     RunEndedAt = 0;
 }
 
-bool UQuestNodeBase::CancelDeferredActivation()
+bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
 {
     DeferredContextualTag = FGameplayTag::EmptyTag;
     if (!IsAwaitingPrerequisite()) return false;
@@ -123,9 +123,9 @@ bool UQuestNodeBase::CancelDeferredActivation()
     return true;
 }
 
-void UQuestNodeBase::EndRun()
+void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
 {
-    CancelDeferredActivation();
+    CancelDeferredActivation(Call);
     bWasGiverGated = false;
     bBypassPrerequisitesOnce = false;
     LastIncomingEventID = FOriginatingEventID{};
@@ -136,8 +136,12 @@ void UQuestNodeBase::EndRun()
     if (!bIsUtilityStillActing) PendingActivationContext = FQuestObjectiveRuntimeContext{};
 }
 
-void UQuestNodeBase::DeferActivation(FGameplayTag InContextualTag)
+void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
+    // *** THESE SUBSCRIPTIONS ARE STILL ON THE REMEMBERED GAME'S BUS, NOT THE CALL'S. *** FPrereqLeafSubscription finds the bus through
+    // GetWorld(), so every release of the handles asks the remembered game too: here, CancelDeferredActivation, and TryActivateDeferred.
+    // A handle released on another game's bus is not released, and the subscription it names is left behind. The call's bus takes over
+    // when the manager makes these subscriptions.
     // Cancel any prior deferred subscriptions before re-subscribing. Re-defer means "the cascade is asking us to
     // wait on prereqs again - latest takes precedence." Without this, the subscribe helper's MergeSlot overwrites
     // tracked handles in PrereqSubscriptionHandles with the new ones, orphaning the originals (still firing in the
@@ -265,7 +269,8 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
         return;
     }
 
-    USignalSubsystem* Signals = Call.GetSignals();
+    // Released on the bus they were made on. See DeferActivation.
+    USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
     FPrereqLeafSubscription::UnsubscribeAll(Signals, PrereqSubscriptionHandles);
 
     const FGameplayTag TagToActivate = DeferredContextualTag;

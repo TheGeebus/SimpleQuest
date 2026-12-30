@@ -24,7 +24,7 @@ protected:
 	bool bUnblockInnerGraphs = true;
 
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void DoWork(int32 Index) override;
+	virtual void DoWork(const FQuestNodeCall& Call, int32 Index) override;
 
 public:
 	FORCEINLINE const FGameplayTagContainer& GetTargetQuestTags() const { return TargetQuestTags; }

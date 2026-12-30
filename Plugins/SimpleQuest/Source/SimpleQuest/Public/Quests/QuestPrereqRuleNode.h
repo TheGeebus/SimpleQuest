@@ -31,11 +31,11 @@ public:
 	virtual FQuestPrereqStatus GetPrerequisiteStatus(const UWorldStateSubsystem* WorldState, const UQuestStateSubsystem* QuestState) const override;
 
 protected:
-	virtual void OnRegisteredWithManager() override;
+	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) override;
 	virtual void ResetTransientState() override;
 
 	/** A rule is a standing claim about the present; a snapshot just replaced the present wholesale, so re-check it. */
-	virtual void OnQuestStateReplaced() override { TryPublishRule(); }
+	virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) override { TryPublishRule(Call); }
 
 private:
 	/** The fact written to WorldState when Expression evaluates true. */
@@ -54,5 +54,5 @@ private:
 	void OnLeafFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
 	void OnLeafResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);
 	void OnLeafEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event);
-	void TryPublishRule();
+	void TryPublishRule(const FQuestNodeCall& Call);
 };

@@ -13,14 +13,14 @@ void UStartQuestlineNode::ActivateInternal(const FQuestNodeCall& Call, FGameplay
 	// questline-start request routes through the manager's HandleQuestlineStartRequest, which async-loads the
 	// graph and applies Params to the entry Step's PendingActivationContext. Single mechanism shared with
 	// USimpleQuestBlueprintLibrary::StartQuestline so graph-native and BP-callable paths converge.
-	WorkThenForward(1);
+	WorkThenForward(Call, 1);
 }
 
-void UStartQuestlineNode::DoWork(const int32 Index)
+void UStartQuestlineNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
 	if (!Graph.IsNull())
 	{
-		if (UGameInstance* GI = CachedGameInstance.Get())
+		if (UGameInstance* GI = Call.GetGame())
 		{
 			if (USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>())
 			{

@@ -15,12 +15,12 @@ void USetBlockedNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag 
 	// manager's HandleBlockRequest by publishing on Tag_Channel_QuestBlockRequest. This keeps utility-node-driven
 	// blocks and BP-callable blocks on a single mechanism - the manager handles both identically, including
 	// multi-publish across asset-scoped alias tags for cross-asset subscribers.
-	WorkThenForward(TargetQuestTags.Num());
+	WorkThenForward(Call, TargetQuestTags.Num());
 }
 
-void USetBlockedNode::DoWork(const int32 Index)
+void USetBlockedNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+	USignalSubsystem* Signals = Call.GetSignals();
 	if (!Signals) return;
 
 	const FGameplayTag Tag = TargetQuestTags.GetByIndex(Index);

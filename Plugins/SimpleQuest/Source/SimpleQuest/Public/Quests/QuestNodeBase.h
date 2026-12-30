@@ -212,7 +212,7 @@ public:
      * subscribe to its group's signal channel; ResetTransientState clears any stale handle on PIE re-entry; BeginDestroy
      * unsubscribes on shutdown.
      */
-    virtual void OnRegisteredWithManager() {}
+    virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) {}
     
     /**
      * Fired by utility nodes (SetBlocked, ClearBlocked, GroupSignalSetter, GroupSignalGetter) instead of OnNodeStarted/OnNodeCompleted.
@@ -251,7 +251,7 @@ protected:
      * any running objectives and cancel subscriptions specific to the running lifecycle. Default implementation cancels
      * deferred prereq subscriptions. Always call Super::DeactivateInternal.
      */
-    virtual void DeactivateInternal(FGameplayTag InContextualTag);
+    virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
 
     /**
      * Returns true to opt into symmetric prereq leaf subscription - DeferActivation wires the FactRemovedHandler
@@ -266,17 +266,17 @@ protected:
      * Called by utility nodes instead of the normal activation/completion lifecycle. Default implementation fires OnNodeForwardActivated
      * so the manager can chain NextNodesOnForward. Utility nodes call this after completing their utility action.
      */
-    virtual void ForwardActivation();
+    virtual void ForwardActivation(const FQuestNodeCall& Call);
 
     /**
      * For a utility node: does its work, then activates its Forward output. Work that runs game code more than once, such as granting
      * several rewards, comes in that many pieces, and DoWork is called for each. A game that is saved during one of them carries on with
      * the next piece when it is loaded. Call this from ActivateInternal instead of doing the work there.
      */
-    void WorkThenForward(int32 Pieces);
+    void WorkThenForward(const FQuestNodeCall& Call, int32 Pieces);
 
     /** One piece of a utility node's work. See WorkThenForward. */
-    virtual void DoWork(int32 Index) {}
+    virtual void DoWork(const FQuestNodeCall& Call, int32 Index) {}
 
     /**
      * Clears every member set during an earlier Activate / Deactivate cycle. Called by
@@ -292,7 +292,7 @@ protected:
      * contextual tag: a utility node such as a Prerequisite Gate defers with an invalid one, so a tag check leaves it
      * subscribed with nothing able to disarm it. Returns true when there was something to cancel.
      */
-    bool CancelDeferredActivation();
+    bool CancelDeferredActivation(const FQuestNodeCall& Call);
 
     /**
      * Ends this node's part in its questline's current run. Called by UQuestManagerSubsystem when a run is ended (End
@@ -301,14 +301,14 @@ protected:
      * registration (an activation group listener's channel, a rule's subscriptions). Override on subclasses that hold
      * per-run state; always call Super.
      */
-    virtual void EndRun();
+    virtual void EndRun(const FQuestNodeCall& Call);
 
     /**
      * Called by UQuestManagerSubsystem after quest state changed without an event for each change: a load or a new game replaced all of
      * it, or a Quest with Resettable Replay on forgot what led into it last time. A node holding a standing claim about the present
      * re-checks it here. No-op by default.
      */
-    virtual void OnQuestStateReplaced() {}
+    virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) {}
     
     /**
      * Stable per-placement save key. Composed at compile time as CombineGuids(outer-placement-chain, AuthoredNodeGuid),
@@ -518,13 +518,13 @@ protected:
     TWeakObjectPtr<UGameInstance> CachedGameInstance;
 
     /**
-     * The call for an entry the manager does not make: a prerequisite's subscription on the bus, or an objective's delegate. Those
+     * The call for an entry the manager does not make: a subscription on the bus, an objective's delegate, or a timer. Those
      * arrive with nothing but the game this node remembered when it was registered. Each use marks an entry still to move behind the
      * manager, and this goes when the last of them does.
      */
     FQuestNodeCall CallFromCachedGame() const { return FQuestNodeCall(CachedGameInstance.Get()); }
     
-    void DeferActivation(FGameplayTag InContextualTag);
+    void DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
 
     /**
      * Compiled display metadata. DisplayName baked by the compiler from the unsanitized editor node title; ContextualTag resolved at

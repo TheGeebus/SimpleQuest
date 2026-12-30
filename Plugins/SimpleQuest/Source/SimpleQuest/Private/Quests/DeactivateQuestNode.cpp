@@ -12,12 +12,12 @@ void UDeactivateQuestNode::ActivateInternal(const FQuestNodeCall& Call, FGamepla
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. All teardown work
 	// (lifecycle checks, fact removal, FQuestDeactivatedEvent multi-publish, the deactivation cascade) routes through
 	// the manager's deactivate-request handler, so graph-driven and BP-callable deactivations stay one mechanism.
-	WorkThenForward(TargetQuestTags.Num());
+	WorkThenForward(Call, TargetQuestTags.Num());
 }
 
-void UDeactivateQuestNode::DoWork(const int32 Index)
+void UDeactivateQuestNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+	USignalSubsystem* Signals = Call.GetSignals();
 	if (!Signals) return;
 
 	const FGameplayTag Tag = TargetQuestTags.GetByIndex(Index);

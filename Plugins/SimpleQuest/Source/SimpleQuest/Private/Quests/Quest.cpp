@@ -10,9 +10,9 @@ void UQuest::ResetTransientState()
 	ResolvedByEvents.Reset();
 }
 
-void UQuest::EndRun()
+void UQuest::EndRun(const FQuestNodeCall& Call)
 {
-	Super::EndRun();
+	Super::EndRun(Call);
 	PendingEntryActivations.Reset();
 	ResolvedByEvents.Reset();
 }

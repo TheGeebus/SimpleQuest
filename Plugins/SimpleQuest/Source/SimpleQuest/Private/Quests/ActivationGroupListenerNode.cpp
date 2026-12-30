@@ -17,11 +17,11 @@ void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, 
 	// Listener instance.
 }
 
-void UActivationGroupListenerNode::OnRegisteredWithManager()
+void UActivationGroupListenerNode::OnRegisteredWithManager(const FQuestNodeCall& Call)
 {
 	if (!GroupTag.IsValid()) return;
 
-	UGameInstance* GI = CachedGameInstance.Get();
+	UGameInstance* GI = Call.GetGame();
 	if (!GI) return;
 
 	USignalSubsystem* Signals = GI->GetSubsystem<USignalSubsystem>();

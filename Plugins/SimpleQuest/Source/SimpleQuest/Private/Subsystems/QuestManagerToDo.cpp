@@ -145,7 +145,7 @@ bool UQuestManagerSubsystem::DoStage(const FQuestToDo& Item)
 	case EQuestToDoKind::FinishObjective:
 		if (UQuestStep* Step = Cast<UQuestStep>(Item.Node))
 		{
-			Step->FinishAs(Item.Context, Item.Payload.CompletionTrigger, Item.Completion.CallerParams, Item.Completion.OutcomeTag, Item.Completion.PathIdentity);
+			Step->FinishAs(MakeNodeCall(), Item.Context, Item.Payload.CompletionTrigger, Item.Completion.CallerParams, Item.Completion.OutcomeTag, Item.Completion.PathIdentity);
 		}
 		break;
 	case EQuestToDoKind::TellPrerequisites: ReevaluateEnablementWatch(Item.Tag); break;
@@ -544,7 +544,7 @@ bool UQuestManagerSubsystem::DoCompleteFromOutside(const FQuestToDo& Item)
 	case 2:
 		if (Step)
 		{
-			Step->InterruptObjective();
+			Step->InterruptObjective(MakeNodeCall());
 			return true;
 		}
 		// A save made during this ends whatever is still running when it is loaded, so until this is done, it is what comes next.
@@ -629,8 +629,8 @@ bool UQuestManagerSubsystem::DoUtilityWork(const FQuestToDo& Item)
 	// Something a piece of its work leads to can activate the node again, so each piece gets what this activation came with.
 	Node->PendingActivationContext = Item.Context;
 	const TGuardValue<int32> ActingGuard(Node->ActingSince, Item.Since);
-	if (Item.Stage < Item.Count) Node->DoWork(Item.Stage);
-	else                         Node->ForwardActivation();
+	if (Item.Stage < Item.Count) Node->DoWork(MakeNodeCall(), Item.Stage);
+	else                         Node->ForwardActivation(MakeNodeCall());
 	return true;
 }
 
@@ -844,7 +844,7 @@ bool UQuestManagerSubsystem::DoStart(const FQuestToDo& Item)
 				TEXT("DoStart: '%s' was ended or resolved while it was starting, so that start gets no objective."), *Item.Tag.ToString());
 			return false;
 		}
-		Step->StartObjective(Item.Arrivals[0], Item.Tag);
+		Step->StartObjective(MakeNodeCall(), Item.Arrivals[0], Item.Tag);
 		return true;
 
 	default:
@@ -1018,7 +1018,7 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 	{
 	case 0:
 		// Interrupts a Step's objective, whose cleanup is game code.
-		if (Node && FQuestLifecycleQuery::IsLive(WorldState, Item.Tag)) Node->DeactivateInternal(Item.Tag);
+		if (Node && FQuestLifecycleQuery::IsLive(WorldState, Item.Tag)) Node->DeactivateInternal(MakeNodeCall(), Item.Tag);
 		return true;
 
 	case 1:
@@ -1483,6 +1483,6 @@ void UQuestManagerSubsystem::UseRestoredOutcome(UQuestNodeBase* Node, const FGam
 	}
 
 	DeferChainToNextNodes(QuestTag, Completion);
-	if (UQuestStep* Step = Cast<UQuestStep>(Node)) Step->InterruptObjective();   // an older save doesn't say that the objective had finished
+	if (UQuestStep* Step = Cast<UQuestStep>(Node)) Step->InterruptObjective(MakeNodeCall());   // an older save doesn't say that the objective had finished
 	if (!bUnblockedLater) TryFireDeferredCompletion(QuestTag);
 }

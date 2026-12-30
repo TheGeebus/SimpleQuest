@@ -23,13 +23,13 @@ FQuestPrereqStatus UQuestPrereqRuleNode::GetPrerequisiteStatus(const UWorldState
 	return Expression.EvaluateWithLeafStatus(WorldState, QuestState);
 }
 
-void UQuestPrereqRuleNode::OnRegisteredWithManager()
+void UQuestPrereqRuleNode::OnRegisteredWithManager(const FQuestNodeCall& Call)
 {
-	if (!CachedGameInstance.IsValid()) return;
+	if (!Call.GetGame()) return;
 
 	// May already be satisfied at graph load (mid-session activation, save-load restore, or any leaf whose
 	// fact is already asserted from a prior phase).
-	TryPublishRule();
+	TryPublishRule(Call);
 
 	// Symmetric: Fact leaves get the Removed handler as well as the Added one. A rule is a standing claim about the
 	// present, so a leaf fact going away has to re-open the question exactly as one arriving does - otherwise a
@@ -55,30 +55,30 @@ void UQuestPrereqRuleNode::ResetTransientState()
 
 void UQuestPrereqRuleNode::OnLeafFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)
 {
-	TryPublishRule();
+	TryPublishRule(CallFromCachedGame());
 }
 
 void UQuestPrereqRuleNode::OnLeafFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event)
 {
-	TryPublishRule();
+	TryPublishRule(CallFromCachedGame());
 }
 
 void UQuestPrereqRuleNode::OnLeafResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event)
 {
-	TryPublishRule();
+	TryPublishRule(CallFromCachedGame());
 }
 
 void UQuestPrereqRuleNode::OnLeafEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event)
 {
-	TryPublishRule();
+	TryPublishRule(CallFromCachedGame());
 }
 
-void UQuestPrereqRuleNode::TryPublishRule()
+void UQuestPrereqRuleNode::TryPublishRule(const FQuestNodeCall& Call)
 {
-	if (!CachedGameInstance.IsValid()) return;
+	if (!Call.GetGame()) return;
 
-	UWorldStateSubsystem* WorldState = CachedGameInstance->GetSubsystem<UWorldStateSubsystem>();
-	UQuestStateSubsystem* StateSubsystem = CachedGameInstance->GetSubsystem<UQuestStateSubsystem>();
+	UWorldStateSubsystem* WorldState = Call.GetWorldState();
+	UQuestStateSubsystem* StateSubsystem = Call.GetQuestState();
 	if (!WorldState || !StateSubsystem) return;
 	const bool bIsAlways = Expression.IsAlways();
 	const bool bEval = bIsAlways || Expression.Evaluate(WorldState, StateSubsystem);

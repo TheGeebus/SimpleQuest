@@ -15,12 +15,12 @@ void UClearBlockedNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTa
 	// node-driven clears and BP-callable clears on a single mechanism - the manager handles both identically,
 	// including multi-publish across asset-scoped alias tags for cross-asset subscribers. Deactivated is
 	// intentionally not cleared here either; the target node's re-entry via its Activate input clears it.
-	WorkThenForward(TargetQuestTags.Num());
+	WorkThenForward(Call, TargetQuestTags.Num());
 }
 
-void UClearBlockedNode::DoWork(const int32 Index)
+void UClearBlockedNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+	USignalSubsystem* Signals = Call.GetSignals();
 	if (!Signals) return;
 
 	const FGameplayTag Tag = TargetQuestTags.GetByIndex(Index);

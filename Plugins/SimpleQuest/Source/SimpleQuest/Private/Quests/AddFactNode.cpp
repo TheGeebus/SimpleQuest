@@ -11,12 +11,12 @@ void UAddFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InC
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's AddFact for each tag in Facts. WorldState handles the multi-perspective fact dispatch +
 	// FWorldStateFactAddedEvent broadcast on the configured BroadcastMode.
-	WorkThenForward(1);
+	WorkThenForward(Call, 1);
 }
 
-void UAddFactNode::DoWork(const int32 Index)
+void UAddFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	UWorldStateSubsystem* WorldState = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UWorldStateSubsystem>() : nullptr;
+	UWorldStateSubsystem* WorldState = Call.GetWorldState();
 	if (!WorldState) return;
 
 	// All of them change before anyone hears about the first.

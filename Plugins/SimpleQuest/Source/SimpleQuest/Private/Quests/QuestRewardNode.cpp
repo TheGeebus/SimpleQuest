@@ -84,12 +84,12 @@ TArray<FQuestRewardContext> UQuestRewardNode::TakeGrants(UQuestRewardBase* Rewar
 
 void UQuestRewardNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-	WorkThenForward(Rewards.Num());
+	WorkThenForward(Call, Rewards.Num());
 }
 
-void UQuestRewardNode::DoWork(const int32 Index)
+void UQuestRewardNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 {
-	UQuestManagerSubsystem* Manager = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+	UQuestManagerSubsystem* Manager = Call.GetManager();
 	if (!Manager) return;
 
 	FQuestRewardActivationContext Incoming;

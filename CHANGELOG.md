@@ -194,6 +194,18 @@ event pins had fired since 0.8.1.
   a Data Table row struct that lacks the named column is refused. Before, a
   source could only say where a node sits in a column named `graph`.
 
+- **SimpleCore: one object can listen for many things.** A new form of
+  `SubscribeMessage` takes one more value and hands it back to the handler as
+  a third argument on every call. It is for an object that listens on behalf
+  of things it keeps as data, such as rows in a table: subscribe once per row
+  with the row's key, and each call says which row it is for. Each bound value
+  is its own handler, so a publish calls the function once for each value it
+  reaches. A function subscribed without one is still called once per publish,
+  however many of its subscriptions the publish reaches. The value can be a
+  pointer, an integer, an enum, an `FGuid`, an `FName`, or an `FGameplayTag`,
+  and anything else fails to compile. `SubscribeRawMessage` and the fact
+  subscriptions have no such form. C++ only.
+
 ### Changed
 
 - **Saving no longer releases holds.** *Capture Quest State* used to release

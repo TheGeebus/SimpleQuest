@@ -18,6 +18,8 @@ The first release of SimpleCore on its own. If you have it from SimpleQuest 0.9.
 
 - **Several facts can change as one.** In C++, `FScopedFactChanges` holds back the events of every fact change made inside it until the last one is done. See [When others are told](Docs/WorldState.md#when-others-are-told).
 
+- **One object can listen for many things.** In C++, `SubscribeMessage` has a form that takes one more value and hands it back to the handler on every call. An object that keeps rows as data subscribes once per row with the row's key, and each call says which row it is for. Each bound value is its own handler, so a signal calls the function once for each row it reaches. See [One object listening for many things](Docs/Signals.md#one-object-listening-for-many-things).
+
 - **Documentation.** SimpleCore has its own README and docs: a first example built from an empty level, recipes, a page for signals and one for world state, a list of every Blueprint node, and a troubleshooting page.
 
 ### Changed

@@ -8,7 +8,9 @@
 #include "GameplayTagContainer.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Signals/Types/SignalRoutingFlags.h"
+#include "Templates/Identity.h"
 #include "Utilities/SimpleCoreLog.h"
+#include <type_traits>
 #include "SignalSubsystem.generated.h"
 
 /**
@@ -20,14 +22,15 @@
  * several handles but ONE handler. Keyed by handle, that object is called once per subscription and sees the same
  * event two or three times; keyed by (listener, handler) it is called once, which is what the publish contract has
  * always said. Two subscriptions on one object bound to DIFFERENT functions stay distinct, because they are two
- * genuine handlers.
+ * genuine handlers. So do two on one function with different bound values - see the form of SubscribeMessage that
+ * takes one.
  */
 struct FSignalSubscriberRecord
 {
     TWeakObjectPtr<UObject> Listener;
     FDelegateHandle Handle;
 
-    /** (listener, bound function) identity. Zero means "fall back to Handle" - see MakeHandlerKey. */
+    /** (listener, function) identity, with the bound value counted in when there is one. Zero means "fall back to Handle" - see MakeHandlerKey. */
     uint64 HandlerKey = 0;
     
     /**
@@ -91,10 +94,10 @@ public:
     
     /**
      * Publish Event on a set of channels treating the call as one logical event instance. The bus walks each channel's
-     * hierarchy independently, and by default each handler (a function on an object) is called once, however many of the
-     * channels or of its own subscriptions reach it. The callback's first arg is the channel from the publishing set most
-     * specific to that subscriber's bound tag (longest channel where the subscriber's tag is an ancestor or equal;
-     * tie-break by input array order).
+     * hierarchy independently, and by default each handler (a function on an object, or that function with one bound value)
+     * is called once, however many of the channels or of its own subscriptions reach it. The callback's first arg is the
+     * channel from the publishing set most specific to that subscriber's bound tag (longest channel where the subscriber's
+     * tag is an ancestor or equal; tie-break by input array order).
      *
      * Channels route, payloads decide. The payload is packed once and delivered identically across all subscribers - no
      * per-channel mutation, no payload divergence. Identity that subscribers must reliably branch on belongs in the payload
@@ -128,6 +131,31 @@ public:
         FGameplayTag Channel,
         ListenerType* Listener,
         void(ListenerType::* Function)(FGameplayTag, const T&),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+
+    /**
+     * SubscribeMessage with a bound value: one extra value, given here, that the bus hands back to Function as its third
+     * argument on every delivery. It is for an object that listens on behalf of many things it keeps as data, such as rows in a
+     * table or records in a store. Subscribe once per thing and bind the thing's key, and each delivery says which thing it is for.
+     *
+     * *** EACH BOUND VALUE IS ITS OWN HANDLER. *** A publish calls Function once for each bound value that has a subscription
+     * the publish reaches. Several subscriptions with the same bound value are still one call, as overlapping subscriptions
+     * are everywhere else.
+     *
+     * BoundType is read from Function's third parameter, which takes the value by value or by const reference. It has to be a
+     * kind the bus can tell apart exactly: a pointer, an integer, an enum, an FGuid, an FName, or an FGameplayTag. Any other
+     * kind fails to compile. The bus keeps a copy and does nothing else with it. A bound pointer is not kept alive and not
+     * checked, so unsubscribe before what it points to goes away.
+     *
+     * UnsubscribeListener and UnsubscribeFromChannel go by the listener alone, so they remove its subscriptions for every bound
+     * value. To remove one thing's subscriptions, keep their handles and call UnsubscribeMessage.
+     */
+    template<typename T, typename ListenerType, typename BoundType>
+    FDelegateHandle SubscribeMessage(
+        FGameplayTag Channel,
+        ListenerType* Listener,
+        void(ListenerType::* Function)(FGameplayTag, const T&, BoundType),
+        TIdentity_T<BoundType> BoundValue,
         ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
 
     /**
@@ -258,6 +286,54 @@ public:
         return Key == 0 ? 1 : Key;
     }
 
+    /**
+     * MakeHandlerKey for a subscription with a bound value: the same identity with the value counted in, so one function on
+     * one object is a separate handler for each value it is bound with. BoundType is one of the kinds the bound-value form
+     * of SubscribeMessage lists.
+     */
+    template<typename ListenerType, typename FuncType, typename BoundType>
+    static uint64 MakeBoundHandlerKey(const ListenerType* Listener, FuncType Function, const BoundType& BoundValue)
+    {
+        uint64 Key = MakeHandlerKey(Listener, Function);
+        auto Fold = [&Key](const void* Bytes, const int32 Count)
+        {
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                Key = (Key ^ static_cast<const uint8*>(Bytes)[Index]) * 1099511628211ULL;     // FNV-1a prime, as in MakeHandlerKey
+            }
+        };
+
+        // What is folded in has to be the same bytes exactly when two values are equal. A pointer's, an integer's, and an
+        // enum's own bytes are. A struct's may not be, because it can hold padding or compare by less than all of itself,
+        // so each kind of struct below is folded by the parts it compares with.
+        if constexpr (std::is_pointer_v<BoundType> || std::is_integral_v<BoundType> || std::is_enum_v<BoundType>)
+        {
+            Fold(&BoundValue, sizeof(BoundType));
+        }
+        else if constexpr (std::is_same_v<BoundType, FGuid>)
+        {
+            const uint32 Parts[] = { BoundValue.A, BoundValue.B, BoundValue.C, BoundValue.D };
+            Fold(Parts, sizeof(Parts));
+        }
+        else if constexpr (std::is_same_v<BoundType, FName>)
+        {
+            // Not the name's own bytes: in the editor those also hold how the name was capitalized, and two equal names can differ in that.
+            const uint64 NameBits = BoundValue.ToUnstableInt();
+            Fold(&NameBits, sizeof(NameBits));
+        }
+        else if constexpr (std::is_same_v<BoundType, FGameplayTag>)
+        {
+            const uint64 NameBits = BoundValue.GetTagName().ToUnstableInt();
+            Fold(&NameBits, sizeof(NameBits));
+        }
+        else
+        {
+            static_assert(sizeof(BoundType) == 0, "A bound value must be a pointer, an integer, an enum, an FGuid, an FName, or an FGameplayTag.");
+        }
+
+        return Key == 0 ? 1 : Key;                                 // 0 is reserved for "no key"
+    }
+
 private:
     /**
      * Internal dispatcher for multichannel publishes. Channels assumed valid and deduplicated upstream, which
@@ -327,6 +403,40 @@ FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, L
             const T* Typed = Struct.GetPtr<T>();
             if (!Typed) return false;
             (WeakListener.Get()->*Function)(ActualChannel, *Typed);
+            return true;
+        };
+
+    return AddSubscription(Channel, MoveTemp(Record));
+}
+
+template<typename T, typename ListenerType, typename BoundType>
+FDelegateHandle USignalSubsystem::SubscribeMessage(const FGameplayTag Channel, ListenerType* Listener, void(ListenerType::* Function)(FGameplayTag, const T&, BoundType), TIdentity_T<BoundType> BoundValue, ESignalRoutingMode Routing)
+{
+    static_assert(!std::is_reference_v<BoundType> || std::is_const_v<std::remove_reference_t<BoundType>>, "A handler takes its bound value by value or by const reference.");
+    check(IsInGameThread());
+
+    // The subscription's own copy, whichever way Function takes it.
+    const std::decay_t<BoundType> KeptValue = BoundValue;
+    const uint64 Key = MakeBoundHandlerKey(Listener, Function, KeptValue);
+
+    UE_LOG(LogSimpleCore, Verbose, TEXT("Signal::Subscribe: channel='%s' listener='%s'(%p) key=%llu (with a bound value)"),
+        *Channel.ToString(),
+        Listener ? *Listener->GetName() : TEXT("null"),
+        Listener,
+        Key);
+
+    FSignalSubscriberRecord Record;
+    Record.Listener = TWeakObjectPtr<UObject>(Listener);
+    Record.Handle = FDelegateHandle{FDelegateHandle::EGenerateNewHandleType::GenerateNewHandle};
+    Record.Routing = Routing;
+    Record.HandlerKey = Key;
+    Record.Dispatcher = [WeakListener = TWeakObjectPtr<ListenerType>(Listener), Function, KeptValue]
+        (const FGameplayTag ActualChannel, const FInstancedStruct& Struct)
+        {
+            if (!WeakListener.IsValid()) return false;
+            const T* Typed = Struct.GetPtr<T>();
+            if (!Typed) return false;
+            (WeakListener.Get()->*Function)(ActualChannel, *Typed, KeptValue);
             return true;
         };
 

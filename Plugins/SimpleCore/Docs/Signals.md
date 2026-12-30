@@ -116,7 +116,7 @@ In C++ it is the last argument: `ESignalRoutingMode::ExactMatch`.
 
 ## Called once per event
 
-If one of your functions is subscribed to both `Weather` and `Weather.Storm`, a signal on `Weather.Storm` reaches it twice over. The bus calls it once. The same goes for a function subscribed to one tag twice. Two different functions on the same object are both called.
+If one of your functions is subscribed to both `Weather` and `Weather.Storm`, a signal on `Weather.Storm` reaches it twice over. The bus calls it once. The same goes for a function subscribed to one tag twice. Two different functions on the same object are both called. One function subscribed with different bound values is called once for each value. See [One object listening for many things](#one-object-listening-for-many-things).
 
 ---
 
@@ -139,6 +139,37 @@ one function on both            called once, with Weather.Storm - the first tag 
 The tag a handler receives says how the event reached it. If handlers need to know exactly what the event is about, put that in the payload, which is the same for everyone.
 
 To have the event delivered separately for every tag, set **All Channels** (`bAllChannels`). That is mainly useful for debugging tools.
+
+---
+
+## One object listening for many things
+
+Some objects listen on behalf of things they keep as data, such as an achievement list with a row per achievement, each waiting on its own tag. Subscribing the list's one function for every row isn't enough. One function on one object is one handler, so a signal that reaches three rows calls it once. If the signal was published on several tags, the function is handed only one of them, and can't tell which rows it was for.
+
+In C++, `SubscribeMessage` has a form that takes one more value and hands it back to the handler as a third argument:
+
+```cpp
+// One subscription per achievement, each bound to that achievement's row.
+for (int32 Row = 0; Row < Achievements.Num(); ++Row)
+{
+    Signals->SubscribeMessage<FDoorOpenedEvent>(Achievements[Row].UnlocksOn, this, &UAchievementList::HandleDoorOpened, Row);
+}
+
+void UAchievementList::HandleDoorOpened(FGameplayTag Channel, const FDoorOpenedEvent& Event, int32 Row)
+{
+    // Called once for each row the signal reaches, with that row's number.
+}
+```
+
+Each bound value is its own handler. A signal calls the function once for each value that has a subscription the signal reaches. Two subscriptions with the same value are still one call.
+
+- **What can be bound:** a pointer, an integer, an enum, an `FGuid`, an `FName`, or an `FGameplayTag`. Anything else fails to compile. To carry more, bind a key and look the rest up.
+- **The handler's third parameter sets the type.** It takes the value by value or by const reference.
+- **A bound pointer isn't kept alive or checked.** Unsubscribe before the thing it points to goes away.
+- **The routing mode still goes last,** after the bound value.
+- **To stop listening for one row,** keep the handles its subscriptions returned and pass each to `UnsubscribeMessage`. **Unsubscribe Listener** and **Unsubscribe From Channel** go by the object, so they remove every row's subscriptions.
+
+`SubscribeRawMessage` and the Blueprint nodes have no such form.
 
 ---
 

@@ -53,6 +53,7 @@ This is the one choice you make each time you use it.
 - **See it while it runs.** The Facts Panel lists every fact and its count during Play In Editor.
 - **Listen to a whole branch.** A subscription to `Weather` hears `Weather.Storm` and `Weather.Storm.Lightning` too, and is told which one was published. Any subscription can be narrowed to its exact tag.
 - **One event on several tags, heard once.** A storm in the north can be both `Weather.Storm` and `Region.North.Weather`. Publish it on both in one call, and a handler listening to both is still called only once.
+- **One object can listen for many things.** In C++, an object that keeps its rows as data subscribes once per row and binds the row's key. Each call says which row it is for.
 
 SimpleCore is two subsystems, one component, a Blueprint library, and an editor module. It depends only on the engine, has no content, and adds no tags to your project.
 
@@ -115,7 +116,7 @@ You need Unreal Engine 5.6, 5.7, or 5.8, and Visual Studio 2022 with C++20 suppo
 - **No networking.** The server and each client have their own bus and their own facts. Replicating either is up to your project.
 - **No values, only counts.** A fact answers *is this true* and *how many times over*. Fuel levels, names, and positions belong in your own code.
 - **No queue.** A handler runs inside the publish call, on the game thread, so it has finished by the time the call returns.
-- **Not everything has a Blueprint node.** Publishing, subscribing, facts, and saving them all do. Making several fact changes as one, and running your own code when a readiness hold ends, take C++. Each page says which.
+- **Not everything has a Blueprint node.** Publishing, subscribing, facts, and saving them all do. Making several fact changes as one, running your own code when a readiness hold ends, and binding a value to a subscription take C++. Each page says which.
 
 ---
 

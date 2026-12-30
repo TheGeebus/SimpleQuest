@@ -149,7 +149,7 @@ public:
 	void Open() { ForwardActivation(); }
 
 protected:
-	virtual void ActivateInternal(FGameplayTag InContextualTag) override
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override
 	{
 		++TimesActivated;
 		LastOriginChain = PendingActivationContext.IncomingParams.OriginChain;

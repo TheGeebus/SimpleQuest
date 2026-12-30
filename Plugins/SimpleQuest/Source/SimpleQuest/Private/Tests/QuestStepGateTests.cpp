@@ -6959,5 +6959,38 @@ bool FQuestStepGate_GiverAcrossALoad::RunTest(const FString& Parameters)
 	return true;
 }
 
+/**
+ * Two games in one process can run the same questline asset, as a server and a client do in one editor play session, and they share
+ * its compiled nodes. A node is told which game it is working for each time the manager activates it, so it checks that game's
+ * facts. It used to check the facts of whichever game loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ActivationChecksItsOwnGame,
+	"SimpleQuest.NodeCall.AnActivatedNodeChecksTheFactsOfTheGameThatActivatedIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ActivationChecksItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bOpenInFirst : { true, false })
+	{
+		const FString Case = bOpenInFirst ? TEXT("the door is open in the first game only: ") : TEXT("the door is open in the second game only: ");
+		FChapterFixture First;
+		FFixture Second;
+		if (!First.Build(*this) || !Second.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::Prerequisites(First.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+		Second.Graph = First.Graph;
+		(bOpenInFirst ? First.WorldState : Second.WorldState)->AddFact(TAG_StepGate_DoorOpen);
+
+		// The second game loads the questline after the first, so it is the game each node last registered with.
+		First.Register();
+		Second.Register();
+
+		First.RequestActivation(TAG_StepGate_Chapter);
+		TestEqual(*(Case + TEXT("Chapter, activated by the first game, is waiting on its prerequisite")),
+			First.Chapter->IsAwaitingPrerequisite(), !bOpenInFirst);
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

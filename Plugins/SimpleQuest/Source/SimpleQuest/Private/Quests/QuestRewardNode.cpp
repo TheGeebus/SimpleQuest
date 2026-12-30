@@ -82,7 +82,7 @@ TArray<FQuestRewardContext> UQuestRewardNode::TakeGrants(UQuestRewardBase* Rewar
 	return Grants;
 }
 
-void UQuestRewardNode::ActivateInternal(FGameplayTag InContextualTag)
+void UQuestRewardNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	WorkThenForward(Rewards.Num());
 }

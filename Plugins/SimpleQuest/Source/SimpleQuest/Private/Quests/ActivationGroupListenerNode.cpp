@@ -9,7 +9,7 @@
 #include "Subsystems/SignalSubsystem.h"
 
 
-void UActivationGroupListenerNode::ActivateInternal(FGameplayTag InContextualTag)
+void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. Group listeners do their work
 	// via OnRegisteredWithManager (instance-lifetime signal subscription) and OnGroupSignalReceived; this override

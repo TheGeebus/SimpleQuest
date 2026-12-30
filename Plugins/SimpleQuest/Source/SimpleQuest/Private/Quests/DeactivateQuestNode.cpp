@@ -7,7 +7,7 @@
 #include "Events/QuestDeactivateRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UDeactivateQuestNode::ActivateInternal(FGameplayTag InContextualTag)
+void UDeactivateQuestNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. All teardown work
 	// (lifecycle checks, fact removal, FQuestDeactivatedEvent multi-publish, the deactivation cascade) routes through

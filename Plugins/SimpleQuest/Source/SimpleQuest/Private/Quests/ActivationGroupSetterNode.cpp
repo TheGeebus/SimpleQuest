@@ -7,7 +7,7 @@
 #include "Events/QuestActivationGroupTriggeredEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UActivationGroupSetterNode::ActivateInternal(FGameplayTag InContextualTag)
+void UActivationGroupSetterNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
     // Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent.
 

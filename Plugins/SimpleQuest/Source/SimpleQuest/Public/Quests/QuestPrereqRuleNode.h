@@ -20,7 +20,7 @@ class SIMPLEQUEST_API UQuestPrereqRuleNode : public UQuestNodeBase
 	friend class FQuestlineGraphCompiler;
 
 public:
-	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 
 	/**
 	 * A rule's expression lives in its own Expression field, not in the base's PrerequisiteExpression - a rule is not

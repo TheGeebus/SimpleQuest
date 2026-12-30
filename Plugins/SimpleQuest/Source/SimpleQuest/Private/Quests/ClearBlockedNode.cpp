@@ -7,7 +7,7 @@
 #include "Events/QuestClearBlockRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UClearBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
+void UClearBlockedNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. All clear-block
 	// work (idempotency guard, Blocked fact clear, FQuestUnblockedEvent multi-publish, log) routes through the

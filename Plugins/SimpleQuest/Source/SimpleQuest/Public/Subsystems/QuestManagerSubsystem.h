@@ -20,6 +20,7 @@
 #include "Quests/Types/PrereqLeafSubscription.h"
 #include "Quests/Types/QuestAdvancementHold.h"
 #include "Quests/Types/QuestEventTypes.h"
+#include "Quests/Types/QuestNodeCall.h"
 #include "Quests/Types/QuestToDo.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
 #include "QuestManagerSubsystem.generated.h"
@@ -410,6 +411,12 @@ protected:
 	 * note as FindNodeInstance.
 	 */
 	virtual const UQuestNodeBase* FindNodeInstanceByAuthoredGuid(const FGuid& AuthoredNodeGuid) const;
+
+	/**
+	 * What every function on a quest node is handed: the game this manager is running in. Nothing else can make one, so every call
+	 * into a node comes from here or from a class derived from this one.
+	 */
+	FQuestNodeCall MakeNodeCall() const { return FQuestNodeCall(GetGameInstance()); }
 
 	/**
 	 * The contextual tags of every registered placement of a linked questline asset - the running copies of AssetIdentityTag.

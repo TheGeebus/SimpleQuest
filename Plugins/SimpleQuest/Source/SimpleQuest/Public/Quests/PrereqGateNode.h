@@ -27,7 +27,7 @@ class SIMPLEQUEST_API UPrereqGateNode : public UQuestNodeBase
 	friend class UQuestManagerSubsystem;
 
 protected:
-	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual bool UseSymmetricPrereqSubscription() const override { return true; }
 
 	/**

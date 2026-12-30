@@ -6,7 +6,7 @@
 #include "SimpleQuestLog.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
-void UAddFactNode::ActivateInternal(FGameplayTag InContextualTag)
+void UAddFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's AddFact for each tag in Facts. WorldState handles the multi-perspective fact dispatch +

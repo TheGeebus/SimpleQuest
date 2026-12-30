@@ -36,6 +36,6 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	bool bSuppressBroadcast = false;
 
-	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void DoWork(int32 Index) override;
 };

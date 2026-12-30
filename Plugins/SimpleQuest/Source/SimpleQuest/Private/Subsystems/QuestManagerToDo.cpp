@@ -1185,7 +1185,7 @@ bool UQuestManagerSubsystem::DoUnblock(const FQuestToDo& Item)
 		}
 		// A Quest whose prerequisites were met while it was Blocked starts now.
 		UQuestNodeBase* Node = LoadedNodeInstances.FindRef(Target.GetTagName());
-		if (Node && Node->IsAwaitingPrerequisite()) Node->TryActivateDeferred();
+		if (Node && Node->IsAwaitingPrerequisite()) Node->TryActivateDeferred(MakeNodeCall());
 		return true;
 	}
 
@@ -1456,7 +1456,7 @@ void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Sinc
 	if (!Node->IsAwaitingPrerequisite())
 	{
 		// The asset can have lost these prerequisites since the save was made.
-		if (Node->PrerequisiteExpression.IsAlways() && !EndedSince(Since, Node, Tag) && !FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag)) Node->Activate(Tag);
+		if (Node->PrerequisiteExpression.IsAlways() && !EndedSince(Since, Node, Tag) && !FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag)) Node->Activate(MakeNodeCall(), Tag);
 		return;
 	}
 
@@ -1466,7 +1466,7 @@ void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Sinc
 		const int32 Index = Item.Kind == EQuestToDoKind::Block && !Item.bBlocks ? Item.Targets.Find(Tag) : INDEX_NONE;
 		return Index != INDEX_NONE && Item.Stage <= Item.Targets.Num() + 2 * Index + 2;
 	});
-	if (!bUnblockedLater) Node->TryActivateDeferred();
+	if (!bUnblockedLater) Node->TryActivateDeferred(MakeNodeCall());
 }
 
 void UQuestManagerSubsystem::UseRestoredOutcome(UQuestNodeBase* Node, const FGameplayTag QuestTag)

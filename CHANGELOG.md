@@ -420,6 +420,14 @@ event pins had fired since 0.8.1.
   Blueprint child of one was never used, because the compiler makes every
   node itself. To change what a Step does, write an objective.
 
+- **`ActivateInternal` has a new first parameter.** It is an
+  `FQuestNodeCall`, and it says which game the node is working for: ask it
+  for the world, the quest manager, and the other subsystems. Every game in
+  the process that runs a questline shares its compiled nodes, so a node is
+  told on each call. **This is a breaking change if your C++ node overrides
+  `ActivateInternal` or `Activate`:** add the parameter to your override and
+  pass it on to `Super`.
+
 ### Fixes
 
 - **Messages about stale tags name the right menu.** Six log warnings and one
@@ -866,6 +874,15 @@ event pins had fired since 0.8.1.
 - **Closing a Facts Panel clears the settings of any view in it.** Before, only
   the settings of the two built-in views were cleared. A view added by another
   plugin is now covered if it saves its settings under the panel's key.
+
+- **When two games in one process run the same questline, an activated Quest
+  checks its own game's facts.** A server and a client in Play In Editor are
+  two such games. They share the questline's compiled nodes, and each node
+  remembered one game: the last to load the questline. So a Quest one game
+  activated checked its prerequisites against the other game's facts. A node
+  is now told which game is activating it. A Quest that is already waiting
+  on its prerequisites still wakes on the last game's fact changes; that
+  part isn't fixed yet.
 
 ### Documentation
 

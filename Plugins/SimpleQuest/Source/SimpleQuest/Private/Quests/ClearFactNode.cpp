@@ -6,7 +6,7 @@
 #include "SimpleQuestLog.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
-void UClearFactNode::ActivateInternal(FGameplayTag InContextualTag)
+void UClearFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's ClearFact, which hard-removes the entry regardless of ref-count and broadcasts the boundary

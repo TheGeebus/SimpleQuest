@@ -11,6 +11,7 @@
 #include "Types/QuestObjectiveRuntimeContext.h"
 #include "Types/OriginatingEventID.h"
 #include "Types/QuestGraphResolution.h"
+#include "Types/QuestNodeCall.h"
 #include "QuestNodeBase.generated.h"
 
 
@@ -224,7 +225,7 @@ public:
      * if satisfied, otherwise defers. UQuestStep overrides this to bypass prerequisite gating for non-giver steps (prerequisites gate
      * progression or completion instead - see EPrerequisiteGateMode).
      */
-    virtual void Activate(FGameplayTag InContextualTag);
+    virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
     
     /** Resolve a raw, editor-time FName tag created by the graph compiler into the registered runtime FGameplayTag */
     void ResolveContextualTag(FName TagName);
@@ -243,7 +244,7 @@ protected:
      * Called when prerequisites are confirmed satisfied. Sets ContextualTag and fires OnNodeStarted. Override in subclasses
      * for additional activation behavior; always call Super::ActivateInternal first.
      */
-    virtual void ActivateInternal(FGameplayTag InContextualTag);
+    virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
     
     /**
      * Called by the manager when this node is deactivated while in the Live state. Override in subclasses to destroy
@@ -515,6 +516,13 @@ protected:
     
     UPROPERTY()
     TWeakObjectPtr<UGameInstance> CachedGameInstance;
+
+    /**
+     * The call for an entry the manager does not make: a prerequisite's subscription on the bus, or an objective's delegate. Those
+     * arrive with nothing but the game this node remembered when it was registered. Each use marks an entry still to move behind the
+     * manager, and this goes when the last of them does.
+     */
+    FQuestNodeCall CallFromCachedGame() const { return FQuestNodeCall(CachedGameInstance.Get()); }
     
     void DeferActivation(FGameplayTag InContextualTag);
 
@@ -569,7 +577,7 @@ private:
     void OnPrereqFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
     void OnPrereqResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);
     void OnPrereqEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event);
-    void TryActivateDeferred();
+    void TryActivateDeferred(const FQuestNodeCall& Call);
 
     /**
      * Set by the manager when this node enters PendingGiver state. When true, prerequisites also gate activation: the give

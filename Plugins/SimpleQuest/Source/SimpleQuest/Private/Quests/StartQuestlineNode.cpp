@@ -7,7 +7,7 @@
 #include "Events/QuestlineStartRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UStartQuestlineNode::ActivateInternal(FGameplayTag InContextualTag)
+void UStartQuestlineNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. The
 	// questline-start request routes through the manager's HandleQuestlineStartRequest, which async-loads the

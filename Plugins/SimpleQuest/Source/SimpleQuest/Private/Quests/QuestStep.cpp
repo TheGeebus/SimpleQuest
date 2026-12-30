@@ -12,20 +12,20 @@
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 
-void UQuestStep::Activate(FGameplayTag InContextualTag)
+void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	if (IsGiverGated())
 	{
 		// Giver semantics: prerequisites gate activation, same as base class.
-		Super::Activate(InContextualTag);
+		Super::Activate(Call, InContextualTag);
 		return;
 	}
 
 	// No giver: activate immediately and let prerequisites gate progression or completion according to PrerequisiteGateMode.
-	ActivateInternal(InContextualTag);
+	ActivateInternal(Call, InContextualTag);
 }
 
-void UQuestStep::ActivateInternal(FGameplayTag InContextualTag)
+void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// The caller's input, with what the manager stamped on it. Taken before OnNodeStarted, because the manager's start record reads it, and
 	// because a subscriber to the Step's events can activate this Step again.
@@ -34,7 +34,7 @@ void UQuestStep::ActivateInternal(FGameplayTag InContextualTag)
 
 	// The manager starts the objective, once it has written the Step's state and published ACTIVATED and STARTED. A subscriber to either can
 	// end the Step, or call Resolve Quest on it, and then this start gets no objective.
-	if (OnNodeStarted.IsBound()) Super::ActivateInternal(InContextualTag);
+	if (OnNodeStarted.IsBound()) Super::ActivateInternal(Call, InContextualTag);
 	else                         StartObjective(ReceivedRuntimeContext, InContextualTag);
 }
 

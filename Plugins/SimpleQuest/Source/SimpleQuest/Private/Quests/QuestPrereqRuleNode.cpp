@@ -11,7 +11,7 @@
 #include "Quests/Types/PrereqLeafSubscription.h"
 
 
-void UQuestPrereqRuleNode::ActivateInternal(FGameplayTag InContextualTag)
+void UQuestPrereqRuleNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. Rule monitors do their work
 	// via OnRegisteredWithManager (instance-lifetime subscription); this override exists only to suppress the

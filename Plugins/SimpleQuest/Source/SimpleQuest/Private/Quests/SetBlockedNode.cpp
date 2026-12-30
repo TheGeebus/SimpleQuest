@@ -8,7 +8,7 @@
 #include "Events/QuestDeactivateRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void USetBlockedNode::ActivateInternal(FGameplayTag InContextualTag)
+void USetBlockedNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. All block-side
 	// work (idempotency guard, Blocked fact write, FQuestBlockedEvent multi-publish, log) routes through the

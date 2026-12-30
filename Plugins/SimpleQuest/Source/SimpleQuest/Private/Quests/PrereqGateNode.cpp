@@ -5,7 +5,7 @@
 
 #include "SimpleQuestLog.h"
 
-void UPrereqGateNode::ActivateInternal(FGameplayTag InContextualTag)
+void UPrereqGateNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	// Intentionally skips Super - gate is a utility node and does not write Live or publish FQuestStartedEvent.
 	// The prereq evaluation + deferral happens in Super::Activate; this method runs when prereqs are confirmed

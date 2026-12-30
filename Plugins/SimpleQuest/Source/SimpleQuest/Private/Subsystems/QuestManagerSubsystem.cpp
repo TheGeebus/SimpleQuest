@@ -2550,7 +2550,7 @@ void UQuestManagerSubsystem::RetryDeferredActivations()
         // IsAwaitingPrerequisite, not the contextual tag: a Prerequisite Gate defers with an invalid one and was never asked.
         if (Node && Node->IsAwaitingPrerequisite())
         {
-            Node->TryActivateDeferred();
+            Node->TryActivateDeferred(MakeNodeCall());
             ++Retried;
         }
     }
@@ -2871,7 +2871,7 @@ void UQuestManagerSubsystem::ActOnActivation(const FQuestToDo& Item)
         *Item.SourceTagName.ToString(),
         *IncomingOutcomeTag.ToString());
 
-    Node->Activate(Item.Tag);
+    Node->Activate(MakeNodeCall(), Item.Tag);
 }
 
 void UQuestManagerSubsystem::LoadCompiledDisplayIni() const
@@ -3526,7 +3526,7 @@ void UQuestManagerSubsystem::ActivateAndComplete(const FGameplayTag QuestTag, co
     // Not through ActivateNodeByTag, where its Giver, its prerequisites, or a hold would stop it. An earlier activation may still be waiting
     // on those prerequisites, and must not start the quest later.
     Node->CancelDeferredActivation();
-    Node->ActivateInternal(QuestTag);
+    Node->ActivateInternal(MakeNodeCall(), QuestTag);
 }
 
 void UQuestManagerSubsystem::ResolveActiveQuest(const FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion)

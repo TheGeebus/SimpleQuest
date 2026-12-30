@@ -64,7 +64,7 @@ public:
 	 */
 	FOnNodeProgressRequested OnNodeProgressRequested;
 
-	virtual void Activate(FGameplayTag InContextualTag) override;
+	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 
 	virtual bool IsStepNode() const override { return true; }
 	
@@ -97,7 +97,7 @@ public:
 	void FinishAs(const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
 
 protected:
-	virtual void ActivateInternal(FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void DeactivateInternal(FGameplayTag InContextualTag) override;
 	virtual void ResetTransientState() override;
 	virtual void EndRun() override;

@@ -13,7 +13,7 @@
  * FQuestlineGraphCompiler, never authored as a Blueprint subclass. Contains the entry routing data for its inner graph:
  * which nodes to activate when this quest starts, optionally filtered by the incoming outcome from the parent graph.
  */
-UCLASS(Blueprintable)
+UCLASS()
 class SIMPLEQUEST_API UQuest : public UQuestNodeBase
 {
 	GENERATED_BODY()

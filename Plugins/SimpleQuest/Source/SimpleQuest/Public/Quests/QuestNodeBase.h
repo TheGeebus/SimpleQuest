@@ -156,7 +156,7 @@ struct FQuestReachableRewards
     TArray<FName> RewardNodeKeys;
 };
 
-UCLASS(Abstract, Blueprintable)
+UCLASS(Abstract)
 class SIMPLEQUEST_API UQuestNodeBase : public UObject
 {
     GENERATED_BODY()

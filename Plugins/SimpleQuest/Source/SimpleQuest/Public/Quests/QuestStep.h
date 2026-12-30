@@ -14,10 +14,10 @@ class UQuestObjective;
 class UQuestObjectiveConfig;
 
 /**
- * Concrete leaf node. Hosts a single UQuestObjective and the target data required to fulfil it. Replaces FQuestStep
- * once the unified graph model is fully in place.
+ * The runtime node for a Step: one objective, and the targets and settings it is given. The compiler makes one for each Step in a
+ * questline. It is not a class to derive from - a Step's behavior comes from its objective.
  */
-UCLASS(Blueprintable)
+UCLASS()
 class SIMPLEQUEST_API UQuestStep : public UQuestNodeBase
 {
 	GENERATED_BODY()

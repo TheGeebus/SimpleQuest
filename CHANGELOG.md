@@ -414,6 +414,12 @@ event pins had fired since 0.8.1.
   `FOnWorldStateFactAdded`. Nothing in SimpleQuest's content used either
   node.
 
+- **Quest node classes are no longer offered to Blueprint.** *Quest*, *Quest
+  Step*, and the other classes the questline compiler makes could be picked
+  as a Blueprint's parent class, as a variable type, and as a cast target. A
+  Blueprint child of one was never used, because the compiler makes every
+  node itself. To change what a Step does, write an objective.
+
 ### Fixes
 
 - **Messages about stale tags name the right menu.** Six log warnings and one

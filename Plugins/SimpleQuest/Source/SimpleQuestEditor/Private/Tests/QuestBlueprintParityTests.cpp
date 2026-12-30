@@ -3,9 +3,13 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "EdGraphSchema_K2.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/AutomationTest.h"
 #include "Objectives/QuestObjective.h"
+#include "Quests/Quest.h"
+#include "Quests/QuestNodeBase.h"
+#include "Quests/QuestStep.h"
 #include "UObject/Class.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
@@ -63,6 +67,36 @@ bool FQuestBlueprintParity_EventsHaveABlueprintParent::RunTest(const FString& Pa
 	// Guards against a green that checked nothing: UQuestObjective declares Blueprint events, so the scan must reach it
 	TestTrue(TEXT("the scan reached UQuestObjective's Blueprint events"), bReachedObjective);
 	AddInfo(FString::Printf(TEXT("Checked %d framework classes that declare Blueprint events"), ClassesChecked));
+	return true;
+}
+
+/**
+ * The questline compiler makes every quest node, and a node class declares nothing a Blueprint can override, so a Blueprint has no
+ * use for one as a parent, a variable type, or a cast target. A class inherits all three from the Blueprintable specifier on any
+ * parent, so one specifier on a node class opens every class under it. This asks the editor about each node class in turn.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestBlueprintParity_NodeClassesStayOutOfBlueprint, "SimpleQuest.Parity.QuestNodeClassesAreNotOfferedToBlueprint", QuestBlueprintParityTest::Flags)
+bool FQuestBlueprintParity_NodeClassesStayOutOfBlueprint::RunTest(const FString& Parameters)
+{
+	bool bReachedBase = false;
+	bool bReachedQuest = false;
+	bool bReachedStep = false;
+	for (TObjectIterator<UClass> It; It; ++It)
+	{
+		const UClass* Class = *It;
+		if (!Class->HasAnyClassFlags(CLASS_Native) || !Class->IsChildOf(UQuestNodeBase::StaticClass())) continue;
+
+		bReachedBase |= Class == UQuestNodeBase::StaticClass();
+		bReachedQuest |= Class == UQuest::StaticClass();
+		bReachedStep |= Class == UQuestStep::StaticClass();
+		TestTrue(*FString::Printf(TEXT("%s is not offered as a Blueprint parent"), *Class->GetName()),
+			!FKismetEditorUtilities::CanCreateBlueprintOfClass(Class));
+		TestTrue(*FString::Printf(TEXT("%s is not offered as a Blueprint variable type or cast target"), *Class->GetName()),
+			!UEdGraphSchema_K2::IsAllowableBlueprintVariableType(Class));
+	}
+
+	// Guards against a green that checked nothing: the scan must reach the base class, Quest, and Quest Step
+	TestTrue(TEXT("the scan reached UQuestNodeBase, UQuest, and UQuestStep"), bReachedBase && bReachedQuest && bReachedStep);
 	return true;
 }
 

@@ -36,7 +36,7 @@ struct SIMPLEQUEST_API FQuestNodeCall
 private:
 	friend class UQuestManagerSubsystem;
 
-explicit FQuestNodeCall(UGameInstance* InGame) : Game(InGame) {}
+	explicit FQuestNodeCall(UGameInstance* InGame) : Game(InGame) {}
 
 	UGameInstance* Game = nullptr;
 };

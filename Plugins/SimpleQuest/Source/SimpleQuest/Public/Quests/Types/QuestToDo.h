@@ -213,13 +213,24 @@ struct SIMPLEQUEST_API FQuestToDo
 	bool bAlsoDeactivates = false;
 };
 
-/** What a save has to say about one node that no fact does. */
+/**
+ * What one game knows about one placement that no fact says.
+ *
+ * The quest manager keeps one for each placement while the game runs (UQuestManagerSubsystem::NodeRecords), because the node itself is
+ * shared with every other game that runs the questline. A save writes them out. EndedAt, RunEndedAt, and bWasGiverGated are kept
+ * current while the game runs. The rest are still worked out as a save is made.
+ */
 USTRUCT()
 struct SIMPLEQUEST_API FQuestToDoNodeState
 {
 	GENERATED_BODY()
 
-	/** UQuestNodeBase::EndedAt and RunEndedAt, on the same count as FQuestToDo::Since. */
+	/**
+	 * UQuestManagerSubsystem::EndingsSoFar when something last ended this placement from outside: Deactivate Quest, Resolve Quest, or its
+	 * run ending. RunEndedAt counts only the last of those, where everything around the node ended too. A completion goes by that one,
+	 * because a Step can complete, loop back, and be deactivated on its own while its first completion still has wires to follow. Both
+	 * are on the same count as FQuestToDo::Since.
+	 */
 	UPROPERTY(SaveGame)
 	int32 EndedAt = 0;
 
@@ -234,7 +245,11 @@ struct SIMPLEQUEST_API FQuestToDoNodeState
 	UPROPERTY(SaveGame)
 	TArray<FQuestObjectiveRuntimeContext> Arrivals;
 
-	/** UQuestNodeBase::bWasGiverGated. */
+	/**
+	 * The manager offered this placement through a giver. Prerequisites then gate activation as well: the give checks them. Without
+	 * it a Step activates at once. Either way, a running Step's prerequisites keep gating it as EPrerequisiteGateMode says - the give
+	 * adds an earlier check, it doesn't replace the later ones.
+	 */
 	UPROPERTY(SaveGame)
 	bool bWasGiverGated = false;
 

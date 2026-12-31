@@ -43,7 +43,7 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
         ActivateInternal(Call, InContextualTag);
         return;
     }
-
+    
     // Named at Verbose so a "nothing happened on activate" symptom (with no authored prereq in view - e.g. a compiler-injected
     // chapter-chain gate) surfaces the responsible node.
     UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::Activate : '%s' deferring - %s"),
@@ -93,14 +93,9 @@ void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pie
 void UQuestNodeBase::ResetTransientState()
 {
     DeferredContextualTag = FGameplayTag::EmptyTag;
-    bWasGiverGated = false;
     bBypassPrerequisitesOnce = false;
     PendingActivationContext = FQuestObjectiveRuntimeContext{};
     LastIncomingEventID = FOriginatingEventID{};
-
-    // The manager counts from zero in every session.
-    EndedAt = 0;
-    RunEndedAt = 0;
 }
 
 bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
@@ -121,7 +116,7 @@ bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
 void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
 {
     CancelDeferredActivation(Call);
-    bWasGiverGated = false;
+    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).bWasGiverGated = false;
     bBypassPrerequisitesOnce = false;
     LastIncomingEventID = FOriginatingEventID{};
 

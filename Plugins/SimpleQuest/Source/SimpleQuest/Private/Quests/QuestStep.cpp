@@ -14,7 +14,9 @@
 
 void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-	if (IsGiverGated())
+	// Whether this game offered the Step through a giver is on this game's record of it.
+	const UQuestManagerSubsystem* Manager = Call.GetManager();
+	if (Manager && Manager->ReadRecord(*this).bWasGiverGated)
 	{
 		// Giver semantics: prerequisites gate activation, same as base class.
 		Super::Activate(Call, InContextualTag);
@@ -73,7 +75,7 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 	// manager runs has an objective nobody listens to, and its progress gate lets everything through.
 	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenToObjective(this, LiveObjective);
 
-if (const UGameInstance* GI = Call.GetGame())
+	if (const UGameInstance* GI = Call.GetGame())
 	{
 		if (UQuestStateSubsystem* StateSubsystem = GI->GetSubsystem<UQuestStateSubsystem>())
 		{
@@ -169,7 +171,7 @@ void UQuestStep::EndRun(const FQuestNodeCall& Call)
 void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity)
 {
 	if (UQuestObjective* Objective = LiveObjective)
-{
+	{
 		// Fire the deactivation hook FIRST, before TakeCompletionContext / TakeForwardActivationParams move
 		// data out of the objective, so the subclass override can read CompletionContext / ForwardActivation-
 		// Params if it needs them. The objective is still live (we're inside its OnQuestObjectiveComplete
@@ -208,7 +210,7 @@ void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag Ou
 		// broadcast and the Blueprint chain that called Complete is still running - unbinding here would silently
 		// orphan whatever it does next (a PublishTriggerSatisfied, a cleanup publish). So the manager keeps listening
 		// and the Step schedules the release for the end of the frame instead: post-completion work is a supported pattern
-// with a definite end, rather than an objective that lives on until the step happens to be deactivated -
+		// with a definite end, rather than an objective that lives on until the step happens to be deactivated -
 		// which, for a step that simply completes, never happens. A second completion cannot slip through; the
 		// objective refuses it at the source.
 		ScheduleCompletedObjectiveRelease(Call);

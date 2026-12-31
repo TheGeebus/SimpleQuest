@@ -499,7 +499,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             if (!Instance->QuestContentGuid.IsValid()) Instance->QuestContentGuid = FGuid::NewDeterministicGuid(Pair.Key.ToString());
 
             RegisterLoadedNodeInstance(Pair.Key, Instance);
-Instance->OnRegisteredWithManager(MakeNodeCall());
+            Instance->OnRegisteredWithManager(MakeNodeCall());
             if (UQuestStep* Step = Cast<UQuestStep>(Instance))
             {
                 // Pre-warm target classes so HandleOnNodeStarted's hot-path .Get() skips the LoadSynchronous
@@ -1093,17 +1093,29 @@ void UQuestManagerSubsystem::RecheckPrerequisiteRules()
     }
 }
 
+FQuestToDoNodeState& UQuestManagerSubsystem::RecordOf(const UQuestNodeBase& Node)
+{
+    return NodeRecords.FindOrAdd(Node.GetQuestGuid());
+}
+
+const FQuestToDoNodeState& UQuestManagerSubsystem::ReadRecord(const UQuestNodeBase& Node) const
+{
+    static const FQuestToDoNodeState Empty;
+    const FQuestToDoNodeState* Record = NodeRecords.Find(Node.GetQuestGuid());
+    return Record ? *Record : Empty;
+}
+
 int32 UQuestManagerSubsystem::NoteEnded(const FGameplayTag QuestTag)
 {
     const int32 Now = ++EndingsSoFar;
-    if (UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName())) Node->EndedAt = Now;
+    if (const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName())) RecordOf(*Node).EndedAt = Now;
     else QuestlineEndedAt.Add(QuestTag, Now);
     return Now;
 }
 
 bool UQuestManagerSubsystem::RunEndedSince(const int32 Since, const UQuestNodeBase* Node, const FGameplayTag QuestlineTag) const
 {
-    return (Node ? Node->RunEndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
+    return (Node ? ReadRecord(*Node).RunEndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
 }
 
 void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, const bool bPublish, FQuestRunTeardownTally& Tally)
@@ -1125,10 +1137,11 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
 
     // Anything still starting or completing further up the call stack finds out from these that its run is over.
     const int32 Now = ++EndingsSoFar;
-    for (UQuestNodeBase* Instance : RunInstances)
+    for (const UQuestNodeBase* Instance : RunInstances)
     {
-        Instance->EndedAt = Now;
-        Instance->RunEndedAt = Now;
+        FQuestToDoNodeState& Record = RecordOf(*Instance);
+        Record.EndedAt = Now;
+        Record.RunEndedAt = Now;
     }
     for (const FGameplayTag& IdentityTag : IdentityTags) QuestlineEndedAt.Add(IdentityTag, Now);
 
@@ -1659,7 +1672,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         // later catches up when it registers, and a Giver that is registered already is told at the end of this function.
         if (StateSubsystem && FQuestLifecycleQuery::IsPendingGiver(WorldState, NodeTag))
         {
-            Node->bWasGiverGated = true;
+            RecordOf(*Node).bWasGiverGated = true;
             OffersBack.Add(NodeTag);
             const FQuestPrereqStatus PrereqStatus = Node->PrerequisiteExpression.EvaluateWithLeafStatus(WorldState, StateSubsystem);
             StateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
@@ -2222,8 +2235,8 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
 
     // With an outcome stored by Resolve Quest, this run was never offered, so ACTIVATED still has to go out, even if a Giver gave the
     // quest in an earlier one.
-    if (StoredOutcomes.Contains(NodeTag)) Node->bWasGiverGated = false;
-    Item.bWasOffered = Node->bWasGiverGated;
+    if (StoredOutcomes.Contains(NodeTag)) RecordOf(*Node).bWasGiverGated = false;
+    Item.bWasOffered = ReadRecord(*Node).bWasGiverGated;
 
     Item.Payload = AssembleEventContext(Node, FQuestObjectiveTriggerContext());
     TWeakObjectPtr<AActor> GiverActor;

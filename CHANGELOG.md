@@ -461,6 +461,14 @@ event pins had fired since 0.8.1.
   argument, the event that entered the quest. **This is a breaking change only
   if your own C++ bound one of the five or called that function.**
 
+- **`UQuestNodeBase::IsGiverGated` is removed.** Whether a quest was offered
+  by a giver is something one game knows about it, so it is no longer on the
+  node, which every game shares. Nothing in Blueprint used it. From Blueprint
+  or C++, `Is Quest Pending Giver` says whether a quest is waiting for its
+  giver now, and On Started carries the giver's actor when a give started the
+  quest. **This is a breaking change only for your own C++ that called it on a
+  node.**
+
 - **A quest node no longer has a world.** `UQuestNodeBase::GetWorld` returned
   the world of the game that loaded the questline last, which was the wrong
   one whenever two games shared the questline. A compiled node is shared by
@@ -969,6 +977,17 @@ event pins had fired since 0.8.1.
   whether its progress was allowed was handled in the wrong game: the Step
   stayed unfinished in the game it ran in. Each game's quest manager now
   listens to the objectives it starts.
+
+- **When two games in one process run the same questline, ending or offering a
+  Step in one no longer changes how it starts in the other.** When a Step was
+  last ended, and whether a giver offered it, were written on the Step itself,
+  and every game shares that Step. So after one game deactivated a Step,
+  another game's start of it was taken for one that had already been ended:
+  the Step went Live there, but On Started never fired and its triggers were
+  never listened for. And after one game offered a Step through a giver,
+  another game with no giver for it made the Step wait on its prerequisites
+  instead of starting. Each game now keeps its own record of every Step and
+  Quest.
 
 - **When two games in one process run the same questline, an objective's world
   is its own game's.** An objective got its world from its Step, and the Step

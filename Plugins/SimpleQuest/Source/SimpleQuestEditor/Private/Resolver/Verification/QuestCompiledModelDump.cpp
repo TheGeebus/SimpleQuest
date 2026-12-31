@@ -274,7 +274,7 @@ TArray<FString> RenderQuestCompiledModel(const UQuestlineGraph& Graph, int32& Ou
 		// NodeInfo repackages ContextualTag + DisplayName (both dumped as their own lines) and embeds FText whose
 		// NSLOCTEXT namespace is per-package - skip the duplicate.
 		static const TSet<FName> NodeDumpSkips = { TEXT("NodeInfo") };
-for (TFieldIterator<FProperty> It(Node->GetClass()); It; ++It)
+		for (TFieldIterator<FProperty> It(Node->GetClass()); It; ++It)
 		{
 			const FProperty* Prop = *It;
 			if (Prop->HasAnyPropertyFlags(CPF_Transient)) continue;

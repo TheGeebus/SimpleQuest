@@ -579,7 +579,7 @@ void UQuestStateSubsystem::PublishEntryRecorded(FGameplayTag QuestTag, FGameplay
 		QuestTag,
 		AssetScopedAliasTagsByContextualTag,
 		FQuestEntryRecordedEvent(QuestTag, SourceQuestTag, IncomingOutcomeTag, EntryTime, OriginatingEventID),
-IncomingOutcomeChannels);
+		IncomingOutcomeChannels);
 
 	OnAnyRegistryChanged.Broadcast();
 }

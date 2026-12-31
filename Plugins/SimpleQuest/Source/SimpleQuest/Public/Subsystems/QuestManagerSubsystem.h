@@ -172,7 +172,7 @@ protected:
 	 * Registers a graph's compiled node instances into LoadedNodeInstances WITHOUT firing entry nodes.
 	 * Calls OnRegisteredWithManager (so e.g. UActivationGroupListenerNode can have this manager listen
 	 * for its group for as long as the manager lives), and the
-* container-classification push to UQuestStateSubsystem. Used by both
+	 * container-classification push to UQuestStateSubsystem. Used by both
 	 * ActivateQuestlineGraph (which calls this then fires entry tags) and the startup autoload path for
 	 * listener-bearing graphs picked up via HasActivationGroupListener asset registry scan. A node already
 	 * registered is skipped, but the rest runs again, so callers must deduplicate.
@@ -520,6 +520,23 @@ private:
 	TMap<FName, TObjectPtr<UQuestNodeBase>> LoadedNodeInstances;
 
 	/**
+	 * What this game knows about each placement that no fact says, by the placement's ID (UQuestNodeBase::GetQuestGuid).
+	 *
+	 * The nodes in LoadedNodeInstances are the questline asset's own, shared with every other game in the process that runs the
+	 * questline. So nothing one game learns about a node is kept on the node: it is kept here. A placement gets a record the first time
+	 * there is something to say about it. A save writes the records out (CaptureToDo), and a load brings each one back as its questline
+	 * is restored (TakeSavedState).
+	 */
+	UPROPERTY()
+	TMap<FGuid, FQuestToDoNodeState> NodeRecords;
+
+	/** This game's record for a placement, made if there isn't one yet. For writing: use ReadRecord to read. */
+	FQuestToDoNodeState& RecordOf(const UQuestNodeBase& Node);
+
+	/** This game's record for a placement, or an empty one if nothing has been said about it yet. Never makes one. */
+	const FQuestToDoNodeState& ReadRecord(const UQuestNodeBase& Node) const;
+
+	/**
 	 * Quests, and questlines started on their own, that have started and haven't finished since. Live can't answer that: a Quest is
 	 * Live only while something inside it is, so one whose content is still waiting on a prerequisite isn't. Never holds a Step.
 	 */
@@ -537,14 +554,14 @@ private:
 	 *
 	 * Every event runs its subscribers on the spot, so any of those can happen in the middle of a start or a completion. Whatever is
 	 * under way remembers this number from when it began, always in a variable called Since, and compares it with the ones below and on
-	 * UQuestNodeBase to find out what ended in the meantime.
+	 * each placement's record (NodeRecords) to find out what ended in the meantime.
 	 */
 	int32 EndingsSoFar = 0;
 
 	/** EndingsSoFar when a new game or a load last ended every run. */
 	int32 StateReplacedAt = 0;
 
-	/** EndingsSoFar when each questline that was started on its own was last ended. It has no node to keep that on. */
+	/** EndingsSoFar when each questline that was started on its own was last ended. It has no node, so it has no record. */
 	TMap<FGameplayTag, int32> QuestlineEndedAt;
 
 	/** One active advancement hold. Plain struct, not reflected - it holds no UObject references, so GC has no stake. */

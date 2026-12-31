@@ -488,7 +488,7 @@ protected:
     UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
     bool bCompletesParentGraph = false;
     
-/**
+    /**
      * Waits for this node's prerequisite in the call's game. That game's quest manager listens on its own bus on this node's behalf,
      * and calls TryActivateDeferred whenever something the prerequisite reads changes there.
      */
@@ -547,26 +547,11 @@ private:
     void TryActivateDeferred(const FQuestNodeCall& Call);
 
     /**
-     * Set by the manager when this node enters PendingGiver state. When true, prerequisites also gate activation: the give
-     * checks them. When false, a Step activates immediately. Either way, a running Step's prerequisites keep gating it as
-     * EPrerequisiteGateMode says - the give adds an earlier check, it doesn't replace the later ones.
-     */
-    bool bWasGiverGated = false;
-
-    /**
      * One-shot prerequisite-bypass directive for the next Activate. Set by ActivateNodeByTag from its
      * bBypassPrerequisites parameter (re-stamped on every call, so it never goes stale); consumed and cleared in
      * Activate, which then skips prereq evaluation and tears down any pending deferral. Cleared in ResetTransientState.
      */
     bool bBypassPrerequisitesOnce = false;
-
-    /**
-     * UQuestManagerSubsystem::EndingsSoFar when something last ended this node from outside: Deactivate Quest, Resolve Quest, or its run
-     * ending. RunEndedAt counts only the last of those, where everything around the node ended too. A completion goes by that one, because
-     * a Step can complete, loop back, and be deactivated on its own while its first completion still has wires to follow.
-     */
-    int32 EndedAt = 0;
-    int32 RunEndedAt = 0;
 
 public:
     /**
@@ -603,7 +588,6 @@ public:
     FORCEINLINE const TSet<FName>& GetNextNodesToDeactivateOnForward() const { return NextNodesToDeactivateOnForward; }
     FORCEINLINE bool DoesCompleteParentGraph() const { return bCompletesParentGraph; }
     FORCEINLINE bool IsResettableReplay() const { return bResettableReplay; }
-    FORCEINLINE bool IsGiverGated() const { return bWasGiverGated; }
     FORCEINLINE const FQuestNodeInfo& GetNodeInfo() const { return NodeInfo; }
     FORCEINLINE const TMap<FName, FQuestPathNodeList>& GetNextNodesByPath() const { return NextNodesByPath; }
     /** Compile-time reward manifest: what each completion path of this node advertises. See ReachableRewardsByPath. */

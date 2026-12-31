@@ -144,14 +144,14 @@ private:
 	 * dispatches OnObjectiveActivated. The instantiation half of activation with no lifecycle side effects - shared by the
 	 * normal ActivateInternal path and the save-restore RestoreObjective path.
 	 */
-void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
 	/**
 	 * Has the call's quest manager stop listening to LiveObjective, marks the objective released, and drops the reference.
 	 * The single place the Step lets go of an objective: at the end of the frame a completion happened in, immediately on
 	 * interruption, and defensively if a new activation arrives while an old objective is still held.
 	 */
-void ReleaseLiveObjective(const FQuestNodeCall& Call);
+	void ReleaseLiveObjective(const FQuestNodeCall& Call);
 
 	/**
 	 * Queues ReleaseLiveObjective for the next tick, so the completing frame's execution chain - the Blueprint work

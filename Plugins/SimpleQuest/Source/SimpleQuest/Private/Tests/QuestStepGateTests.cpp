@@ -300,6 +300,9 @@ public:
 	/** Whether this game is waiting for the node's prerequisite before it starts the node. */
 	static bool IsWaiting(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->IsAwaitingPrerequisite(Node); }
 
+	/** Whether this manager's game offered the node through a giver, as its record of the node says. */
+	static bool WasOffered(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).bWasGiverGated; }
+
 	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
 	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
 
@@ -686,7 +689,8 @@ namespace QuestStepGateTest
 			}
 			Signals->PublishMessage(Tag_Channel_QuestGiven, FQuestGivenEvent(StepTag));
 			return Test.TestTrue(*FString::Printf(TEXT("'%s' went Live when given"), *StepTag.ToString()), IsLive(StepTag))
-				&& Test.TestTrue(*FString::Printf(TEXT("'%s' counts as given"), *StepTag.ToString()), Step->IsGiverGated());
+				&& Test.TestTrue(*FString::Printf(TEXT("'%s' counts as given"), *StepTag.ToString()),
+					FQuestStepGateTestAccess::WasOffered(Manager, Step));
 		}
 
 		bool IsLive(const FGameplayTag Tag) const         { return FQuestLifecycleQuery::IsLive(WorldState, Tag); }
@@ -3842,7 +3846,7 @@ bool FQuestStepGate_EndingAQuestFromAUtilityNode::RunTest(const FString& Paramet
 		F.Listener->Answers.Add(TEXT("Nested Started"), [&F]() { F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Other); });
 
 		FQuestStepGateTestAccess::Open(F.Manager, Utility);
-TestEqual(TEXT("one that opens later: the events Chapter's and Nested's subscribers heard, in order"), F.Listener->SequenceText(),
+		TestEqual(TEXT("one that opens later: the events Chapter's and Nested's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Nested Activated, Nested Started, Nested Deactivated, Chapter Ended")));
 		TestFalse(TEXT("one that opens later: Inner, the next node it leads to, is Live"), F.IsLive(TAG_StepGate_Inner));
 	}
@@ -7811,6 +7815,68 @@ bool FQuestNodeCall_AnObjectivesWorldIsItsOwnGames::RunTest(const FString& Param
 	UQuestStepGateTestObjective* Other = Second.ObjectiveOf(First.Gated);
 	if (!TestNotNull(TEXT("Gated's live test objective"), Other)) return false;
 	TestTrue(TEXT("the objective's world is the second game's, which started Gated"), Other->GetWorld() == Second.World.GetTestWorld());
+	return true;
+}
+
+/**
+ * What a game knows about a placement is kept by that game, not on the node the games share. Here the first game starts a Step and ends
+ * it. That used to be written on the Step itself, so the second game took its own start of the Step for one that had already been
+ * ended, and called it off: the Step went Live there, and STARTED never went out.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_OneGameEndingAStepLeavesTheOthersStartAlone,
+	"SimpleQuest.NodeCall.OneGameEndingAStepDoesNotCallOffAnotherGamesStartOfIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_OneGameEndingAStepLeavesTheOthersStartAlone::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	if (!First.StartLive(*this, First.Source)) return false;
+	First.Deactivate(TAG_StepGate_Source);
+	if (!TestFalse(TEXT("Source is still Live in the first game after it was deactivated there"), First.IsLive(TAG_StepGate_Source))) return false;
+
+	Second.FollowByName({ TAG_StepGate_Source });
+	if (!Second.StartLive(*this, First.Source)) return false;
+	const int32 StartedHeard = Second.Listener->Sequence
+		.FilterByPredicate([](const FString& Heard) { return Heard.EndsWith(TEXT(" Started")); }).Num();
+	TestEqual(TEXT("times the second game announced that Source had started"), StartedHeard, 1);
+	return true;
+}
+
+/**
+ * Whether a Step was offered by a giver is something one game knows about it. Here the first game offers a Step that has an unmet
+ * prerequisite, and the second game, which has no giver for it, starts it. With no giver a Step starts whatever its prerequisites say.
+ * The offer used to be written on the Step itself, so the second game treated its own start as a give and made the Step wait.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnOfferInOneGameIsNotAnOfferInAnother,
+	"SimpleQuest.NodeCall.AStepOfferedInOneGameStartsWithoutAGiverInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnOfferInOneGameIsNotAnOfferInAnother::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	FAccess::Prerequisites(First.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	First.Register();
+	Second.Register();
+
+	// Only the first game has a giver for Gated.
+	First.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+	First.RequestActivation(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated waits for its giver in the first game"), First.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	Second.RequestActivation(TAG_StepGate_Gated);
+	TestTrue(TEXT("Gated is Live in the second game, which has no giver for it"), Second.IsLive(TAG_StepGate_Gated));
+	TestFalse(TEXT("Gated waits on its prerequisite in the second game"), Second.IsWaiting(First.Gated));
+	TestTrue(TEXT("Gated still waits for its giver in the first game"), First.IsPendingGiver(TAG_StepGate_Gated));
 	return true;
 }
 

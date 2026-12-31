@@ -327,7 +327,7 @@ public:
 	}
 	void OnTriggerDeactivated(FGameplayTag Channel, const FQuestTriggerDeactivatedEvent& Event) { Sequence.Add(TEXT("TriggerDeactivated")); }
 	void OnTriggerSatisfied(FGameplayTag Channel, const FQuestTriggerSatisfiedEvent& Event)     { Sequence.Add(TEXT("TriggerSatisfied")); }
-void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
+	void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
 	void OnNamedPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
 	{
 		Hear(NameOf(Channel) + (Event.PrereqStatus.bSatisfied ? TEXT(" PrereqsMet") : TEXT(" PrereqsUnmet")));

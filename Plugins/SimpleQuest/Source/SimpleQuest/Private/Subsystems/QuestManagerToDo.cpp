@@ -89,7 +89,7 @@ void UQuestManagerSubsystem::DoNext(const TArray<FQuestToDo>& Items)
 
 bool UQuestManagerSubsystem::EndedSince(const int32 Since, const UQuestNodeBase* Node, const FGameplayTag QuestlineTag) const
 {
-	return (Node ? Node->EndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
+	return (Node ? ReadRecord(*Node).EndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
 }
 
 bool UQuestManagerSubsystem::HasToDo(const UQuestNodeBase* Node, const EQuestToDoKind Kind) const
@@ -539,7 +539,7 @@ bool UQuestManagerSubsystem::DoCompleteFromOutside(const FQuestToDo& Item)
 			const FQuestObjectiveRuntimeContext& Arrival = Item.Arrivals[0];
 			QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, Item.Time,
 				Arrival.IncomingParams.OriginatingEventID);
-}
+		}
 		return true;
 
 	case 2:
@@ -678,7 +678,7 @@ bool UQuestManagerSubsystem::DoOffer(const FQuestToDo& Item)
 	{
 	case 0:
 		Node->PendingActivationContext = Item.Context;
-		Node->bWasGiverGated = true;
+		RecordOf(*Node).bWasGiverGated = true;
 		SetQuestPendingGiver(Item.Tag);
 		return true;
 
@@ -971,7 +971,7 @@ bool UQuestManagerSubsystem::DoStartQuestline(const FQuestToDo& Item)
 		{
 			QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Params.OriginTag, FGameplayTag(), Item.Time, Params.OriginatingEventID);
 		}
-return true;
+		return true;
 
 	case 5:
 	{
@@ -1349,10 +1349,12 @@ void UQuestManagerSubsystem::CaptureToDo(FQuestToDoList& Out) const
 
 FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* Node) const
 {
+	// What the record keeps current is copied. The rest is worked out here, as a save is made.
 	FQuestToDoNodeState State;
-	State.EndedAt = Node->EndedAt;
-	State.RunEndedAt = Node->RunEndedAt;
-	State.bWasGiverGated = Node->bWasGiverGated;
+	const FQuestToDoNodeState& Record = ReadRecord(*Node);
+	State.EndedAt = Record.EndedAt;
+	State.RunEndedAt = Record.RunEndedAt;
+	State.bWasGiverGated = Record.bWasGiverGated;
 
 	const UQuest* Quest = Cast<UQuest>(Node);
 	const UPrereqGateNode* Gate = Cast<UPrereqGateNode>(Node);
@@ -1396,9 +1398,10 @@ FQuestToDoNodeState UQuestManagerSubsystem::TakeSavedState(UQuestNodeBase* Node)
 	FQuestToDoNodeState State;
 	if (!PendingToDo.Nodes.RemoveAndCopyValue(Node->GetQuestGuid(), State)) return State;
 
-	Node->EndedAt = FMath::Max(Node->EndedAt, State.EndedAt);
-	Node->RunEndedAt = FMath::Max(Node->RunEndedAt, State.RunEndedAt);
-	Node->bWasGiverGated |= State.bWasGiverGated;
+	FQuestToDoNodeState& Record = RecordOf(*Node);
+	Record.EndedAt = FMath::Max(Record.EndedAt, State.EndedAt);
+	Record.RunEndedAt = FMath::Max(Record.RunEndedAt, State.RunEndedAt);
+	Record.bWasGiverGated |= State.bWasGiverGated;
 	if (UQuest* Quest = Cast<UQuest>(Node)) Quest->ResolvedByEvents.Append(State.HandledEvents);
 	else if (UPrereqGateNode* Gate = Cast<UPrereqGateNode>(Node); Gate && !State.HandledEvents.IsEmpty()) Gate->LastFiredEventID = State.HandledEvents.Last();
 	return State;

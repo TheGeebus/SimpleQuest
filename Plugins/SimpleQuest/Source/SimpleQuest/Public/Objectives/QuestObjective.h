@@ -219,7 +219,7 @@ public:
 
 	/** Step-facing: the Step that creates this objective tells it which game it was created in. Not UFUNCTION. */
 	void SetOwningGame(UGameInstance* InGame) { OwningGame = InGame; }
-
+	
 	// ── Save/load - per-instance state hook ───────────────────────────────────────────────────────────────
 	//
 	// Objectives that carry durable per-instance progress (e.g. a running count) override these so save/load can

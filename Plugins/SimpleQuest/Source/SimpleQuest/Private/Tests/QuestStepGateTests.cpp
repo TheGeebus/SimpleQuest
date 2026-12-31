@@ -29,6 +29,7 @@
 #include "Events/QuestResolveRequestEvent.h"
 #include "Events/QuestTriggerFiredEvent.h"
 #include "Quests/Quest.h"
+#include "Quests/QuestPrereqRuleNode.h"
 #include "Quests/QuestStep.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/Types/QuestAdvancementHold.h"
@@ -150,7 +151,7 @@ public:
 		}
 		for (const auto& Each : M->LoadedNodeInstances)
 		{
-			if (Each.Value->IsAwaitingPrerequisite()) { Lines.Add(TEXT("armed ") + Each.Key.ToString()); }
+			if (M->IsAwaitingPrerequisite(Each.Value)) { Lines.Add(TEXT("armed ") + Each.Key.ToString()); }
 		}
 		Lines.Add(FString::Printf(TEXT("%d parked, %d holds"), M->ParkedActivations.Num(), M->ActiveHolds.Num()));
 		return Lines;
@@ -292,6 +293,23 @@ public:
 	static int32 QuestlinesToRestore(const UQuestManagerSubsystem* M)                    { return M->PendingRestoreGraphs.Num(); }
 	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
 	static bool IsWatchingPrerequisites(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->EnablementWatches.Contains(Tag); }
+
+	/** Whether this game is waiting for the node's prerequisite before it starts the node. */
+	static bool IsWaiting(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->IsAwaitingPrerequisite(Node); }
+
+	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
+	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
+
+	/** The ID a node was authored with. The event that a completion of the node starts is known by it, and has no identity without it. */
+	template <typename TNode>
+	static void SetAuthoredId(TNode* Node, const FGuid& Id) { Node->AuthoredNodeGuid = Id; }
+
+	/** Has the manager listen a second time for a rule or a group listener, as registering it twice would. */
+	static void ListenAgain(UQuestManagerSubsystem* M, UQuestPrereqRuleNode* Rule) { M->ListenForRule(Rule, Rule->Expression); }
+	static void ListenAgain(UQuestManagerSubsystem* M, UQuestStepGateTestGroupListener* Listener)
+	{
+		M->ListenForActivationGroup(Listener, Listener->GroupTag);
+	}
 
 	/** What TryFireAllDeferredCompletions does for each Step in its snapshot, asked for one Step directly. */
 	static void TryFireHeldCompletion(UQuestManagerSubsystem* M, const FGameplayTag Tag) { M->TryFireDeferredCompletion(Tag); }
@@ -674,6 +692,9 @@ namespace QuestStepGateTest
 		bool IsCompleted(const FGameplayTag Tag) const    { return FQuestLifecycleQuery::IsCompleted(WorldState, Tag); }
 		bool IsBlocked(const FGameplayTag Tag) const      { return FQuestLifecycleQuery::IsBlocked(WorldState, Tag); }
 		bool IsHolding(const FGameplayTag Tag) const      { return FQuestStepGateTestAccess::IsHoldingCompletion(Manager, Tag); }
+
+		/** Whether this game is waiting for the node's prerequisite before it starts the node. */
+		bool IsWaiting(const UQuestNodeBase* Node) const  { return FQuestStepGateTestAccess::IsWaiting(Manager, Node); }
 
 		/** Starts in this quest's history, and how many of them ENTRY RECORDED has announced to a test that uses FollowByName. */
 		int32 StartsOf(const FGameplayTag Tag) const          { return QuestState->GetEntryCount(Tag); }
@@ -2622,12 +2643,12 @@ bool FQuestStepGate_ResolveQuestEndsWhatWaitsInside::RunTest(const FString& Para
 	F.RequestActivation(TAG_StepGate_Chapter);
 	if (!TestTrue(TEXT("Chapter started"), FQuestLifecycleQuery::IsStarted(F.WorldState, TAG_StepGate_Chapter))) return false;
 	if (!TestFalse(TEXT("Chapter is Live with nothing inside it active"), F.IsLive(TAG_StepGate_Chapter))) return false;
-	if (!TestTrue(TEXT("Nested waits for its prerequisite"), F.Nested->IsAwaitingPrerequisite())) return false;
+	if (!TestTrue(TEXT("Nested waits for its prerequisite"), F.IsWaiting(F.Nested))) return false;
 
 	F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
 	TestTrue(TEXT("Chapter completed when resolved"), F.IsCompleted(TAG_StepGate_Chapter));
 	TestTrue(TEXT("Source went Live"), F.IsLive(TAG_StepGate_Source));
-	TestFalse(TEXT("Nested still waits for its prerequisite after Chapter was resolved"), F.Nested->IsAwaitingPrerequisite());
+	TestFalse(TEXT("Nested still waits for its prerequisite after Chapter was resolved"), F.IsWaiting(F.Nested));
 
 	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
 	TestFalse(TEXT("Deep went Live once Nested's prerequisite was met"), F.IsLive(TAG_StepGate_Deep));
@@ -3014,7 +3035,7 @@ bool FQuestStepGate_EndQuestlineRunStartsNothing::RunTest(const FString& Paramet
 		FQuestStepGateTestAccess::Prerequisites(F.Nested).AddFactLeaf(TAG_StepGate_DoorOpen);
 		F.Register();
 		if (!F.StartLive(*this, F.Chapter)) return false;
-		if (!TestTrue(TEXT("opening the door in cleanup: Nested waits for its prerequisite"), F.Nested->IsAwaitingPrerequisite())) return false;
+		if (!TestTrue(TEXT("opening the door in cleanup: Nested waits for its prerequisite"), F.IsWaiting(F.Nested))) return false;
 		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Inner);
 		if (!TestNotNull(TEXT("Inner's live test objective"), Objective)) return false;
 		Objective->WhenInterrupted = [&F]() { F.WorldState->AddFact(TAG_StepGate_DoorOpen); };
@@ -3034,7 +3055,7 @@ bool FQuestStepGate_EndQuestlineRunStartsNothing::RunTest(const FString& Paramet
 		F.ListenByName({ TAG_StepGate_Chapter, TAG_StepGate_Questline });
 		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
 		F.Deactivate(TAG_StepGate_Gated);   // a questline is Live from its start until a Step in it ends, so one has to
-		if (!TestTrue(TEXT("nothing running: Nested waits for its prerequisite"), F.Nested->IsAwaitingPrerequisite())) return false;
+		if (!TestTrue(TEXT("nothing running: Nested waits for its prerequisite"), F.IsWaiting(F.Nested))) return false;
 		if (!TestFalse(TEXT("nothing running: the questline is Live"), F.IsLive(TAG_StepGate_Questline))) return false;
 
 		FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get());
@@ -5537,7 +5558,7 @@ bool FQuestStepGate_AWaitingQuestWaitsOutTheBlock::RunTest(const FString& Parame
 		if (!SetUp(F)) return false;
 		F.Register();
 		F.RequestActivation(TAG_StepGate_Nested);
-		if (!TestTrue(*(Case + TEXT("Nested waits for the door")), F.Nested->IsAwaitingPrerequisite())) return false;
+		if (!TestTrue(*(Case + TEXT("Nested waits for the door")), F.IsWaiting(F.Nested))) return false;
 		F.Block(TAG_StepGate_Nested);
 		if (bDoorFirst) { F.WorldState->AddFact(TAG_StepGate_DoorOpen); } else { F.ClearBlock(TAG_StepGate_Nested); }
 		TestFalse(*(Case + TEXT("Nested started with the other still in the way")), F.IsStarted(TAG_StepGate_Nested));
@@ -6985,7 +7006,7 @@ bool FQuestNodeCall_ActivationChecksItsOwnGame::RunTest(const FString& Parameter
 
 		First.RequestActivation(TAG_StepGate_Chapter);
 		TestEqual(*(Case + TEXT("Chapter, activated by the first game, is waiting on its prerequisite")),
-			First.Chapter->IsAwaitingPrerequisite(), !bOpenInFirst);
+			First.IsWaiting(First.Chapter), !bOpenInFirst);
 	}
 	return true;
 }
@@ -7019,8 +7040,8 @@ bool FQuestNodeCall_UtilityWorkIsDoneInItsOwnGame::RunTest(const FString& Parame
 }
 
 /**
- * A Quest that waited on its prerequisites and then started is no longer subscribed to them, on any game's bus. With two games sharing
- * the questline, the subscription is on the bus of the game that loaded it last, so that is where it has to be released.
+ * A Quest that waited on its prerequisites and then started is no longer woken by them, in any game. The quest manager of the game that
+ * activated it was listening on its behalf, and stops when the Quest starts.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStartedQuestStopsWaiting,
 	"SimpleQuest.NodeCall.AQuestThatStartedNoLongerWakesOnItsPrerequisites", QuestStepGateTest::Flags)
@@ -7040,11 +7061,11 @@ bool FQuestNodeCall_AStartedQuestStopsWaiting::RunTest(const FString& Parameters
 	// It waits, is Blocked, has its prerequisite met while Blocked, and starts when the block is cleared: the first game's manager asks it
 	// to look again.
 	First.RequestActivation(TAG_StepGate_Chapter);
-	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.Chapter->IsAwaitingPrerequisite())) return false;
+	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.IsWaiting(First.Chapter))) return false;
 	First.Block(TAG_StepGate_Chapter);
 	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
 	First.ClearBlock(TAG_StepGate_Chapter);
-	if (!TestFalse(TEXT("Chapter is still waiting once the block is cleared"), First.Chapter->IsAwaitingPrerequisite())) return false;
+	if (!TestFalse(TEXT("Chapter is still waiting once the block is cleared"), First.IsWaiting(First.Chapter))) return false;
 
 	// A subscription left behind hears this, and starts Chapter a second time.
 	const int32 StartsInFirst = First.StartsOf(TAG_StepGate_Chapter);
@@ -7101,7 +7122,7 @@ bool FQuestNodeCall_ARefusalIsRecordedInItsOwnGame::RunTest(const FString& Param
 	Second.Register();
 
 	First.RequestActivation(TAG_StepGate_Chapter);
-	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.Chapter->IsAwaitingPrerequisite())) return false;
+	if (!TestTrue(TEXT("Chapter is waiting on its prerequisite"), First.IsWaiting(First.Chapter))) return false;
 	TestEqual(TEXT("refused activations of Chapter on record in the first game, which asked"),
 		First.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 1);
 	TestEqual(TEXT("refused activations of Chapter on record in the second game"),
@@ -7162,6 +7183,428 @@ bool FQuestNodeCall_AnObjectiveIsRegisteredWithItsOwnGame::RunTest(const FString
 	if (!TestTrue(TEXT("Source completed in the first game, which resolved it"), First.IsCompleted(TAG_StepGate_Source))) return false;
 	TestNull(TEXT("the objective the first game lists for Source once Source is resolved"),
 		First.QuestState->GetActiveObjectiveForTag(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * A Quest that waits on its prerequisite starts in the game that activated it, when that game meets the prerequisite. That game's quest
+ * manager listens on its own bus on the Quest's behalf, and has the Quest look again in that game. The Quest used to listen itself, on the
+ * bus of the game that loaded the questline last, and started there.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AWaitingQuestStartsInItsOwnGame,
+	"SimpleQuest.NodeCall.AWaitingQuestStartsWhenTheGameThatActivatedItMeetsItsPrerequisite", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AWaitingQuestStartsInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FQuestStepGateTestAccess::Prerequisites(First.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+
+	// The second game loads the questline after the first, so it is the game each node last registered with.
+	First.Register();
+	Second.Register();
+
+	First.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("the first game, which activated Chapter, is waiting on its prerequisite"), First.IsWaiting(First.Chapter))) return false;
+	TestFalse(TEXT("the second game, which never activated Chapter, is waiting on its prerequisite"), Second.IsWaiting(First.Chapter));
+
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter has started in the second game, once the second game's door opened"), Second.StartsOf(TAG_StepGate_Chapter), 0);
+	TestEqual(TEXT("times Chapter has started in the first game, whose door is still shut"), First.StartsOf(TAG_StepGate_Chapter), 0);
+	if (!TestTrue(TEXT("the first game is still waiting on Chapter's prerequisite"), First.IsWaiting(First.Chapter))) return false;
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter has started in the first game, once its own door opened"), First.StartsOf(TAG_StepGate_Chapter), 1);
+	TestTrue(TEXT("Inner, which Chapter starts, is Live in the first game"), First.IsLive(TAG_StepGate_Inner));
+	TestEqual(TEXT("times Chapter has started in the second game after that"), Second.StartsOf(TAG_StepGate_Chapter), 0);
+	TestFalse(TEXT("the first game is waiting on Chapter's prerequisite once Chapter has started"), First.IsWaiting(First.Chapter));
+	return true;
+}
+
+/**
+ * A Prerequisite Rule keeps its fact in each game by that game's own facts. Each game's quest manager listens for what the rule checks,
+ * on its own bus, and has the rule check again in that game. The rule used to listen itself, and checked the game that loaded the
+ * questline last, whichever game the change was in.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ARuleFollowsItsOwnGame,
+	"SimpleQuest.NodeCall.APrerequisiteRuleKeepsItsFactInEachGameByThatGamesFacts", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ARuleFollowsItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	const FSaveTags MoreTags;   // FactA, which the rule keeps
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestPrereqRuleNode* Rule = nullptr;
+	First.AddUtility(TAG_StepGate_Questline, Rule);
+	FQuestStepGateTestAccess::MakeRule(Rule, TAG_StepGate_FactA).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("the first game has the rule's fact once its door is open"), First.WorldState->HasFact(TAG_StepGate_FactA));
+	TestFalse(TEXT("the second game, whose door is shut, has the rule's fact"), Second.WorldState->HasFact(TAG_StepGate_FactA));
+
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("the second game has the rule's fact once its own door is open"), Second.WorldState->HasFact(TAG_StepGate_FactA));
+
+	First.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	TestFalse(TEXT("the first game has the rule's fact once its door is shut again"), First.WorldState->HasFact(TAG_StepGate_FactA));
+	TestTrue(TEXT("the second game, whose door is still open, has the rule's fact"), Second.WorldState->HasFact(TAG_StepGate_FactA));
+	return true;
+}
+
+/**
+ * An Activation Group opens in the game that triggered it. Each game's quest manager listens for the group on its own bus, on behalf of
+ * the group's listener, and passes the activation on in that game. The listener used to listen itself, and passed every game's activation
+ * on in the game that loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AGroupOpensInItsOwnGame,
+	"SimpleQuest.NodeCall.AnActivationGroupOpensInTheGameThatTriggeredIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AGroupOpensInItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestGroupSetter* Setter = nullptr;
+	UQuestStepGateTestGroupListener* Opened = nullptr;
+	FAccess::AddEntry(First.Graph.Get(), First.AddUtility(TAG_StepGate_Questline, Setter));
+	First.AddUtility(TAG_StepGate_Questline, Opened);
+	FAccess::SetGroup(Setter, TAG_StepGate_DoorOpen);
+	FAccess::SetGroup(Opened, TAG_StepGate_DoorOpen);
+	FAccess::WireForward(Opened, TAG_StepGate_Source);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	FAccess::StartQuestline(First.Manager, First.Graph.Get());
+	TestEqual(TEXT("times Source, which the group leads to, has started in the first game, which triggered the group"),
+		First.StartsOf(TAG_StepGate_Source), 1);
+	TestEqual(TEXT("times Source has started in the second game"), Second.StartsOf(TAG_StepGate_Source), 0);
+
+	FAccess::StartQuestline(Second.Manager, Second.Graph.Get());
+	TestEqual(TEXT("times Source has started in the second game, once it triggered the group itself"), Second.StartsOf(TAG_StepGate_Source), 1);
+	TestEqual(TEXT("times Source has started in the first game after that"), First.StartsOf(TAG_StepGate_Source), 1);
+	return true;
+}
+
+namespace QuestStepGateTest
+{
+	/** What happens in a game to meet one kind of prerequisite. */
+	enum class EMetBy : uint8 { AFactAdded, SourceCompleting, SourceStarting };
+
+	/** One kind of thing a prerequisite can read: how to write it into an expression, and what a game does to meet it. */
+	struct FPrerequisiteKind
+	{
+		FString Name;
+		TFunction<void(FFixture&, FPrerequisiteExpression&)> Write;
+		TFunction<bool(FAutomationTestBase&, FFixture&)> Meet;
+		EMetBy MetBy;
+	};
+
+	/** Every kind but a fact going away, which only some listeners hear. A test that uses these covers that one itself. */
+	TArray<FPrerequisiteKind> EveryKindOfPrerequisite()
+	{
+		const auto OpenTheDoor  = [](FAutomationTestBase&, FFixture& F) { F.WorldState->AddFact(TAG_StepGate_DoorOpen); return true; };
+		const auto StartSource  = [](FAutomationTestBase& Test, FFixture& F) { return F.StartLive(Test, F.Source); };
+		const auto FinishSource = [](FAutomationTestBase& Test, FFixture& F)
+		{
+			return F.StartLive(Test, F.Source) && F.CompleteObjective(Test, F.Source);
+		};
+		using FReads = FPrerequisiteExpression;
+		return {
+			{ TEXT("a fact"),
+				[](FFixture&, FReads& Reads) { Reads.AddFactLeaf(TAG_StepGate_DoorOpen); },
+				OpenTheDoor, EMetBy::AFactAdded },
+			{ TEXT("a quest resolved with an outcome"),
+				[](FFixture&, FReads& Reads) { Reads.AddResolutionLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done); },
+				FinishSource, EMetBy::SourceCompleting },
+			{ TEXT("a quest resolved by a path"),
+				[](FFixture&, FReads& Reads) { Reads.AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName()); },
+				FinishSource, EMetBy::SourceCompleting },
+			{ TEXT("a quest resolved by a path that a replay forgets"),
+				[](FFixture& F, FReads& Reads)
+				{
+					FQuestStepGateTestAccess::SetResettable(F.Source, true);
+					Reads.AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName(), true);
+				},
+				FinishSource, EMetBy::SourceCompleting },
+			{ TEXT("an outcome any quest resolved with"),
+				[](FFixture&, FReads& Reads) { Reads.AddOutcomeLeaf(TAG_StepGate_Done); },
+				FinishSource, EMetBy::SourceCompleting },
+			{ TEXT("a quest being entered"),
+				[](FFixture&, FReads& Reads) { Reads.AddEntryLeaf(TAG_StepGate_Source.GetTagName(), FGameplayTag()); },
+				StartSource, EMetBy::SourceStarting } };
+	}
+}
+
+/**
+ * What waits on a prerequisite starts when the prerequisite is met, whatever kind of thing the prerequisite reads. The quest manager
+ * listens for each kind on behalf of each node that waits, so a Quest and a Prerequisite Gate waiting on the same thing each start once.
+ * Only a Prerequisite Gate is also woken by a fact going away.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_EveryKindOfPrerequisiteWakesWhatWaits,
+	"SimpleQuest.StepGate.WhatWaitsOnAPrerequisiteStartsOnceWhenItIsMetWhateverItReads", QuestStepGateTest::Flags)
+bool FQuestStepGate_EveryKindOfPrerequisiteWakesWhatWaits::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const FPrerequisiteKind& Kind : EveryKindOfPrerequisite())
+	{
+		const FString Case = Kind.Name + TEXT(": ");
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestGate* Gate = nullptr;
+		const FName GateKey = F.AddUtility(TAG_StepGate_Questline, Gate);
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Chapter);
+		FAccess::AddEntry(F.Graph.Get(), GateKey);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FAccess::WireForward(Gate, TAG_StepGate_Gated);
+		Kind.Write(F, FAccess::Prerequisites(F.Chapter));
+		Kind.Write(F, FAccess::Prerequisites(Gate));
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestTrue(*(Case + TEXT("Chapter waits on it")), F.IsWaiting(F.Chapter))) return false;
+		if (!TestTrue(*(Case + TEXT("the gate waits on it")), F.IsWaiting(Gate))) return false;
+
+		if (!Kind.Meet(*this, F)) return false;
+		TestEqual(*(Case + TEXT("times Chapter has started once it is met")), F.StartsOf(TAG_StepGate_Chapter), 1);
+		TestTrue(*(Case + TEXT("Inner, which Chapter starts, is Live")), F.IsLive(TAG_StepGate_Inner));
+		TestEqual(*(Case + TEXT("times Gated, which the gate leads to, has started")), F.StartsOf(TAG_StepGate_Gated), 1);
+		TestFalse(*(Case + TEXT("Chapter still waits on it")), F.IsWaiting(F.Chapter));
+		TestFalse(*(Case + TEXT("the gate still waits on it")), F.IsWaiting(Gate));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestGate* Gate = nullptr;
+		FAccess::AddEntry(F.Graph.Get(), F.AddUtility(TAG_StepGate_Questline, Gate));
+		FAccess::WireForward(Gate, TAG_StepGate_Gated);
+		FPrerequisiteExpression& Reads = FAccess::Prerequisites(Gate);
+		const int32 NotIndex = Reads.AddNot();
+		Reads.AddCombinatorChild(NotIndex, Reads.AddFactLeaf(TAG_StepGate_DoorOpen));
+		Reads.RootIndex = NotIndex;
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestTrue(TEXT("a fact going away: the gate waits while the door is open"), F.IsWaiting(Gate))) return false;
+
+		F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+		TestEqual(TEXT("a fact going away: times Gated, which the gate leads to, has started"), F.StartsOf(TAG_StepGate_Gated), 1);
+		TestFalse(TEXT("a fact going away: the gate still waits"), F.IsWaiting(Gate));
+	}
+	return true;
+}
+
+/**
+ * A Prerequisite Rule keeps its fact for as long as what it checks is met, whatever kind of thing that reads. The quest manager listens
+ * for each kind on the rule's behalf from the time the questline is registered. A rule hears a fact going away too: that is what takes
+ * its own fact away again, and what meets a rule that checks for a fact being absent.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ARuleFollowsEveryKindOfPrerequisite,
+	"SimpleQuest.StepGate.APrerequisiteRuleKeepsItsFactWhileWhatItChecksIsMet", QuestStepGateTest::Flags)
+bool FQuestStepGate_ARuleFollowsEveryKindOfPrerequisite::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const FPrerequisiteKind& Kind : EveryKindOfPrerequisite())
+	{
+		const FString Case = Kind.Name + TEXT(": ");
+		const FSaveTags MoreTags;   // FactA, which the rule keeps
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestPrereqRuleNode* Rule = nullptr;
+		F.AddUtility(TAG_StepGate_Questline, Rule);
+		Kind.Write(F, FAccess::MakeRule(Rule, TAG_StepGate_FactA));
+		F.Register();
+		if (!TestFalse(*(Case + TEXT("the game has the rule's fact before what the rule checks is met")), F.WorldState->HasFact(TAG_StepGate_FactA)))
+		{
+			return false;
+		}
+
+		if (!Kind.Meet(*this, F)) return false;
+		TestTrue(*(Case + TEXT("the game has the rule's fact once what the rule checks is met")), F.WorldState->HasFact(TAG_StepGate_FactA));
+	}
+	for (const bool bAbsent : { false, true })
+	{
+		const FString Case = bAbsent ? TEXT("a rule that checks a fact is absent: ") : TEXT("a rule that checks a fact: ");
+		const FSaveTags MoreTags;
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestPrereqRuleNode* Rule = nullptr;
+		F.AddUtility(TAG_StepGate_Questline, Rule);
+		FPrerequisiteExpression& Checks = FAccess::MakeRule(Rule, TAG_StepGate_FactA);
+		const int32 DoorIndex = Checks.AddFactLeaf(TAG_StepGate_DoorOpen);
+		if (bAbsent)
+		{
+			const int32 NotIndex = Checks.AddNot();
+			Checks.AddCombinatorChild(NotIndex, DoorIndex);
+			Checks.RootIndex = NotIndex;
+		}
+		F.Register();
+		TestEqual(*(Case + TEXT("the game has the rule's fact while the door is shut")), F.WorldState->HasFact(TAG_StepGate_FactA), bAbsent);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestEqual(*(Case + TEXT("the game has the rule's fact once the door is open")), F.WorldState->HasFact(TAG_StepGate_FactA), !bAbsent);
+		F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+		TestEqual(*(Case + TEXT("the game has the rule's fact once the door is shut again")), F.WorldState->HasFact(TAG_StepGate_FactA), bAbsent);
+	}
+	return true;
+}
+
+/**
+ * A subscriber that hears a fact first can end the run of a Quest that was waiting on that fact. The bus goes on to call everything that
+ * was listening when the fact was added, so the quest manager is still told, and it checks the Quest is still waiting before it has the
+ * Quest look again.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AWaitThatEndedDuringTheEventStartsNothing,
+	"SimpleQuest.StepGate.AQuestWhoseRunEndedAsItsPrerequisiteWasMetDoesNotStart", QuestStepGateTest::Flags)
+bool FQuestStepGate_AWaitThatEndedDuringTheEventStartsNothing::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Chapter);
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+
+	// This subscribes before Chapter starts waiting, so it hears the door open first.
+	bool bEnded = false;
+	F.Signals->SubscribeMessage<FWorldStateFactAddedEvent>(TAG_StepGate_DoorOpen, F.Listener.Get(), &UQuestStepGateTestListener::OnFactAdded,
+		FSignalRoutingDefaults::ExactOnly);
+	F.Listener->WhateverHappens = [&F, &bEnded](const FString& What)
+	{
+		if (bEnded) return;
+		bEnded = true;
+		FAccess::EndQuestlineRun(F.Manager, F.Graph.Get());
+	};
+	FAccess::StartQuestline(F.Manager, F.Graph.Get());
+	if (!TestTrue(TEXT("Chapter waits on its prerequisite"), F.IsWaiting(F.Chapter))) return false;
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("the questline's run was ended as the door opened"), bEnded)) return false;
+	TestFalse(TEXT("Chapter still waits on its prerequisite after its run ended"), F.IsWaiting(F.Chapter));
+	TestEqual(TEXT("times Chapter has started"), F.StartsOf(TAG_StepGate_Chapter), 0);
+	TestFalse(TEXT("Chapter started"), F.IsStarted(TAG_StepGate_Chapter));
+	TestFalse(TEXT("Inner, which Chapter starts, is Live"), F.IsLive(TAG_StepGate_Inner));
+	return true;
+}
+
+/**
+ * A Prerequisite Gate passes one event on once. A Step's completion can reach a waiting gate twice: it meets the gate's prerequisite, so
+ * the quest manager, which was listening for that, wakes the gate, and then the Step's own wire activates the gate as well. The manager
+ * tells the gate which event woke it, and the wire brings the same event, so the gate lets the second one go by.
+ *
+ * Two kinds of prerequisite are left out. A plain fact has no event behind it. And ENTRY RECORDED, which is what announces a quest
+ * being entered, does not yet say which event entered the quest, so a gate that waits on that cannot tell the two apart.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AWokenGatePassesOneEventOnOnce,
+	"SimpleQuest.StepGate.AGateWokenByAnEventPassesItOnOnceWhenAWireBringsItToo", QuestStepGateTest::Flags)
+bool FQuestStepGate_AWokenGatePassesOneEventOnOnce::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const FPrerequisiteKind& Kind : EveryKindOfPrerequisite())
+	{
+		if (Kind.MetBy != EMetBy::SourceCompleting) continue;
+		const FString Case = Kind.Name + TEXT(": ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestGate* Gate = nullptr;
+		UQuestStepGateTestUtility* Counter = nullptr;
+		const FName GateKey = F.AddUtility(TAG_StepGate_Questline, Gate);
+		FAccess::AddEntry(F.Graph.Get(), GateKey);
+		FAccess::WireForward(Gate, F.AddUtility(TAG_StepGate_Questline, Counter));
+		Kind.Write(F, FAccess::Prerequisites(Gate));
+
+		// Source's completion is the event: it meets the gate's prerequisite, and Source's own wire leads to the gate. A compiled Step
+		// has an authored ID, which its events are known by.
+		FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());
+		FAccess::WireOutcome(F.Source, TAG_StepGate_Done, GateKey);
+
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestTrue(*(Case + TEXT("the gate waits on it")), F.IsWaiting(Gate))) return false;
+		if (!Kind.Meet(*this, F)) return false;
+		TestEqual(*(Case + TEXT("times the gate passed Source's completion on")), Counter->TimesActivated, 1);
+		TestFalse(*(Case + TEXT("the gate still waits on it")), F.IsWaiting(Gate));
+	}
+	return true;
+}
+
+/**
+ * The quest manager holds one set of subscriptions for a node, however often it is asked to listen for it. A Quest activated again while
+ * it waits has the manager listen again, and what the manager was listening to before is released, not left on the bus. The same goes
+ * for a Prerequisite Rule and an Activation Group listener, if one were ever registered twice.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ListeningAgainReplacesWhatWasListenedTo,
+	"SimpleQuest.StepGate.TheManagerListensOnceForANodeHoweverOftenItIsAsked", QuestStepGateTest::Flags)
+bool FQuestStepGate_ListeningAgainReplacesWhatWasListenedTo::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	const FSaveTags MoreTags;   // FactA, which the rule keeps, FactB, which it checks, and Group
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestPrereqRuleNode* Rule = nullptr;
+	UQuestStepGateTestGroupListener* Listener = nullptr;
+	F.AddUtility(TAG_StepGate_Questline, Rule);
+	F.AddUtility(TAG_StepGate_Questline, Listener);
+	FAccess::MakeRule(Rule, TAG_StepGate_FactA).AddFactLeaf(TAG_StepGate_FactB);
+	FAccess::SetGroup(Listener, TAG_StepGate_Group);
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+
+	// Each is asked for twice. A Quest activated again while it waits asks again by itself.
+	F.RequestActivation(TAG_StepGate_Chapter);
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter waits on its prerequisite"), F.IsWaiting(F.Chapter))) return false;
+	FAccess::ListenAgain(F.Manager, Rule);
+	FAccess::ListenAgain(F.Manager, Listener);
+
+	// Taking the manager off a channel says how many subscriptions it had there, so these come last.
+	TestEqual(TEXT("subscriptions the manager holds for Chapter: the door opening"),
+		F.Signals->UnsubscribeFromChannel(TAG_StepGate_DoorOpen, F.Manager), 1);
+	TestEqual(TEXT("subscriptions the manager holds for the rule: what it checks being added, and being removed"),
+		F.Signals->UnsubscribeFromChannel(TAG_StepGate_FactB, F.Manager), 2);
+	TestEqual(TEXT("subscriptions the manager holds for the group listener"),
+		F.Signals->UnsubscribeFromChannel(TAG_StepGate_Group, F.Manager), 1);
+	return true;
+}
+
+/**
+ * A node counts as waiting only while there is something to listen to on its behalf. A prerequisite whose one tag is not a registered
+ * tag, as when the tag was deleted from the project, is never met and reads nothing that can change. The Quest that has it does not
+ * start, and does not count as waiting either.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_NothingToListenForIsNotWaiting,
+	"SimpleQuest.StepGate.AQuestWhosePrerequisiteReadsNothingThatCanChangeIsNotWaiting", QuestStepGateTest::Flags)
+bool FQuestStepGate_NothingToListenForIsNotWaiting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::Prerequisites(F.Chapter).AddFactLeaf(FGameplayTag());
+	F.Register();
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	TestEqual(TEXT("times Chapter has started"), F.StartsOf(TAG_StepGate_Chapter), 0);
+	TestFalse(TEXT("Chapter counts as waiting on its prerequisite"), F.IsWaiting(F.Chapter));
 	return true;
 }
 

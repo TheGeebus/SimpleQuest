@@ -7,17 +7,18 @@
 #include "Quests/QuestNodeBase.h"
 #include "QuestPrereqRuleNode.generated.h"
 
-struct FWorldStateFactAddedEvent;
-struct FWorldStateFactRemovedEvent;
-struct FQuestResolutionRecordedEvent;
-struct FQuestEntryRecordedEvent;
-
 
 UCLASS()
 class SIMPLEQUEST_API UQuestPrereqRuleNode : public UQuestNodeBase
 {
 	GENERATED_BODY()
 	friend class FQuestlineGraphCompiler;
+
+	/** Has the rule check again when something it reads changes in the manager's game. */
+	friend class UQuestManagerSubsystem;
+
+	/** Test-only: the step-gate tests write the compiled fields the compiler would, to build a rule in code. */
+	friend class FQuestStepGateTestAccess;
 
 public:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
@@ -32,7 +33,6 @@ public:
 
 protected:
 	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) override;
-	virtual void ResetTransientState() override;
 
 	/** A rule is a standing claim about the present; a snapshot just replaced the present wholesale, so re-check it. */
 	virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) override { TryPublishRule(Call); }
@@ -44,15 +44,10 @@ private:
 	/** The compiled prereq expression tree. Publishes GroupTag when it evaluates true against WorldState. */
 	UPROPERTY() FPrerequisiteExpression Expression;
 
-	/** Per-leaf-channel subscription handles for re-evaluation on leaf events. Keyed by FactTag for fact leaves
-		and by LeafQuestTag for Resolution / Entry leaves. Each channel's value carries a per-event-type slot
-		record so a channel hit by multiple leaf kinds (e.g. a Resolution and an Entry leaf on the same source
-		quest) keeps each subscription independent. */
-	TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles> SubscriptionHandles;
-
-	void OnLeafFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event);
-	void OnLeafFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
-	void OnLeafResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);
-	void OnLeafEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event);
+	/**
+	 * Writes GroupTag in the call's game if Expression is met there and takes it away if not. The quest manager of each game that
+	 * registered this rule calls it when the questline is registered, and again whenever something Expression reads changes in
+	 * that game.
+	 */
 	void TryPublishRule(const FQuestNodeCall& Call);
 };

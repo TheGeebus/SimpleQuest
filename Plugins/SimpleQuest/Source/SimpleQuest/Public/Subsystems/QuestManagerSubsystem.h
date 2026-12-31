@@ -29,6 +29,7 @@
 struct FQuestGiveBlockedEvent;
 struct FQuestProgressRefusedEvent;
 struct FQuestGraphResolution;
+struct FQuestActivationGroupTriggeredEvent;
 struct FQuestActivationRequestEvent;
 struct FQuestBlockRequestEvent;
 struct FQuestBoundaryCompletion;
@@ -56,8 +57,10 @@ enum class EQuestActivationProvenance : uint8;
 enum class EQuestProgressRequest : uint8;
 enum class EQuestStateLeaf : uint8;
 
+class UActivationGroupListenerNode;
 class UQuestlineGraph;
 class UQuestNodeBase;
+class UQuestPrereqRuleNode;
 class UQuestRewardBase;
 class UQuestStateSubsystem;
 class UQuestStep;
@@ -135,11 +138,17 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	/** Step-gate tests. Registers a questline built in code and reads the held completions to check what holds them. */
 	friend class FQuestStepGateTestAccess;
 
-	/** Deferred activations ask whether a hold applies before going live, and utility nodes do their work through the to-do list. */
+	/**
+	 * Deferred activations ask whether a hold applies before going live and have the manager listen for their prerequisite, and utility
+	 * nodes do their work through the to-do list.
+	 */
 	friend class UQuestNodeBase;
 
-	/** These put work of their own on the to-do list. */
+	/** These have the manager listen to the bus on their behalf. */
 	friend class UActivationGroupListenerNode;
+	friend class UQuestPrereqRuleNode;
+
+	/** These put work of their own on the to-do list. */
 	friend class UCountingQuestObjective;
 	friend class UQuestRewardNode;
 	friend class UQuestStep;
@@ -1126,6 +1135,69 @@ private:
 	 */
 	void WarmReachableGraphs(UQuestlineGraph* Graph);
 	
+
+	/*------------------------------------------------------------------------------------------------------------------
+	 * Listening on behalf of nodes
+	 *
+	 * A compiled node is shared by every game that has its questline loaded, so a node that subscribed to the bus itself could only
+	 * ever hear one of them. Each game's manager subscribes on its own bus instead and binds the node to the subscription, so one
+	 * manager listens for all of its nodes and every call says which node it is for. Every node bound here is in
+	 * LoadedNodeInstances, which keeps it alive for as long as this manager is.
+	 *----------------------------------------------------------------------------------------------------------------*/
+
+	/** What this game listens to for each node that waits on its prerequisite before it starts. A node waits while it is in here. */
+	TMap<UQuestNodeBase*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteWaitHandles;
+
+	/** What this game listens to for each Prerequisite Rule, from the time the rule's questline is registered. */
+	TMap<UQuestPrereqRuleNode*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteRuleHandles;
+
+	struct FActivationGroupListening
+	{
+		FGameplayTag GroupTag;
+		FDelegateHandle Handle;
+	};
+
+	/** This game's subscription to the group of each Activation Group listener, from the time its questline is registered. */
+	TMap<UActivationGroupListenerNode*, FActivationGroupListening> ActivationGroupListening;
+
+	/**
+	 * Listens for everything Node's prerequisite reads, in place of whatever it was listening to for Node, and calls Node's
+	 * TryActivateDeferred when any of it changes. It hears a fact being removed only if bAlsoWhenAFactIsRemoved, which is what meets
+	 * NOT(fact). UQuestNodeBase::DeferActivation asks for this.
+	 */
+	void ListenForPrerequisite(UQuestNodeBase* Node, bool bAlsoWhenAFactIsRemoved);
+
+	/** Stops listening for Node's prerequisite. Returns how many channels it was listening on: zero if this game wasn't waiting on Node. */
+	int32 StopListeningForPrerequisite(UQuestNodeBase* Node);
+
+	/**
+	 * True while this game waits on Node's prerequisite before it starts Node. Reliable for content AND utility nodes: a Prerequisite
+	 * Gate waits with an invalid contextual tag, so this - not the tag - is what a save goes by to find a node it must arm again on load.
+	 */
+	bool IsAwaitingPrerequisite(const UQuestNodeBase* Node) const;
+
+	void OnAwaitedFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestNodeBase* Node);
+	void OnAwaitedFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestNodeBase* Node);
+	void OnAwaitedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestNodeBase* Node);
+	void OnAwaitedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestNodeBase* Node);
+
+	/**
+	 * Listens for everything Checks reads, for as long as this manager lives, and has Rule check again in this game when any of it
+	 * changes. It hears a fact being removed as well as added. UQuestPrereqRuleNode::OnRegisteredWithManager asks for this.
+	 */
+	void ListenForRule(UQuestPrereqRuleNode* Rule, const FPrerequisiteExpression& Checks);
+	void OnRuleFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestPrereqRuleNode* Rule);
+	void OnRuleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestPrereqRuleNode* Rule);
+	void OnRuleResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestPrereqRuleNode* Rule);
+	void OnRuleEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestPrereqRuleNode* Rule);
+
+	/**
+	 * Listens for GroupTag being triggered in this game, for as long as this manager lives, and passes each activation on to what
+	 * Listener leads to. UActivationGroupListenerNode::OnRegisteredWithManager asks for this.
+	 */
+	void ListenForActivationGroup(UActivationGroupListenerNode* Listener, FGameplayTag GroupTag);
+	void OnActivationGroupTriggered(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event, UActivationGroupListenerNode* Listener);
+
 
 	/*------------------------------------------------------------------------------------------------------------------
 	 * Deferred Completion

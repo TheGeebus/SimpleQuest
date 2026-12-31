@@ -1185,7 +1185,7 @@ bool UQuestManagerSubsystem::DoUnblock(const FQuestToDo& Item)
 		}
 		// A Quest whose prerequisites were met while it was Blocked starts now.
 		UQuestNodeBase* Node = LoadedNodeInstances.FindRef(Target.GetTagName());
-		if (Node && Node->IsAwaitingPrerequisite()) Node->TryActivateDeferred(MakeNodeCall());
+		if (Node && IsAwaitingPrerequisite(Node)) Node->TryActivateDeferred(MakeNodeCall());
 		return true;
 	}
 
@@ -1358,7 +1358,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	if (!Tag.IsValid()) return State;
 
 	const bool bOffered = FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag);
-	if (Quest && Node->IsAwaitingPrerequisite()) State.Arrivals = Quest->PendingEntryActivations;
+	if (Quest && IsAwaitingPrerequisite(Node)) State.Arrivals = Quest->PendingEntryActivations;
 	else if (bOffered) State.Arrivals.Add(Node->PendingActivationContext);
 	if (bOffered) State.OfferedTag = Tag;
 
@@ -1453,7 +1453,7 @@ bool UQuestManagerSubsystem::FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FNa
 void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Since)
 {
 	const FGameplayTag Tag = Node->GetContextualTag();
-	if (!Node->IsAwaitingPrerequisite())
+	if (!IsAwaitingPrerequisite(Node))
 	{
 		// The asset can have lost these prerequisites since the save was made.
 		if (Node->PrerequisiteExpression.IsAlways() && !EndedSince(Since, Node, Tag) && !FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag)) Node->Activate(MakeNodeCall(), Tag);

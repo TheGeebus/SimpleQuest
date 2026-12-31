@@ -7,20 +7,18 @@
 #include "Quests/QuestNodeBase.h"
 #include "ActivationGroupListenerNode.generated.h"
 
-struct FQuestActivationGroupTriggeredEvent;
-
 /**
  * Runtime instance for the editor "Activation Group: Exit" node - the LISTENER half of a group portal pair.
- * Subscribes at instance lifetime (via OnRegisteredWithManager) to the GroupTag signal channel, listening for
- * FQuestActivationGroupTriggeredEvent published by every UActivationGroupSetterNode sharing the same group tag.
- * On signal received, stamps the payload's ForwardParams + OriginChain onto own PendingActivationContext and
- * calls ForwardActivation() to fire BoundaryCompletionsOnForward + activate NextNodesOnForward downstream.
+ * The quest manager of each game that registers it listens on that game's bus for the GroupTag signal channel, on
+ * this node's behalf, for the FQuestActivationGroupTriggeredEvent published by every UActivationGroupSetterNode
+ * sharing the same group tag. On signal received, the manager puts the payload's ForwardParams + OriginChain on its
+ * to-do list for this node, which fires BoundaryCompletionsOnForward + activates NextNodesOnForward downstream.
  *
- * Subscription persists for the full instance lifetime regardless of containing wrapper's Live state - the
- * always-armed semantic supports cross-graph signaling and listeners-inside-inactive-wrappers cleanly.
+ * The manager listens from registration on, regardless of the containing wrapper's Live state - the always-armed
+ * semantic supports cross-graph signaling and listeners-inside-inactive-wrappers cleanly.
  *
  * Editor naming follows graph-flow direction (signal exiting the group portal into local graph); runtime
- * naming follows functional role (this class subscribes to the group's signal).
+ * naming follows functional role (the group's signal is listened for on behalf of this class).
  */
 UCLASS()
 class SIMPLEQUEST_API UActivationGroupListenerNode : public UQuestNodeBase
@@ -28,18 +26,11 @@ class SIMPLEQUEST_API UActivationGroupListenerNode : public UQuestNodeBase
 	GENERATED_BODY()
 
 	friend class FQuestlineGraphCompiler;
-	
+
 protected:
 	UPROPERTY(EditDefaultsOnly)
 	FGameplayTag GroupTag;
 
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) override;
-	virtual void ResetTransientState() override;
-	virtual void BeginDestroy() override;
-
-private:
-	FDelegateHandle SignalSubscriptionHandle;
-
-	void OnGroupSignalReceived(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event);
 };

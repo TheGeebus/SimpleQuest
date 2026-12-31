@@ -224,8 +224,8 @@ protected:
     
     /**
      * Called by the manager when this node is deactivated while in the Live state. Override in subclasses to destroy
-     * any running objectives and cancel subscriptions specific to the running lifecycle. Default implementation cancels
-     * deferred prereq subscriptions. Always call Super::DeactivateInternal.
+     * any running objectives and cancel subscriptions specific to the running lifecycle. The default implementation cancels
+     * a wait on its prerequisite. Always call Super::DeactivateInternal.
      */
     virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
 
@@ -264,9 +264,10 @@ protected:
     virtual void ResetTransientState();
     
     /**
-     * Cancels a prerequisite-deferred activation this node is armed on. Keys on IsAwaitingPrerequisite, never on the
-     * contextual tag: a utility node such as a Prerequisite Gate defers with an invalid one, so a tag check leaves it
-     * subscribed with nothing able to disarm it. Returns true when there was something to cancel.
+     * Cancels a prerequisite-deferred activation this node is armed on, in the call's game. Goes by whether that game's quest
+     * manager is listening for this node, never by the contextual tag: a utility node such as a Prerequisite Gate defers with an
+     * invalid one, so a tag check leaves it listened for with nothing able to disarm it. Returns true when there was something to
+     * cancel.
      */
     bool CancelDeferredActivation(const FQuestNodeCall& Call);
 
@@ -494,12 +495,16 @@ protected:
     TWeakObjectPtr<UGameInstance> CachedGameInstance;
 
     /**
-     * The call for an entry the manager does not make: a subscription on the bus, an objective's delegate, or a timer. Those
-     * arrive with nothing but the game this node remembered when it was registered. Each use marks an entry still to move behind the
-     * manager, and this goes when the last of them does.
+     * The call for an entry the manager does not make: an objective's delegate or a timer. Those arrive with nothing but the game
+     * this node remembered when it was registered. Each use marks an entry still to move behind the manager, and this goes when the
+     * last of them does.
      */
     FQuestNodeCall CallFromCachedGame() const { return FQuestNodeCall(CachedGameInstance.Get()); }
     
+    /**
+     * Waits for this node's prerequisite in the call's game. That game's quest manager listens on its own bus on this node's behalf,
+     * and calls TryActivateDeferred whenever something the prerequisite reads changes there.
+     */
     void DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
 
     /**
@@ -537,22 +542,21 @@ private:
     /** Stores the contextual tag while waiting for prerequisites to clear */
     FGameplayTag DeferredContextualTag;
 
-    /** Per-leaf-channel subscription handles; cleared when prerequisites are satisfied */
-    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles> PrereqSubscriptionHandles;
-
     /**
      * Cascade event ID associated with the most recent wake-up of this node - either a cascade arrival
-     * (stamped via PendingActivationContext.IncomingParams.OriginatingEventID) or a prereq-subscription wake-up
-     * (from the triggering FQuestResolutionRecordedEvent / FQuestEntryRecordedEvent payload).
+     * (stamped via PendingActivationContext.IncomingParams.OriginatingEventID) or a wake-up by the quest manager, which was
+     * listening for this node's prerequisite (from the triggering FQuestResolutionRecordedEvent / FQuestEntryRecordedEvent
+     * payload, or looked up for the path fact that a fact event added).
      * Read by subclasses with per-event-ID deduplication logic (UPrereqGateNode); invalid when the wake-up was
      * not cascade-driven (raw Fact event with no OriginatingEventID plumbed).
      */
     FOriginatingEventID LastIncomingEventID;
 
-    void OnPrereqFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event);
-    void OnPrereqFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event);
-    void OnPrereqResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event);
-    void OnPrereqEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event);
+    /**
+     * Starts this node in the call's game if its prerequisite is met there now and it isn't Blocked, and leaves it waiting if not.
+     * The call's quest manager calls this when something the prerequisite reads changes in its game, when a hold on one of the
+     * prerequisite's sources is released, and when a block on this node is cleared.
+     */
     void TryActivateDeferred(const FQuestNodeCall& Call);
 
     /**
@@ -578,13 +582,6 @@ private:
     int32 RunEndedAt = 0;
 
 public:
-    /**
-     * True while this node is prereq-deferred - armed on its prerequisite leaves, waiting to activate. Reliable across
-     * content AND utility nodes: a Prereq Gate defers with an invalid contextual tag, so this - not DeferredContextualTag -
-     * is the signal save/load uses to detect a node that must be re-armed on load.
-     */
-    bool IsAwaitingPrerequisite() const { return PrereqSubscriptionHandles.Num() > 0; }
-    
     /**
      * Current evaluation of this node's prerequisite expression, with per-leaf detail. A pure read: it evaluates against the
      * subsystems it is handed and caches nothing, so a caller sees present truth rather than the last value some other path

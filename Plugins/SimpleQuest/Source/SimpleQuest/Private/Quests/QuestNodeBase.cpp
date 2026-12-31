@@ -4,11 +4,8 @@
 #include "Quests/QuestNodeBase.h"
 #include "GameplayTagsManager.h"
 #include "SimpleQuestLog.h"
-#include "Quests/Types/PrereqLeafSubscription.h"
 #include "Subsystems/WorldStateSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
-#include "Events/QuestResolutionRecordedEvent.h"
-#include "Events/QuestEntryRecordedEvent.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Utilities/QuestLifecycleQuery.h"
 
@@ -70,7 +67,7 @@ void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag I
 
 void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-    // Cancel any deferred prereq subscriptions that are still live
+    // If it was still waiting on its prerequisite, it stops waiting.
     CancelDeferredActivation(Call);
 }
 
@@ -97,9 +94,6 @@ void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pie
 
 void UQuestNodeBase::ResetTransientState()
 {
-    // Handles reference a SignalSubsystem from the previous PIE session - now dead. Clearing the map without
-    // unsubscribing is safe: the owning subsystem is gone, there's nothing left to unsubscribe from.
-    PrereqSubscriptionHandles.Reset();
     DeferredContextualTag = FGameplayTag::EmptyTag;
     bWasGiverGated = false;
     bBypassPrerequisitesOnce = false;
@@ -114,11 +108,11 @@ void UQuestNodeBase::ResetTransientState()
 bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
 {
     DeferredContextualTag = FGameplayTag::EmptyTag;
-    if (!IsAwaitingPrerequisite()) return false;
 
-    const int32 Channels = PrereqSubscriptionHandles.Num();
-    USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
-    FPrereqLeafSubscription::UnsubscribeAll(Signals, PrereqSubscriptionHandles);
+    // Zero channels means the call's game wasn't waiting on this node.
+    UQuestManagerSubsystem* Manager = Call.GetManager();
+    const int32 Channels = Manager ? Manager->StopListeningForPrerequisite(this) : 0;
+    if (Channels == 0) return false;
 
     UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::CancelDeferredActivation : '%s' disarmed - released %d prerequisite channel(s)"),
         GetContextualTag().IsValid() ? *GetContextualTag().ToString() : *GetName(),
@@ -141,102 +135,13 @@ void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
 
 void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-    // *** THESE SUBSCRIPTIONS ARE STILL ON THE REMEMBERED GAME'S BUS, NOT THE CALL'S. *** FPrereqLeafSubscription finds the bus through
-    // GetWorld(), so every release of the handles asks the remembered game too: here, CancelDeferredActivation, and TryActivateDeferred.
-    // A handle released on another game's bus is not released, and the subscription it names is left behind. The call's bus takes over
-    // when the manager makes these subscriptions.
-    // Cancel any prior deferred subscriptions before re-subscribing. Re-defer means "the cascade is asking us to
-    // wait on prereqs again - latest takes precedence." Without this, the subscribe helper's MergeSlot overwrites
-    // tracked handles in PrereqSubscriptionHandles with the new ones, orphaning the originals (still firing in the
-    // SignalSubsystem, no longer tracked here, can't be cleaned up via UnsubscribeAll). The orphan would call
-    // OnPrereq*Handler on future fact events, hitting TryActivateDeferred with a cleared DeferredContextualTag and
-    // producing a spurious ActivateInternal(EmptyTag) → spurious Forward. Mirrors DeactivateInternal's cleanup idiom.
-    USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
-    FPrereqLeafSubscription::UnsubscribeAll(Signals, PrereqSubscriptionHandles);
-
+    // The call's quest manager listens on its own bus on this node's behalf, and calls TryActivateDeferred whenever something the
+    // prerequisite reads changes in its game. Asking again replaces whatever it was listening to for this node: a re-defer means "the
+    // cascade is asking us to wait on prereqs again - latest takes precedence."
+    //
+    // A Prerequisite Gate has it hear a fact being removed too, so NOT(Fact) wakes when the fact goes away.
     DeferredContextualTag = InContextualTag;
-    if (UseSymmetricPrereqSubscription())
-    {
-        // Symmetric path: Fact leaves get the Removed handler too, so NOT(Fact) wakes when the fact is removed.
-        // Path / Resolution / Entry / Outcome leaves are append-only by registry shape - no corresponding "removed"
-        // channel exists for them, so the symmetric overload degenerates to monotonic for those leaf kinds.
-        FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
-            PrerequisiteExpression,
-            this,
-            &UQuestNodeBase::OnPrereqFactAdded,
-            &UQuestNodeBase::OnPrereqFactRemoved,
-            &UQuestNodeBase::OnPrereqResolutionRecorded,
-            &UQuestNodeBase::OnPrereqEntryRecorded,
-            PrereqSubscriptionHandles);
-    }
-    else
-    {
-        FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
-            PrerequisiteExpression,
-            this,
-            &UQuestNodeBase::OnPrereqFactAdded,
-            &UQuestNodeBase::OnPrereqResolutionRecorded,
-            &UQuestNodeBase::OnPrereqEntryRecorded,
-            PrereqSubscriptionHandles);
-    }
-}
-
-void UQuestNodeBase::OnPrereqFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event)
-{
-    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnPrereqFactAdded: subscriber='%s' wokeOnChannel='%s' eventFactTag='%s'"),
-    DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
-    *Channel.ToString(),
-    *Event.StateTag.ToString());
-
-    // A WorldState fact-added event carries no quest event identity, so recover the identity of the resolution that
-    // wrote this prerequisite's mirror fact from the quest state registry. The resolution and entry wake-paths take
-    // this identity directly from their events; the fact wake-path is the only one that must look it up. Without it,
-    // a Prerequisite Gate woken by this fact fires under a stale identity and fails to recognize the same resolution
-    // arriving through its direct Enter wire, resolving its wrapper twice for a single completion.
-    if (CachedGameInstance.IsValid())
-    {
-        if (UQuestStateSubsystem* StateSubsystem = CachedGameInstance->GetSubsystem<UQuestStateSubsystem>())
-        {
-            const FOriginatingEventID FactEventID = StateSubsystem->GetPathFactWriteEventID(Event.StateTag);
-            if (FactEventID.IsValid())
-            {
-                LastIncomingEventID = FactEventID;
-            }
-        }
-    }
-
-    TryActivateDeferred(CallFromCachedGame());
-}
-
-void UQuestNodeBase::OnPrereqFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event)
-{
-    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnPrereqFactRemoved: subscriber='%s' wokeOnChannel='%s' eventFactTag='%s'"),
-    DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
-    *Channel.ToString(),
-    *Event.StateTag.ToString());
-    TryActivateDeferred(CallFromCachedGame());
-}
-
-void UQuestNodeBase::OnPrereqResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event)
-{
-    LastIncomingEventID = Event.OriginatingEventID;
-    UE_LOG(LogSimpleQuestActivation, Verbose,
-        TEXT("OnPrereqResolutionRecorded: subscriber='%s' wokeOnChannel='%s' eventQuestTag='%s' eventGuid=%s"),
-        DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
-        *Channel.ToString(),
-        *Event.GetQuestTag().ToString(),
-        Event.OriginatingEventID.IsValid() ? *Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short) : TEXT("(invalid)"));
-    TryActivateDeferred(CallFromCachedGame());
-}
-
-void UQuestNodeBase::OnPrereqEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event)
-{
-    LastIncomingEventID = Event.OriginatingEventID;
-    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnPrereqEntryRecorded: subscriber='%s' wokeOnChannel='%s' eventQuestTag='%s'"),
-        DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
-        *Channel.ToString(),
-        *Event.GetQuestTag().ToString());
-    TryActivateDeferred(CallFromCachedGame());
+    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenForPrerequisite(this, UseSymmetricPrereqSubscription());
 }
 
 void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
@@ -252,10 +157,9 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
     const auto IsSourceHeld = [Manager](FGameplayTag Source) { return Manager && Manager->IsQuestAdvancementHeld(Source); };
     const bool bSatisfied = PrerequisiteExpression.EvaluateWithHolds(WorldState, StateSubsystem, IsSourceHeld) == EPrereqTriState::Satisfied;
     UE_LOG(LogSimpleQuestActivation, Verbose,
-        TEXT("TryActivateDeferred: subscriber='%s' expression %s - handles=%d"),
+        TEXT("TryActivateDeferred: subscriber='%s' expression %s"),
         DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
-        bSatisfied ? TEXT("SATISFIED, will activate") : TEXT("UNSATISFIED, staying deferred"),
-        PrereqSubscriptionHandles.Num());
+        bSatisfied ? TEXT("SATISFIED, will activate") : TEXT("UNSATISFIED, staying deferred"));
 
     if (!bSatisfied)
     {
@@ -272,9 +176,8 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
         return;
     }
 
-    // Released on the bus they were made on. See DeferActivation.
-    USignalSubsystem* Signals = CachedGameInstance.IsValid() ? CachedGameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
-    FPrereqLeafSubscription::UnsubscribeAll(Signals, PrereqSubscriptionHandles);
+    // The manager stops listening before the node starts, so nothing that starting it changes can wake it a second time.
+    if (Manager) Manager->StopListeningForPrerequisite(this);
 
     const FGameplayTag TagToActivate = DeferredContextualTag;
     DeferredContextualTag = FGameplayTag::EmptyTag;

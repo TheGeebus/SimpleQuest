@@ -14,6 +14,7 @@
 #include "Events/QuestEnabledEvent.h"
 #include "Events/QuestDeactivatedEvent.h"
 #include "Events/QuestActivatedEvent.h"
+#include "Events/QuestActivationGroupTriggeredEvent.h"
 #include "Events/QuestActivationRequestEvent.h"
 #include "Events/QuestActivationFailedEvent.h"
 #include "Events/QuestBlockRequestEvent.h"
@@ -36,9 +37,11 @@
 #include "Events/QuestTriggerSatisfiedEvent.h"
 #include "Objectives/QuestObjective.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Quests/ActivationGroupListenerNode.h"
 #include "Quests/Quest.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/QuestNodeBase.h"
+#include "Quests/QuestPrereqRuleNode.h"
 #include "Quests/QuestRewardNode.h"
 #include "Quests/QuestStep.h"
 #include "Quests/Types/PrereqLeafSubscription.h"
@@ -302,6 +305,25 @@ void UQuestManagerSubsystem::Deinitialize()
         EnablementWatchHandles.Reset();
         EnablementWatches.Reset();
         RecentGiverActors.Reset();
+
+        // What it was listening to on behalf of its nodes.
+        for (auto& Pair : PrerequisiteWaitHandles)
+        {
+            FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, Pair.Value);
+        }
+        PrerequisiteWaitHandles.Reset();
+
+        for (auto& Pair : PrerequisiteRuleHandles)
+        {
+            FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, Pair.Value);
+        }
+        PrerequisiteRuleHandles.Reset();
+
+        for (const auto& Pair : ActivationGroupListening)
+        {
+            QuestSignalSubsystem->UnsubscribeMessage(Pair.Value.GroupTag, Pair.Value.Handle);
+        }
+        ActivationGroupListening.Reset();
     }
     if (QuestStateSubsystem)
     {
@@ -461,8 +483,8 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             const bool bIsUtilityKey = IsUtilityNodeKey(Pair.Key);
 
             // Compiled node instances live on the UQuestlineGraph asset and persist across PIE sessions. Wipe any
-            // state the prior session left on them - subscription handles to a dead SignalSubsystem, deferred
-            // contextual tags, activation scratch, completion snapshots - so this session starts clean.
+            // state the prior session left on them - deferred contextual tags, activation scratch, completion
+            // snapshots - so this session starts clean.
             Instance->ResetTransientState();
 
             if (!bIsUtilityKey)
@@ -1873,7 +1895,7 @@ TMap<FGuid, FQuestObjectiveRuntimeContext> UQuestManagerSubsystem::CaptureDeferr
 
         // Armed-and-waiting on a prereq - the reliable signal for BOTH content and tag-less utility nodes (a Prereq Gate
         // defers with an invalid DeferredContextualTag, which the old tag check missed).
-        if (!Node->IsAwaitingPrerequisite()) continue;
+        if (!IsAwaitingPrerequisite(Node)) continue;
 
         const FGuid NodeGuid = Node->GetQuestGuid();
         if (!NodeGuid.IsValid()) continue;   // stable per-placement save key (now set on util nodes too)
@@ -2538,7 +2560,7 @@ void UQuestManagerSubsystem::RetryDeferredActivations()
     {
         UQuestNodeBase* Node = Pair.Value;
         // IsAwaitingPrerequisite, not the contextual tag: a Prerequisite Gate defers with an invalid one and was never asked.
-        if (Node && Node->IsAwaitingPrerequisite())
+        if (Node && IsAwaitingPrerequisite(Node))
         {
             Node->TryActivateDeferred(MakeNodeCall());
             ++Retried;
@@ -3914,12 +3936,200 @@ void UQuestManagerSubsystem::CheckClassObjectives(FGameplayTag Channel, const FI
     }
 }
 
+/*------------------------------------------------------------------------------------------------------------------
+ * Listening on behalf of nodes
+ *----------------------------------------------------------------------------------------------------------------*/
+
+namespace
+{
+    /** What a log line calls a node: its tag, or its object name for a utility node, which has no tag. */
+    FString NameForLog(const UQuestNodeBase* Node)
+    {
+        return Node->GetContextualTag().IsValid() ? Node->GetContextualTag().ToString() : Node->GetName();
+    }
+}
+
+void UQuestManagerSubsystem::ListenForPrerequisite(UQuestNodeBase* Node, const bool bAlsoWhenAFactIsRemoved)
+{
+    if (!Node) return;
+
+    // Whatever was being listened to for this node goes first: the latest activation is the one that waits. Left in place, the old
+    // subscriptions would stay on the bus with nothing keeping their handles, so nothing could release them.
+    StopListeningForPrerequisite(Node);
+
+    // Path, Resolution, Entry, and Outcome leaves are append-only, so there is no "removed" event to hear for them either way.
+    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles> Handles;
+    FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
+        QuestSignalSubsystem,
+        Node->GetPrerequisiteExpression(),
+        this,
+        &UQuestManagerSubsystem::OnAwaitedFactAdded,
+        bAlsoWhenAFactIsRemoved ? &UQuestManagerSubsystem::OnAwaitedFactRemoved : nullptr,
+        &UQuestManagerSubsystem::OnAwaitedResolutionRecorded,
+        &UQuestManagerSubsystem::OnAwaitedEntryRecorded,
+        Node,
+        Handles);
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("ListenForPrerequisite: '%s' waits on %d prerequisite channel(s)%s"),
+        *NameForLog(Node), Handles.Num(), bAlsoWhenAFactIsRemoved ? TEXT(", and hears a fact being removed") : TEXT(""));
+
+    // A prerequisite with nothing to listen for leaves no entry, so its node doesn't count as waiting.
+    if (!Handles.IsEmpty()) PrerequisiteWaitHandles.Add(Node, MoveTemp(Handles));
+}
+
+int32 UQuestManagerSubsystem::StopListeningForPrerequisite(UQuestNodeBase* Node)
+{
+    // The entry goes before the subscriptions do, so the node reads as not waiting from here on. See OnAwaitedFactAdded.
+    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles> Handles;
+    if (!PrerequisiteWaitHandles.RemoveAndCopyValue(Node, Handles)) return 0;
+
+    const int32 Channels = Handles.Num();
+    FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, Handles);
+    return Channels;
+}
+
+bool UQuestManagerSubsystem::IsAwaitingPrerequisite(const UQuestNodeBase* Node) const
+{
+    return PrerequisiteWaitHandles.Contains(Node);
+}
+
+void UQuestManagerSubsystem::OnAwaitedFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestNodeBase* Node)
+{
+    // The bus still calls a subscription that was released while the same event was going out, as when an earlier subscriber to that
+    // event ended this node's run. So this and the three below check the node is still waiting before they do anything.
+    if (!IsAwaitingPrerequisite(Node)) return;
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnAwaitedFactAdded: waiting='%s' wokeOnChannel='%s' eventFactTag='%s'"),
+        *NameForLog(Node), *Channel.ToString(), *Event.StateTag.ToString());
+
+    // A WorldState fact-added event carries no quest event identity, so recover the identity of the resolution that
+    // wrote this prerequisite's mirror fact from the quest state registry. The resolution and entry wake-paths take
+    // this identity directly from their events; the fact wake-path is the only one that must look it up. Without it,
+    // a Prerequisite Gate woken by this fact fires under a stale identity and fails to recognize the same resolution
+    // arriving through its direct Enter wire, resolving its wrapper twice for a single completion.
+    if (QuestStateSubsystem)
+    {
+        const FOriginatingEventID FactEventID = QuestStateSubsystem->GetPathFactWriteEventID(Event.StateTag);
+        if (FactEventID.IsValid()) Node->LastIncomingEventID = FactEventID;
+    }
+
+    Node->TryActivateDeferred(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnAwaitedFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestNodeBase* Node)
+{
+    if (!IsAwaitingPrerequisite(Node)) return;
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnAwaitedFactRemoved: waiting='%s' wokeOnChannel='%s' eventFactTag='%s'"),
+        *NameForLog(Node), *Channel.ToString(), *Event.StateTag.ToString());
+
+    Node->TryActivateDeferred(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnAwaitedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestNodeBase* Node)
+{
+    if (!IsAwaitingPrerequisite(Node)) return;
+
+    UE_LOG(LogSimpleQuestActivation, Verbose,
+        TEXT("OnAwaitedResolutionRecorded: waiting='%s' wokeOnChannel='%s' eventQuestTag='%s' eventGuid=%s"),
+        *NameForLog(Node), *Channel.ToString(), *Event.GetQuestTag().ToString(),
+        Event.OriginatingEventID.IsValid() ? *Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short) : TEXT("(invalid)"));
+
+    Node->LastIncomingEventID = Event.OriginatingEventID;
+    Node->TryActivateDeferred(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnAwaitedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestNodeBase* Node)
+{
+    if (!IsAwaitingPrerequisite(Node)) return;
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnAwaitedEntryRecorded: waiting='%s' wokeOnChannel='%s' eventQuestTag='%s'"),
+        *NameForLog(Node), *Channel.ToString(), *Event.GetQuestTag().ToString());
+
+    Node->LastIncomingEventID = Event.OriginatingEventID;
+    Node->TryActivateDeferred(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::ListenForRule(UQuestPrereqRuleNode* Rule, const FPrerequisiteExpression& Checks)
+{
+    if (!Rule) return;
+
+    // Registering a rule twice replaces what is listened to for it. A second set of subscriptions would only check it twice.
+    TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = PrerequisiteRuleHandles.FindOrAdd(Rule);
+    FPrereqLeafSubscription::UnsubscribeAll(QuestSignalSubsystem, Handles);
+    FPrereqLeafSubscription::SubscribeLeavesForReevaluation(
+        QuestSignalSubsystem,
+        Checks,
+        this,
+        &UQuestManagerSubsystem::OnRuleFactAdded,
+        &UQuestManagerSubsystem::OnRuleFactRemoved,
+        &UQuestManagerSubsystem::OnRuleResolutionRecorded,
+        &UQuestManagerSubsystem::OnRuleEntryRecorded,
+        Rule,
+        Handles);
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("ListenForRule: '%s' is checked again on %d channel(s)"), *Rule->GetName(), Handles.Num());
+}
+
+void UQuestManagerSubsystem::OnRuleFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestPrereqRuleNode* Rule)
+{
+    Rule->TryPublishRule(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnRuleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestPrereqRuleNode* Rule)
+{
+    Rule->TryPublishRule(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnRuleResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestPrereqRuleNode* Rule)
+{
+    Rule->TryPublishRule(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::OnRuleEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestPrereqRuleNode* Rule)
+{
+    Rule->TryPublishRule(MakeNodeCall());
+}
+
+void UQuestManagerSubsystem::ListenForActivationGroup(UActivationGroupListenerNode* Listener, const FGameplayTag GroupTag)
+{
+    if (!Listener || !GroupTag.IsValid() || !QuestSignalSubsystem) return;
+
+    // Registering a listener twice replaces its subscription. A second one would pass every activation on twice.
+    FActivationGroupListening& Listening = ActivationGroupListening.FindOrAdd(Listener);
+    if (Listening.Handle.IsValid()) QuestSignalSubsystem->UnsubscribeMessage(Listening.GroupTag, Listening.Handle);
+    Listening.GroupTag = GroupTag;
+    Listening.Handle = QuestSignalSubsystem->SubscribeMessage<FQuestActivationGroupTriggeredEvent>(GroupTag, this, &UQuestManagerSubsystem::OnActivationGroupTriggered, Listener);
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("ActivationGroupListener subscribed to '%s'"), *GroupTag.ToString());
+}
+
+void UQuestManagerSubsystem::OnActivationGroupTriggered(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event, UActivationGroupListenerNode* Listener)
+{
+    // What the Listener leads to belongs to whatever activated the Setter, and goes by the moment that began. It gets what the Setter was
+    // activated with: a group adds nothing to the chain, and passes the OriginatingEventID on, so a Quest that completes further down
+    // recognizes the same gameplay event. SourceTag is only for information.
+    FQuestToDo Item(EQuestToDoKind::UtilityWork, Listener, Event.Since != INDEX_NONE ? Event.Since : EndingsSoFar);
+    Item.Context.IncomingParams = Event.ForwardParams;
+    Item.Context.IncomingParams.OriginChain = Event.OriginChain;
+    Item.Context.IncomingParams.OriginatingEventID = Event.OriginatingEventID;
+
+    UE_LOG(LogSimpleQuestActivation, Verbose,
+        TEXT("ActivationGroupListener '%s' received signal - source='%s' chain-depth=%d eventGuid=%s"),
+        *Event.GroupTag.ToString(),
+        *Event.SourceTag.ToString(),
+        Event.OriginChain.Num(),
+        *Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short));
+
+    ForwardFromGroup(Item);
+}
+
 void UQuestManagerSubsystem::DeferChainToNextNodes(const FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion)
 {
     DropDeferredCompletion(QuestTag);   // the newest completion wins, and the prerequisites are listened to once
     DeferredCompletions.Add(QuestTag, Completion);
 
-    // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, and the one-way overload never hears it.
+    // Both directions. Under a NOT, a fact going AWAY is what meets the prerequisite, so this hears a fact being removed too.
     // A completion held by the block alone has no leaves, subscribes to nothing, and is woken by HandleClearBlockRequest instead.
     TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>& Handles = DeferredCompletionPrereqHandles.FindOrAdd(QuestTag);
     if (const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName()))

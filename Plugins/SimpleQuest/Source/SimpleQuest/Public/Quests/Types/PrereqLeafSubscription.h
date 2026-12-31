@@ -13,21 +13,22 @@
 #include "Events/QuestEntryRecordedEvent.h"
 #include "Events/QuestResolutionRecordedEvent.h"
 #include "Subsystems/WorldStateSubsystem.h"
+#include "Templates/Identity.h"
 #include "Utilities/QuestTagComposer.h"
 
 namespace FPrereqLeafSubscription
 {
 	/**
 	 * Per-channel subscription handles. One named slot per event type so multiple leaf kinds keyed on the same
-	 * channel — most commonly a Leaf_Resolution and a Leaf_Entry both referencing the same source quest tag —
+	 * channel - most commonly a Leaf_Resolution and a Leaf_Entry both referencing the same source quest tag -
 	 * can each hold their own subscription without one overwriting the other. Slots not populated by a given
 	 * leaf kind stay default-invalid and are skipped during cleanup. Replaces the prior FPrereqLeafHandlePair
 	 * (Added + Removed) which conflated event types behind a generic "Added" name.
 	 */
 	struct FPrereqLeafHandles
 	{
-		FDelegateHandle FactAdded;       // Leaf, both overloads
-		FDelegateHandle FactRemoved;     // Leaf, symmetric overload only
+		FDelegateHandle FactAdded;       // Leaf
+		FDelegateHandle FactRemoved;     // Leaf, when the subscriber also hears a fact being removed
 		FDelegateHandle Resolution;      // Leaf_Resolution
 		FDelegateHandle Entry;           // Leaf_Entry
 	};
@@ -54,12 +55,13 @@ namespace FPrereqLeafSubscription
 	namespace Detail
 	{
 		/**
-		 * Internal: both public overloads forward here. Resolves USignalSubsystem from Subscriber's world chain
-		 * (Subscriber must be a UObject with a working GetWorld(); UQuestNodeBase satisfies this via its GetWorld
-		 * override that routes through CachedGameInstance, UQuestManagerSubsystem satisfies it directly as a
-		 * UGameInstanceSubsystem). Iterates Expr's leaves, per-event-type dedupes per channel, calls the type-
-		 * appropriate SubscribeMessage on the resolved SignalSubsystem, invokes StoreHandles per newly-subscribed
-		 * channel.
+		 * Internal: both public forms forward here. Iterates Expr's leaves, per-event-type dedupes per channel, calls the
+		 * type-appropriate SubscribeMessage on Signals, and invokes StoreHandles per newly-subscribed channel.
+		 *
+		 * BoundTypes is empty for a subscriber whose handlers take the channel and the event. It is one type for a subscriber
+		 * that binds a value: its handlers take that value as a third argument, and BoundValues is the value to hand them.
+		 *
+		 * A null FactRemovedHandler subscribes to facts being added only.
 		 *
 		 * Per-event-type dedupe: a channel can be hit once per event type (Fact / Resolution / Entry) within a
 		 * single expression. Multiple leaves of the SAME type on the SAME channel collapse to one subscription:
@@ -67,21 +69,20 @@ namespace FPrereqLeafSubscription
 		 * type-appropriate Has* call. Mixed types on the same channel each get their own subscription, stored in
 		 * distinct slots on the per-channel FPrereqLeafHandles record.
 		 */
-		template<typename T>
+		template<typename T, typename... BoundTypes>
 		void SubscribeImpl(
+			USignalSubsystem* Signals,
 			const FPrerequisiteExpression& Expr,
 			T* Subscriber,
-			void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&),
-			void (T::*FactRemovedHandler)(FGameplayTag, const FWorldStateFactRemovedEvent&),
-			void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&),
-			void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&),
-			TFunctionRef<void(FGameplayTag Channel, const FPrereqLeafHandles& Slot)> StoreHandles)
+			void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&, BoundTypes...),
+			void (T::*FactRemovedHandler)(FGameplayTag, const FWorldStateFactRemovedEvent&, BoundTypes...),
+			void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&, BoundTypes...),
+			void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&, BoundTypes...),
+			TFunctionRef<void(FGameplayTag Channel, const FPrereqLeafHandles& Slot)> StoreHandles,
+			TIdentity_T<BoundTypes>... BoundValues)
 		{
-			if (!Subscriber) return;
-			const UWorld* World = Subscriber->GetWorld();
-			UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
-			USignalSubsystem* Signals = GameInstance ? GameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
-			if (!Signals) return;
+			static_assert(sizeof...(BoundTypes) <= 1, "A subscription binds one value at most.");
+			if (!Subscriber || !Signals) return;
 
 			TArray<FPrereqLeafDescriptor> Leaves;
 			Expr.CollectLeaves(Leaves);
@@ -99,10 +100,10 @@ namespace FPrereqLeafSubscription
 					if (!Channel.IsValid() || SubscribedFactChannels.Contains(Channel)) continue;
 
 					FPrereqLeafHandles Slot;
-					Slot.FactAdded = Signals->template SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Subscriber, FactAddedHandler);
+					Slot.FactAdded = Signals->template SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Subscriber, FactAddedHandler, BoundValues...);
 					if (FactRemovedHandler)
 					{
-						Slot.FactRemoved = Signals->template SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Subscriber, FactRemovedHandler);
+						Slot.FactRemoved = Signals->template SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Subscriber, FactRemovedHandler, BoundValues...);
 					}
 					StoreHandles(Channel, Slot);
 					SubscribedFactChannels.Add(Channel);
@@ -110,7 +111,7 @@ namespace FPrereqLeafSubscription
 				else if (Leaf.Type == EPrerequisiteExpressionType::Leaf_Path && Leaf.bResettableRead)
 				{
 					// Resettable path leaf reads its per-run mirror fact, so it must wake on WorldState fact
-					// add/remove — the mirror is written on resolution and CLEARED on replay reset, and the
+					// add/remove - the mirror is written on resolution and CLEARED on replay reset, and the
 					// resolution-registry event never fires on reset, so subscribing there would miss the re-gate.
 					// The mirror channel is the same MakeNodePathFact tag the leaf carries; re-derive it from
 					// (quest, path) via the composer. Joins the Fact-channel dedupe set since it IS a fact channel.
@@ -118,10 +119,10 @@ namespace FPrereqLeafSubscription
 					if (!Channel.IsValid() || SubscribedFactChannels.Contains(Channel)) continue;
 
 					FPrereqLeafHandles Slot;
-					Slot.FactAdded = Signals->template SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Subscriber, FactAddedHandler);
+					Slot.FactAdded = Signals->template SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Subscriber, FactAddedHandler, BoundValues...);
 					if (FactRemovedHandler)
 					{
-						Slot.FactRemoved = Signals->template SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Subscriber, FactRemovedHandler);
+						Slot.FactRemoved = Signals->template SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Subscriber, FactRemovedHandler, BoundValues...);
 					}
 					StoreHandles(Channel, Slot);
 					SubscribedFactChannels.Add(Channel);
@@ -138,13 +139,13 @@ namespace FPrereqLeafSubscription
 					if (!Channel.IsValid() || SubscribedResolutionChannels.Contains(Channel)) continue;
 
 					FPrereqLeafHandles Slot;
-					Slot.Resolution = Signals->template SubscribeMessage<FQuestResolutionRecordedEvent>(Channel, Subscriber, ResolutionHandler);
+					Slot.Resolution = Signals->template SubscribeMessage<FQuestResolutionRecordedEvent>(Channel, Subscriber, ResolutionHandler, BoundValues...);
 					StoreHandles(Channel, Slot);
 					SubscribedResolutionChannels.Add(Channel);
 				}
 				else if (Leaf.Type == EPrerequisiteExpressionType::Leaf_Outcome)
 				{
-					// Context-free outcome leaf — channel IS the outcome tag (Phase 6a outcome-channel publish
+					// Context-free outcome leaf - channel IS the outcome tag (Phase 6a outcome-channel publish
 					// target). Subscribe to FQuestResolutionRecordedEvent on that channel; bus's hierarchical
 					// delivery covers descendant outcomes. Handler re-evaluates the whole expression, which checks
 					// each leaf via HasAnyQuestResolvedWith (also hierarchy-aware via MatchesTag).
@@ -152,7 +153,7 @@ namespace FPrereqLeafSubscription
 					if (!Channel.IsValid() || SubscribedOutcomeChannels.Contains(Channel)) continue;
 
 					FPrereqLeafHandles Slot;
-					Slot.Resolution = Signals->template SubscribeMessage<FQuestResolutionRecordedEvent>(Channel, Subscriber, ResolutionHandler);
+					Slot.Resolution = Signals->template SubscribeMessage<FQuestResolutionRecordedEvent>(Channel, Subscriber, ResolutionHandler, BoundValues...);
 					StoreHandles(Channel, Slot);
 					SubscribedOutcomeChannels.Add(Channel);
 				}
@@ -162,7 +163,7 @@ namespace FPrereqLeafSubscription
 					if (!Channel.IsValid() || SubscribedEntryChannels.Contains(Channel)) continue;
 
 					FPrereqLeafHandles Slot;
-					Slot.Entry = Signals->template SubscribeMessage<FQuestEntryRecordedEvent>(Channel, Subscriber, EntryHandler);
+					Slot.Entry = Signals->template SubscribeMessage<FQuestEntryRecordedEvent>(Channel, Subscriber, EntryHandler, BoundValues...);
 					StoreHandles(Channel, Slot);
 					SubscribedEntryChannels.Add(Channel);
 				}
@@ -170,7 +171,7 @@ namespace FPrereqLeafSubscription
 		}
 
 		/** Merges NewSlot into Existing, preserving any handles already populated on Existing. Used by the public
-		 *  overloads' StoreHandles lambdas so a channel hit by multiple leaf types accumulates handles across calls. */
+		 *  forms' StoreHandles lambdas so a channel hit by multiple leaf types accumulates handles across calls. */
 		inline void MergeSlot(FPrereqLeafHandles& Existing, const FPrereqLeafHandles& NewSlot)
 		{
 			if (NewSlot.FactAdded.IsValid())   Existing.FactAdded   = NewSlot.FactAdded;
@@ -181,41 +182,12 @@ namespace FPrereqLeafSubscription
 	}
 
 	/**
-	 * One-way overload: re-evaluates only when a fact is ADDED, so it never hears a NOT(fact) become true when the fact is
-	 * removed. Prefer the bidirectional overload below unless the expression can't contain a NOT. Used by
-	 * UQuestNodeBase::DeferActivation for every node but a Prereq Gate.
+	 * Subscribes Subscriber to everything Expr reads, so it can evaluate Expr again whenever any of it changes. It hears a fact
+	 * being REMOVED as well as added: the fact going away is what meets NOT(fact), and what has to withdraw a met state when its
+	 * fact goes. Resolution and Entry have no "removed" event (both registries are append-only). Finds the bus through
+	 * Subscriber's world. Used by UQuestManagerSubsystem::RegisterEnablementWatch and DeferChainToNextNodes.
 	 *
-	 * Stores handles in a TMap<FGameplayTag, FPrereqLeafHandles> per channel. FactRemoved stays default-invalid.
-	 */
-	template<typename T>
-	void SubscribeLeavesForReevaluation(
-		const FPrerequisiteExpression& Expr,
-		T* Subscriber,
-		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&),
-		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&),
-		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&),
-		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
-	{
-		// Cast nullptr to the typed method-pointer so template deduction can resolve T inside SubscribeImpl;
-		// SubscribeImpl's runtime `if (FactRemovedHandler)` branch correctly skips the FactRemoved subscribe
-		// when the typed-null is passed in.
-		using FactRemovedHandlerType = void (T::*)(FGameplayTag, const FWorldStateFactRemovedEvent&);
-		Detail::SubscribeImpl(Expr, Subscriber,
-			FactAddedHandler, static_cast<FactRemovedHandlerType>(nullptr), ResolutionHandler, EntryHandler,
-			[&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
-			{
-				Detail::MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
-			});
-	}
-
-	/**
-	 * Bidirectional overload: also re-evaluates when a fact is REMOVED. Needed wherever a NOT can sit over a fact leaf -
-	 * the fact going away is what meets NOT(fact) - and wherever a met state must be withdrawn when its fact goes. Used by
-	 * UQuestManagerSubsystem::RegisterEnablementWatch and DeferChainToNextNodes, UQuestPrereqRuleNode::
-	 * OnRegisteredWithManager, and UQuestNodeBase::DeferActivation for a Prereq Gate.
-	 *
-	 * Stores handles in the same TMap<FGameplayTag, FPrereqLeafHandles> shape. FactRemoved is populated on Leaf
-	 * channels; Resolution and Entry have no symmetric "removed" event (both registries are append-only).
+	 * Stores handles in a TMap<FGameplayTag, FPrereqLeafHandles> per channel.
 	 */
 	template<typename T>
 	void SubscribeLeavesForReevaluation(
@@ -227,11 +199,44 @@ namespace FPrereqLeafSubscription
 		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&),
 		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
 	{
-		Detail::SubscribeImpl(Expr, Subscriber,
+		const UWorld* World = Subscriber ? Subscriber->GetWorld() : nullptr;
+		UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
+		USignalSubsystem* Signals = GameInstance ? GameInstance->GetSubsystem<USignalSubsystem>() : nullptr;
+
+		Detail::SubscribeImpl(Signals, Expr, Subscriber,
 			FactAddedHandler, FactRemovedHandler, ResolutionHandler, EntryHandler,
 			[&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
 			{
 				Detail::MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
 			});
+	}
+
+	/**
+	 * The same for a subscriber that listens on behalf of many things at once, as the quest manager does for every node that
+	 * waits on a prerequisite. BoundValue says which of them this subscription is for, and the bus hands it back to each handler
+	 * as a third argument. Subscribes on the bus it is given.
+	 *
+	 * A null FactRemovedHandler hears facts being added only, so it never hears a NOT(fact) become true when the fact is
+	 * removed. UQuestManagerSubsystem::ListenForPrerequisite passes one for every node but a Prerequisite Gate.
+	 */
+	template<typename T, typename BoundType>
+	void SubscribeLeavesForReevaluation(
+		USignalSubsystem* Signals,
+		const FPrerequisiteExpression& Expr,
+		T* Subscriber,
+		void (T::*FactAddedHandler)(FGameplayTag, const FWorldStateFactAddedEvent&, BoundType),
+		void (T::*FactRemovedHandler)(FGameplayTag, const FWorldStateFactRemovedEvent&, BoundType),
+		void (T::*ResolutionHandler)(FGameplayTag, const FQuestResolutionRecordedEvent&, BoundType),
+		void (T::*EntryHandler)(FGameplayTag, const FQuestEntryRecordedEvent&, BoundType),
+		TIdentity_T<BoundType> BoundValue,
+		TMap<FGameplayTag, FPrereqLeafHandles>& OutHandles)
+	{
+		Detail::SubscribeImpl(Signals, Expr, Subscriber,
+			FactAddedHandler, FactRemovedHandler, ResolutionHandler, EntryHandler,
+			[&OutHandles](FGameplayTag Channel, const FPrereqLeafHandles& Slot)
+			{
+				Detail::MergeSlot(OutHandles.FindOrAdd(Channel), Slot);
+			},
+			BoundValue);
 	}
 }

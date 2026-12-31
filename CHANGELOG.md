@@ -450,6 +450,14 @@ event pins had fired since 0.8.1.
   when it loaded a questline, and nothing else in the plugin used them.
   **This is a breaking change only if your own C++ bound one of them.**
 
+- **Two C++ functions are removed.** `UQuestNodeBase::IsAwaitingPrerequisite`
+  is gone, because a node no longer keeps what it is waiting on: the quest
+  manager of each game does. The form of
+  `FPrereqLeafSubscription::SubscribeLeavesForReevaluation` that heard a
+  fact being added but not removed is gone too; use the form that hears
+  both. Nothing else in the plugin called either. **This is a breaking
+  change only if your own C++ called one of them.**
+
 ### Fixes
 
 - **Messages about stale tags name the right menu.** Six log warnings and one
@@ -902,9 +910,7 @@ event pins had fired since 0.8.1.
   two such games. They share the questline's compiled nodes, and each node
   remembered one game: the last to load the questline. So a Quest one game
   activated checked its prerequisites against the other game's facts. A node
-  is now told which game is activating it. A Quest that is already waiting
-  on its prerequisites still wakes on the last game's fact changes; that
-  part isn't fixed yet.
+  is now told which game is activating it.
 
 - **When two games in one process run the same questline, a utility node
   works in its own game.** Add Fact and the other nodes that do something
@@ -921,6 +927,23 @@ event pins had fired since 0.8.1.
   in the game that asked. An objective that completes, reports progress, or
   refuses a trigger still reports to the last game; that part isn't fixed
   yet.
+
+- **When two games in one process run the same questline, whatever waits on
+  a prerequisite wakes in its own game.** A Quest, a Step, or a Prerequisite
+  Gate that waits on its prerequisites listened for them itself, in the game
+  that loaded the questline last. It slept through its own game meeting
+  them, and started in the other game when that game did. A Prerequisite
+  Rule kept its fact by the last game's facts, and an Activation Group
+  opened in the last game whichever game triggered it. Each game's quest
+  manager now listens for its own nodes, so all three act in the game where
+  the change happened. Two games that wait on the same Quest at the same
+  time are still not kept apart; that part isn't fixed yet.
+
+- **A waiting Quest no longer starts after its questline's run has ended.**
+  This took something that listens for an event and calls End Questline Run
+  from inside it, when that same event meets the prerequisite of a Quest
+  waiting in that questline. The run ended, and the Quest then started
+  anyway. Now the Quest doesn't start.
 
 ### Documentation
 

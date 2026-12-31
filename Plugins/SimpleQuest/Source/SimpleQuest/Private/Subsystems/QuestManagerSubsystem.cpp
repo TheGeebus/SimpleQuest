@@ -499,8 +499,7 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             if (!Instance->QuestContentGuid.IsValid()) Instance->QuestContentGuid = FGuid::NewDeterministicGuid(Pair.Key.ToString());
 
             RegisterLoadedNodeInstance(Pair.Key, Instance);
-            Instance->RegisterWithGameInstance(GetGameInstance());
-            Instance->OnRegisteredWithManager(MakeNodeCall());
+Instance->OnRegisteredWithManager(MakeNodeCall());
             if (UQuestStep* Step = Cast<UQuestStep>(Instance))
             {
                 // Pre-warm target classes so HandleOnNodeStarted's hot-path .Get() skips the LoadSynchronous

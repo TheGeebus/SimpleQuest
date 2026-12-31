@@ -10,11 +10,6 @@
 #include "Utilities/QuestLifecycleQuery.h"
 
 
-UWorld* UQuestNodeBase::GetWorld() const
-{
-    return CachedGameInstance.IsValid() ? CachedGameInstance->GetWorld() : nullptr;
-}
-
 void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
     // Stash the cascade's event ID so subclasses (UPrereqGateNode) can read it during ActivateInternal for

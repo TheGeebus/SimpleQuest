@@ -153,8 +153,8 @@ public:
 	/** The custom tag that came with it, which a Step's objective can complete with. */
 	FGameplayTag LastCustomTag;
 
-	/** Passes its activation on without being activated, as an Activation Group does when it opens. */
-	void Open() { ForwardActivation(CallFromCachedGame()); }
+	/** Passes its activation on without being activated, as an Activation Group does when it opens. A test gets the call from the manager. */
+	void Open(const FQuestNodeCall& Call) { ForwardActivation(Call); }
 
 protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override

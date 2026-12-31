@@ -272,9 +272,9 @@ TArray<FString> RenderQuestCompiledModel(const UQuestlineGraph& Graph, int32& Ou
 
 		Lines.Add(FString::Printf(TEXT("%s\tClass\t%s"), *Tag.ToString(), *Node->GetClass()->GetName()));
 		// NodeInfo repackages ContextualTag + DisplayName (both dumped as their own lines) and embeds FText whose
-		// NSLOCTEXT namespace is per-package — skip the duplicate. CachedGameInstance is a runtime cache pointer.
-		static const TSet<FName> NodeDumpSkips = { TEXT("NodeInfo"), TEXT("CachedGameInstance") };
-		for (TFieldIterator<FProperty> It(Node->GetClass()); It; ++It)
+		// NSLOCTEXT namespace is per-package - skip the duplicate.
+		static const TSet<FName> NodeDumpSkips = { TEXT("NodeInfo") };
+for (TFieldIterator<FProperty> It(Node->GetClass()); It; ++It)
 		{
 			const FProperty* Prop = *It;
 			if (Prop->HasAnyPropertyFlags(CPF_Transient)) continue;

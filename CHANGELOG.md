@@ -461,6 +461,20 @@ event pins had fired since 0.8.1.
   argument, the event that entered the quest. **This is a breaking change only
   if your own C++ bound one of the five or called that function.**
 
+- **A quest node no longer has a world.** `UQuestNodeBase::GetWorld` returned
+  the world of the game that loaded the questline last, which was the wrong
+  one whenever two games shared the questline. A compiled node is shared by
+  every game that runs it, so it now keeps no game: `GetWorld` on a node
+  returns null, and `RegisterWithGameInstance` is gone. A node function that
+  needs the game takes it from the `FQuestNodeCall` it is handed. One thing
+  leaned on the old behavior without meaning to: a reward placed on a Grant
+  Rewards node could reach a world through its node, where a reward on a
+  questline's outcome never could. Neither can now. Reach the game through the
+  instigator in the reward's context, as the built-in modifiers do. An
+  objective still has a world, and it is now the right one. **This is a
+  breaking change only for your own C++ that called either function on a node,
+  or a reward that used itself as its world context.**
+
 - **Two C++ functions are removed.** `UQuestNodeBase::IsAwaitingPrerequisite`
   is gone, because a node no longer keeps what it is waiting on: the quest
   manager of each game does. The form of
@@ -955,6 +969,12 @@ event pins had fired since 0.8.1.
   whether its progress was allowed was handled in the wrong game: the Step
   stayed unfinished in the game it ran in. Each game's quest manager now
   listens to the objectives it starts.
+
+- **When two games in one process run the same questline, an objective's world
+  is its own game's.** An objective got its world from its Step, and the Step
+  gave it the world of the game that loaded the questline last. So a Blueprint
+  objective's nodes that need a world, such as a timer or a spawn, ran in the
+  other game. An objective is now told which game created it.
 
 - **A Prerequisite Gate that waits on a quest being entered passes one event
   on once.** When the same event both entered that quest and reached the gate

@@ -36,10 +36,7 @@ struct SIMPLEQUEST_API FQuestNodeCall
 private:
 	friend class UQuestManagerSubsystem;
 
-	/** Only until nothing but the manager calls into a node. See UQuestNodeBase::CallFromCachedGame. */
-	friend class UQuestNodeBase;
-
-	explicit FQuestNodeCall(UGameInstance* InGame) : Game(InGame) {}
+explicit FQuestNodeCall(UGameInstance* InGame) : Game(InGame) {}
 
 	UGameInstance* Game = nullptr;
 };

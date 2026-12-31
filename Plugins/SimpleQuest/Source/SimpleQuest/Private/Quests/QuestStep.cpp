@@ -67,6 +67,7 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 	ReleaseLiveObjective(Call);
 
 	LiveObjective = NewObject<UQuestObjective>(this, ObjClass);
+	LiveObjective->SetOwningGame(Call.GetGame());   // this Step is shared between games, so the objective is what knows its world
 
 	// What the objective reports goes to the game that is starting it, so that game's manager is the one that listens. A Step no
 	// manager runs has an objective nobody listens to, and its progress gate lets everything through.

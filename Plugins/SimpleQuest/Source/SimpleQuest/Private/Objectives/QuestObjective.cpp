@@ -5,6 +5,7 @@
 #include "Objectives/QuestObjective.h"
 #include "GameplayTagContainer.h"
 #include "SimpleQuestLog.h"
+#include "Engine/GameInstance.h"
 #include "Quests/Types/QuestObjectiveActivationParams.h"
 #include "Quests/Types/QuestOutcomeTags.h"
 #include "Subsystems/QuestStateSubsystem.h"
@@ -108,6 +109,15 @@ void UQuestObjective::OnObjectiveDeactivated_Implementation()
 TArray<FGameplayTag> UQuestObjective::GetPossibleOutcomes() const
 {
 	return {};
+}
+
+UWorld* UQuestObjective::GetWorld() const
+{
+	if (const UGameInstance* Game = OwningGame.Get()) return Game->GetWorld();
+
+	// No game: the class default object, or an objective no Step created. UObject's own GetWorld finds none either, and going on to
+	// it keeps the Blueprint editor reading this class as it always has, since it asks the default object.
+	return Super::GetWorld();
 }
 
 bool UQuestObjective::WarnIfReleased(const TCHAR* EntryPoint) const

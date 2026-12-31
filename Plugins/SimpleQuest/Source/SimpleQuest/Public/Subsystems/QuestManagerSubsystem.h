@@ -170,9 +170,9 @@ protected:
 
 	/**
 	 * Registers a graph's compiled node instances into LoadedNodeInstances WITHOUT firing entry nodes.
-	 * Wires CachedGameInstance, OnRegisteredWithManager (so e.g. UActivationGroupListenerNode can subscribe
-	 * to its group signal channel at instance lifetime), and the
-	 * container-classification push to UQuestStateSubsystem. Used by both
+	 * Calls OnRegisteredWithManager (so e.g. UActivationGroupListenerNode can have this manager listen
+	 * for its group for as long as the manager lives), and the
+* container-classification push to UQuestStateSubsystem. Used by both
 	 * ActivateQuestlineGraph (which calls this then fires entry tags) and the startup autoload path for
 	 * listener-bearing graphs picked up via HasActivationGroupListener asset registry scan. A node already
 	 * registered is skipped, but the rest runs again, so callers must deduplicate.

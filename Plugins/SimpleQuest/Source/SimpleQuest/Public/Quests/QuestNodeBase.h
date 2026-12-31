@@ -169,8 +169,6 @@ class SIMPLEQUEST_API UQuestNodeBase : public UObject
     friend class FQuestRunTeardownTestAccess;
 
 public:
-    virtual UWorld* GetWorld() const override;
-    
     /**
      * True for the concrete UQuestStep leaf class - the only node type that bears intrinsic lifecycle state
      * (PendingGiver / Live / Deactivated mutually exclusive). Read by lifecycle methods to gate behavior that
@@ -188,11 +186,10 @@ public:
     virtual bool IsContainerNode() const { return false; }
 
     /**
-     * Called by UQuestManagerSubsystem::ActivateQuestlineGraph after the instance has been added to LoadedNodeInstances and
-     * RegisterWithGameInstance has set CachedGameInstance. Default is a no-op. Override for nodes whose subscription / wiring
-     * needs to last the full instance lifetime rather than the wrapper's Live state. Used by UActivationGroupListenerNode to
-     * subscribe to its group's signal channel; ResetTransientState clears any stale handle on PIE re-entry; BeginDestroy
-     * unsubscribes on shutdown.
+     * Called by UQuestManagerSubsystem::RegisterQuestlineGraph once the instance has been added to LoadedNodeInstances, once for
+     * each game that loads the questline. Default is a no-op. Override for a node that needs something set up for as long as that
+     * game's manager lives, not just while it is Live: UActivationGroupListenerNode and UQuestPrereqRuleNode ask the call's manager
+     * to listen on their behalf. A node keeps nothing from the call: it is shared with every other game that loads the questline.
      */
     virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) {}
     
@@ -491,17 +488,7 @@ protected:
     UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
     bool bCompletesParentGraph = false;
     
-    UPROPERTY()
-    TWeakObjectPtr<UGameInstance> CachedGameInstance;
-
-    /**
-     * The call for an entry the manager does not make: an objective's delegate or a timer. Those arrive with nothing but the game
-     * this node remembered when it was registered. Each use marks an entry still to move behind the manager, and this goes when the
-     * last of them does.
-     */
-    FQuestNodeCall CallFromCachedGame() const { return FQuestNodeCall(CachedGameInstance.Get()); }
-    
-    /**
+/**
      * Waits for this node's prerequisite in the call's game. That game's quest manager listens on its own bus on this node's behalf,
      * and calls TryActivateDeferred whenever something the prerequisite reads changes there.
      */
@@ -593,8 +580,6 @@ public:
     virtual FQuestPrereqStatus GetPrerequisiteStatus(const UWorldStateSubsystem* WorldState, const UQuestStateSubsystem* QuestState) const;
     
     const TArray<FName>* GetNextNodesForPath(FName PathIdentity) const;
-
-    void RegisterWithGameInstance(UGameInstance* InGameInstance) { CachedGameInstance = InGameInstance; }
 
     /**
      * For a LinkedQuestline placement, the identity tag of the questline asset it embeds - the bridge from a

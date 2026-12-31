@@ -209,7 +209,17 @@ public:
 	 * past the boundary is audible instead of quietly reaching nobody. Not UFUNCTION; intentionally invisible to BP.
 	 */
 	void MarkReleased() { bIsReleased = true; }
-	
+
+	/**
+	 * The world of the game this objective runs in. An objective is created for one start of one Step in one game, so it can remember
+	 * which, where the Step it belongs to is shared by every game and cannot. A Blueprint objective's nodes that need a world, and
+	 * GetWorld in C++, reach that game through this.
+	 */
+	virtual UWorld* GetWorld() const override;
+
+	/** Step-facing: the Step that creates this objective tells it which game it was created in. Not UFUNCTION. */
+	void SetOwningGame(UGameInstance* InGame) { OwningGame = InGame; }
+
 	// ── Save/load - per-instance state hook ───────────────────────────────────────────────────────────────
 	//
 	// Objectives that carry durable per-instance progress (e.g. a running count) override these so save/load can
@@ -443,6 +453,9 @@ private:
 	 */
 	UPROPERTY()
 	bool bIsReleased = false;
+
+	/** The game this objective was created in. See GetWorld. */
+	TWeakObjectPtr<UGameInstance> OwningGame;
 
 	/**
 	 * Logs a Warning naming EntryPoint when this Objective has already been released, and reports whether it had. The

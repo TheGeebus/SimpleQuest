@@ -252,6 +252,9 @@ public:
 	/** Starts the questline as Start Questline does, which registers it first. */
 	static void StartQuestline(UQuestManagerSubsystem* M, UQuestlineGraph* Graph) { M->ActivateQuestlineGraph(Graph); }
 
+	/** Has a utility node pass its activation on in this manager's game. Only a manager makes the call a node is handed. */
+	static void Open(UQuestManagerSubsystem* M, UQuestStepGateTestUtility* Node) { Node->Open(M->MakeNodeCall()); }
+
 	/** Ends the questline's run as End Questline Run does. */
 	static void EndQuestlineRun(UQuestManagerSubsystem* M, UQuestlineGraph* Graph) { M->EndQuestlineRun(Graph); }
 
@@ -3838,8 +3841,8 @@ bool FQuestStepGate_EndingAQuestFromAUtilityNode::RunTest(const FString& Paramet
 		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Nested });
 		F.Listener->Answers.Add(TEXT("Nested Started"), [&F]() { F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Other); });
 
-		Utility->Open();
-		TestEqual(TEXT("one that opens later: the events Chapter's and Nested's subscribers heard, in order"), F.Listener->SequenceText(),
+		FQuestStepGateTestAccess::Open(F.Manager, Utility);
+TestEqual(TEXT("one that opens later: the events Chapter's and Nested's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Nested Activated, Nested Started, Nested Deactivated, Chapter Ended")));
 		TestFalse(TEXT("one that opens later: Inner, the next node it leads to, is Live"), F.IsLive(TAG_StepGate_Inner));
 	}
@@ -7773,6 +7776,41 @@ bool FQuestStepGate_AQuestActivatedAgainStopsWaiting::RunTest(const FString& Par
 	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
 	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
 	TestEqual(TEXT("times Chapter has started Inner after the door opened and shut again"), F.StartsOf(TAG_StepGate_Inner), 1);
+	return true;
+}
+
+/**
+ * An objective's world is the world of the game that started its Step, so a Blueprint objective's nodes act in that game. The Step
+ * itself is shared by every game that loads the questline and has no world. An objective used to get its world from the Step, which
+ * gave it the world of the game that loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnObjectivesWorldIsItsOwnGames,
+	"SimpleQuest.NodeCall.AnObjectivesWorldIsTheWorldOfTheGameThatStartedItsStep", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnObjectivesWorldIsItsOwnGames::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+
+	// The second game loads the questline after the first.
+	First.Register();
+	Second.Register();
+	if (!TestTrue(TEXT("the two games have different worlds"), First.World.GetTestWorld() != Second.World.GetTestWorld())) return false;
+
+	First.RequestActivation(TAG_StepGate_Source);
+	UQuestStepGateTestObjective* Objective = First.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("Source's live test objective"), Objective)) return false;
+	TestTrue(TEXT("the objective's world is the first game's, which started Source"), Objective->GetWorld() == First.World.GetTestWorld());
+	TestNull(TEXT("the world Source, a Step both games share, says it is in"), First.Source->GetWorld());
+
+	// The same for a Step the second game starts.
+	Second.RequestActivation(TAG_StepGate_Gated);
+	UQuestStepGateTestObjective* Other = Second.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Other)) return false;
+	TestTrue(TEXT("the objective's world is the second game's, which started Gated"), Other->GetWorld() == Second.World.GetTestWorld());
 	return true;
 }
 

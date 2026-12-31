@@ -12,14 +12,14 @@
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 
-void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites)
 {
 	// Whether this game offered the Step through a giver is on this game's record of it.
 	const UQuestManagerSubsystem* Manager = Call.GetManager();
 	if (Manager && Manager->ReadRecord(*this).bWasGiverGated)
 	{
 		// Giver semantics: prerequisites gate activation, same as base class.
-		Super::Activate(Call, InContextualTag);
+		Super::Activate(Call, InContextualTag, bBypassPrerequisites);
 		return;
 	}
 

@@ -469,6 +469,15 @@ event pins had fired since 0.8.1.
   quest. **This is a breaking change only for your own C++ that called it on a
   node.**
 
+- **`UQuestNodeBase::Activate` takes one more argument, and
+  `GetLastIncomingEventID` is removed.** `Activate` is told whether to skip
+  the node's prerequisites, where the quest manager used to set a flag on the
+  node before it called. The completion that last reached a node is no longer
+  on the node, which every game shares: each game keeps it. **This is a
+  breaking change only for your own C++ node that overrides `Activate`, which
+  needs the new `bool bBypassPrerequisites` parameter, or that called
+  `GetLastIncomingEventID`.**
+
 - **A quest node no longer has a world.** `UQuestNodeBase::GetWorld` returned
   the world of the game that loaded the questline last, which was the wrong
   one whenever two games shared the questline. A compiled node is shared by
@@ -994,6 +1003,25 @@ event pins had fired since 0.8.1.
   gave it the world of the game that loaded the questline last. So a Blueprint
   objective's nodes that need a world, such as a timer or a spawn, ran in the
   other game. An objective is now told which game created it.
+
+- **When two games in one process run the same questline, both can wait on
+  the same Quest.** What a Quest keeps while it waits on its prerequisites
+  was written on the Quest itself, and every game shares that Quest: the
+  activations that reached it, and the tag it was activated by. So the first
+  game to meet the prerequisite started the Quest with both games'
+  activations, and its history showed it entered once for each game. The
+  other game, still waiting, then stopped recording that its activations
+  were refused. Each game keeps its own now.
+
+- **When two games in one process run the same questline, a completion in
+  one is no longer taken for the same completion in the other.** A Quest
+  answers once to each completion that completes it, and a Prerequisite Gate
+  passes each completion on once, however many wires bring it. Both told
+  completions apart by the Step that completed and the quest time, and kept
+  the ones they had seen on themselves. Two games at exactly the same quest
+  time gave one Step's completion the same identity, so in the second game
+  the Quest did not complete and the gate did not pass its activation on.
+  Each game keeps its own now.
 
 - **A Quest that completes and starts again before it has finished starting
   no longer has its first start carry on into the second run.** A Quest

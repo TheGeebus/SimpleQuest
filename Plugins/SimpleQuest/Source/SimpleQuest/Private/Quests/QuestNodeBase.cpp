@@ -10,19 +10,19 @@
 #include "Utilities/QuestLifecycleQuery.h"
 
 
-void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites)
 {
-    // Stash the cascade's event ID so subclasses (UPrereqGateNode) can read it during ActivateInternal for
-    // per-event-ID dedupe. PendingActivationContext was populated by the manager before Activate runs.
-    LastIncomingEventID = PendingActivationContext.IncomingParams.OriginatingEventID;
+    // The completion this activation came from goes on this game's record of the node, where a subclass that passes one completion on
+    // once (UPrereqGateNode) reads it in ActivateInternal. The manager put it in PendingActivationContext before it called this.
+    UQuestManagerSubsystem* Manager = Call.GetManager();
+    if (Manager) Manager->RecordOf(*this).LastIncomingEventID = PendingActivationContext.IncomingParams.OriginatingEventID;
     
-    // Prerequisite bypass - a caller asked to activate ignoring prereqs (a deliberate jump / unlock / replay press).
-    // Consume the one-shot flag and, crucially, cancel any deferral this instance is still holding from an earlier
-    // armed activation. Without the cancel, that lingering subscription would fire a SECOND ActivateInternal later
-    // when the skipped prereq belatedly satisfies (player jumps ahead, then finishes the chapter they skipped).
-    if (bBypassPrerequisitesOnce)
+    // Prerequisite bypass - a caller asked to activate ignoring prereqs (a deliberate jump / unlock / replay press). Cancel any
+    // deferral this game is still holding for the node from an earlier activation. Without the cancel, that lingering subscription
+    // would fire a SECOND ActivateInternal later when the skipped prereq belatedly satisfies (player jumps ahead, then finishes the
+    // chapter they skipped).
+    if (bBypassPrerequisites)
     {
-        bBypassPrerequisitesOnce = false;
         CancelDeferredActivation(Call);
         ActivateInternal(Call, InContextualTag);
         return;
@@ -52,10 +52,7 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
     
     // Waiting comes first, so a subscriber that meets the prerequisite on the spot is heard.
     DeferActivation(Call, InContextualTag);
-    if (!bSatisfied)
-    {
-        if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeActivationRefused(this, InContextualTag);
-    }
+    if (!bSatisfied && Manager) Manager->HandleOnNodeActivationRefused(this, InContextualTag);
 }
 
 void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
@@ -92,19 +89,15 @@ void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pie
 
 void UQuestNodeBase::ResetTransientState()
 {
-    DeferredContextualTag = FGameplayTag::EmptyTag;
-    bBypassPrerequisitesOnce = false;
     PendingActivationContext = FQuestObjectiveRuntimeContext{};
-    LastIncomingEventID = FOriginatingEventID{};
 }
 
 bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
 {
-    DeferredContextualTag = FGameplayTag::EmptyTag;
-
     // Zero channels means the call's game wasn't waiting on this node.
     UQuestManagerSubsystem* Manager = Call.GetManager();
     const int32 Channels = Manager ? Manager->StopListeningForPrerequisite(this) : 0;
+    if (Manager) Manager->RecordOf(*this).DeferredTag = FGameplayTag::EmptyTag;
     if (Channels == 0) return false;
 
     UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::CancelDeferredActivation : '%s' disarmed - released %d prerequisite channel(s)"),
@@ -116,9 +109,17 @@ bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
 void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
 {
     CancelDeferredActivation(Call);
-    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).bWasGiverGated = false;
-    bBypassPrerequisitesOnce = false;
-    LastIncomingEventID = FOriginatingEventID{};
+
+    // What this game's record keeps for one run goes with the run. An activation that was queued for a waiting Quest belongs to the
+    // run that is ending: left in place, the next run's first activation would start that run's entries as well.
+    if (UQuestManagerSubsystem* Manager = Call.GetManager())
+    {
+        FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+        Record.bWasGiverGated = false;
+        Record.LastIncomingEventID = FOriginatingEventID{};
+        Record.Arrivals.Reset();
+        Record.HandledEvents.Reset();
+    }
 
     // A utility node can end its own run: a subscriber to REWARD GRANTED resolves the Quest, say. It still passes its activation on after
     // that, so it keeps the context until something activates it again.
@@ -128,35 +129,42 @@ void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
 
 void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
+    UQuestManagerSubsystem* Manager = Call.GetManager();
+    if (!Manager) return;
+
     // The call's quest manager listens on its own bus on this node's behalf, and calls TryActivateDeferred whenever something the
     // prerequisite reads changes in its game. Asking again replaces whatever it was listening to for this node: a re-defer means "the
-    // cascade is asking us to wait on prereqs again - latest takes precedence."
+    // cascade is asking us to wait on prereqs again - latest takes precedence." The tag to start under is on that game's record of
+    // the node, so another game can wait on the same node at the same time.
     //
     // A Prerequisite Gate has it hear a fact being removed too, so NOT(Fact) wakes when the fact goes away.
-    DeferredContextualTag = InContextualTag;
-    if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenForPrerequisite(this, UseSymmetricPrereqSubscription());
+    Manager->RecordOf(*this).DeferredTag = InContextualTag;
+    Manager->ListenForPrerequisite(this, UseSymmetricPrereqSubscription());
 }
 
 void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
 {
     UWorldStateSubsystem* WorldState = Call.GetWorldState();
     UQuestStateSubsystem* StateSubsystem = Call.GetQuestState();
-    if (!WorldState || !StateSubsystem) return;
+    UQuestManagerSubsystem* Manager = Call.GetManager();
+    if (!WorldState || !StateSubsystem || !Manager) return;
+
+    // The tag this node was activated by when it began to wait, from this game's record of it. A utility node waits with none.
+    const FGameplayTag DeferredTag = Manager->ReadRecord(*this).DeferredTag;
 
     // Hold-aware from here down. A held leaf source reads as Indeterminate, which falls through the same door as
     // unsatisfied: do not activate, do not unsubscribe, keep waiting. A deferred node already knows how to wait, so a
     // hold only changes WHEN it stops waiting, never how.
-    UQuestManagerSubsystem* Manager = Call.GetManager();
-    const auto IsSourceHeld = [Manager](FGameplayTag Source) { return Manager && Manager->IsQuestAdvancementHeld(Source); };
+    const auto IsSourceHeld = [Manager](FGameplayTag Source) { return Manager->IsQuestAdvancementHeld(Source); };
     const bool bSatisfied = PrerequisiteExpression.EvaluateWithHolds(WorldState, StateSubsystem, IsSourceHeld) == EPrereqTriState::Satisfied;
     UE_LOG(LogSimpleQuestActivation, Verbose,
         TEXT("TryActivateDeferred: subscriber='%s' expression %s"),
-        DeferredContextualTag.IsValid() ? *DeferredContextualTag.ToString() : TEXT("(utility)"),
+        DeferredTag.IsValid() ? *DeferredTag.ToString() : TEXT("(utility)"),
         bSatisfied ? TEXT("SATISFIED, will activate") : TEXT("UNSATISFIED, staying deferred"));
 
     if (!bSatisfied)
     {
-        if (Manager) Manager->HandleOnNodeActivationRefused(this, DeferredContextualTag);
+        Manager->HandleOnNodeActivationRefused(this, DeferredTag);
         return;
     }
 
@@ -170,11 +178,9 @@ void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
     }
 
     // The manager stops listening before the node starts, so nothing that starting it changes can wake it a second time.
-    if (Manager) Manager->StopListeningForPrerequisite(this);
-
-    const FGameplayTag TagToActivate = DeferredContextualTag;
-    DeferredContextualTag = FGameplayTag::EmptyTag;
-    ActivateInternal(Call, TagToActivate);
+    Manager->StopListeningForPrerequisite(this);
+    Manager->RecordOf(*this).DeferredTag = FGameplayTag::EmptyTag;
+    ActivateInternal(Call, DeferredTag);
 }
 
 void UQuestNodeBase::ResolveContextualTag(FName TagName)

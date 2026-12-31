@@ -217,8 +217,8 @@ struct SIMPLEQUEST_API FQuestToDo
  * What one game knows about one placement that no fact says.
  *
  * The quest manager keeps one for each placement while the game runs (UQuestManagerSubsystem::NodeRecords), because the node itself is
- * shared with every other game that runs the questline. A save writes them out. StartedAt, EndedAt, RunEndedAt, and bWasGiverGated are
- * kept current while the game runs. The rest are still worked out as a save is made.
+ * shared with every other game that runs the questline. A save writes them out. Everything from StartedAt to bWasGiverGated is kept
+ * current while the game runs. The rest are still worked out as a save is made.
  */
 USTRUCT()
 struct SIMPLEQUEST_API FQuestToDoNodeState
@@ -245,13 +245,34 @@ struct SIMPLEQUEST_API FQuestToDoNodeState
 	UPROPERTY(SaveGame)
 	int32 RunEndedAt = 0;
 
-	/** The completions this node has already answered to. A second route can still bring one of them to it again. */
+	/**
+	 * The completions this placement has already answered to, so that one which reaches it again by a second route is answered once. A
+	 * Quest keeps the ones that completed it lately. A Prerequisite Gate keeps the last one it passed on.
+	 */
 	UPROPERTY(SaveGame)
 	TArray<FOriginatingEventID> HandledEvents;
 
-	/** For a node that waits for its prerequisites or its giver: every activation that reached it, in order. */
+	/**
+	 * For a Quest: every activation that has reached it and not started it yet, in order. There is more than one only while it waits on
+	 * its prerequisites. Each starts its own entries when the Quest starts, so several outcomes that lead into one waiting Quest all
+	 * count. In a save, a quest that waits for its giver has the one activation it was offered with here instead.
+	 */
 	UPROPERTY(SaveGame)
 	TArray<FQuestObjectiveRuntimeContext> Arrivals;
+
+	/**
+	 * While this placement waits on its prerequisites: the tag it was activated by, which it starts under. Not saved: after a load it
+	 * waits under its own tag.
+	 */
+	UPROPERTY()
+	FGameplayTag DeferredTag;
+
+	/**
+	 * The completion that last activated this placement or woke it from waiting, if one did. A Prerequisite Gate reads it to pass one
+	 * completion on once. Not saved: a load takes it from the activation the placement was waiting with.
+	 */
+	UPROPERTY()
+	FOriginatingEventID LastIncomingEventID;
 
 	/**
 	 * The manager offered this placement through a giver. Prerequisites then gate activation as well: the give checks them. Without

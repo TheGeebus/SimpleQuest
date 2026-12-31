@@ -28,7 +28,7 @@ class SIMPLEQUEST_API UQuestStep : public UQuestNodeBase
 	friend class FQuestStepGateTestAccess;
 
 public:
-	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
+	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites) override;
 
 	virtual bool IsStepNode() const override { return true; }
 	

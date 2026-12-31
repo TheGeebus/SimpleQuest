@@ -6466,6 +6466,27 @@ bool FQuestStepGate_SaveAnywhereWaiting::RunTest(const FString& Parameters)
 		{ StartIt, FinishGated, CountInInner, CountInInner, FinishDeep, ActivateIt(TEXT("activate Gated again"), TAG_StepGate_Gated), FinishGated,
 			CountInInner, CountInInner, FinishDeep });
 
+	// Two wires bring Gated's completion to a Prerequisite Gate, one of them by way of another node, and the gate leads into Chapter. A
+	// save between the two has to say the gate already passed that completion on, or the load passes it on again and Chapter is entered twice.
+	SaveEverywhere(*this, TEXT("two wires to a gate"), [this](FSaveFixture& F)
+	{
+		if (!F.BuildUnwired(*this)) return false;
+		FAccess::SetAuthoredId(F.Gated, FGuid(0x51, 0x52, 0x53, 0x54));   // the same in the game that loads, as a compiled Step's is
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+
+		UQuestStepGateTestGate* Gate;
+		UQuestStepGateTestUtility* Through;
+		const FName GateKey = F.Place(TAG_StepGate_Questline, Gate);
+		const FName ThroughKey = F.Place(TAG_StepGate_Questline, Through);
+		FAccess::WireForward(Gate, TAG_StepGate_Chapter);
+		FAccess::WireForward(Through, GateKey);
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, GateKey);
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, ThroughKey);
+		return true;
+	},
+		{ StartIt, FinishGated });
+
 	// A Quest that completes and starts again while its first start still has something to start. See BuildLoopedChapter.
 	ON_SCOPE_EXIT { UQuestStepGateTestObjective::WhenStarted = nullptr; };
 	SaveEverywhere(*this, TEXT("looped while it starts"), [this](FSaveFixture& F) { return BuildLoopedChapter(*this, F); },
@@ -8011,6 +8032,331 @@ bool FQuestStepGate_EachRunOfAStepIsCounted::RunTest(const FString& Parameters)
 
 	if (!F.StartLive(*this, F.Gated)) return false;
 	TestTrue(TEXT("Gated's second run started later than its first, by the counter"), FAccess::StartedAt(F.Manager, F.Gated) > FirstRun);
+	return true;
+}
+
+/**
+ * Two games can wait on the same Quest at the same time. Which tag a waiting Quest will start under, and the activations that reached
+ * it while it waited, are what one game knows about it. Both used to be written on the Quest itself, which the games share: the first
+ * game to meet its prerequisite started the Quest with both games' activations, and left the other game nothing to start it with.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_TwoGamesWaitOnOneQuest,
+	"SimpleQuest.NodeCall.TwoGamesCanWaitOnTheSameQuestAtTheSameTime", QuestStepGateTest::Flags)
+bool FQuestNodeCall_TwoGamesWaitOnOneQuest::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FQuestStepGateTestAccess::Prerequisites(First.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	First.RequestActivation(TAG_StepGate_Chapter);
+	Second.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("the first game is waiting on Chapter's prerequisite"), First.IsWaiting(First.Chapter))
+		|| !TestTrue(TEXT("the second game is waiting on Chapter's prerequisite"), Second.IsWaiting(First.Chapter)))
+	{
+		return false;
+	}
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter was entered in the first game, which activated it once"), First.StartsOf(TAG_StepGate_Chapter), 1);
+	TestTrue(TEXT("Inner, which Chapter starts, is Live in the first game"), First.IsLive(TAG_StepGate_Inner));
+	TestEqual(TEXT("times Chapter was entered in the second game, whose door is still shut"), Second.StartsOf(TAG_StepGate_Chapter), 0);
+	TestTrue(TEXT("the second game is still waiting on Chapter's prerequisite"), Second.IsWaiting(First.Chapter));
+
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter was entered in the second game, once its own door opened"), Second.StartsOf(TAG_StepGate_Chapter), 1);
+	TestTrue(TEXT("Inner, which Chapter starts, is Live in the second game"), Second.IsLive(TAG_StepGate_Inner));
+	TestEqual(TEXT("times Chapter was entered in the first game after that"), First.StartsOf(TAG_StepGate_Chapter), 1);
+	return true;
+}
+
+/**
+ * Which completion a Prerequisite Gate last passed on is what one game knows about it. A gate passes one completion on once, however
+ * many wires bring it, and tells completions apart by the Step that completed and the quest time it completed at. Two games that have
+ * played for the same length of time give the same Step's completion the same identity. The gate used to keep the last one on itself,
+ * so the second game's gate took its own game's completion for one it had already passed on.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AGatePassesOnInEachGame,
+	"SimpleQuest.NodeCall.APrerequisiteGateThatPassedACompletionOnInOneGamePassesItOnInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AGatePassesOnInEachGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	FAccess::SetAuthoredId(First.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(First.Source, TAG_StepGate_Done, First.AddUtility(TAG_StepGate_Questline, Gate));
+	FAccess::WireForward(Gate, TAG_StepGate_Gated);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	if (!First.StartLive(*this, First.Source) || !First.CompleteObjective(*this, First.Source)) return false;
+	if (!TestEqual(TEXT("times Gated, which the gate leads to, has started in the first game"), First.StartsOf(TAG_StepGate_Gated), 1)) return false;
+
+	if (!Second.StartLive(*this, First.Source) || !Second.CompleteObjective(*this, First.Source)) return false;
+	TestEqual(TEXT("times Gated, which the gate leads to, has started in the second game"), Second.StartsOf(TAG_StepGate_Gated), 1);
+	return true;
+}
+
+/**
+ * Which completions a Quest has already answered to is what one game knows about it. A Quest that a completion inside it completes
+ * answers to that completion once, however many of its tags bring it. The Quest used to keep those on itself, so with two games that
+ * have played for the same length of time, the second game's Quest took its own Step's completion for one it had already answered to,
+ * and never completed.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AQuestCompletesInEachGame,
+	"SimpleQuest.NodeCall.AQuestThatAStepCompletedInOneGameIsCompletedByThatStepInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AQuestCompletesInEachGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FAccess::SetAuthoredId(First.Inner, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FAccess::WireExit(First.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	if (!First.StartLive(*this, First.Chapter) || !First.CompleteObjective(*this, First.Inner)) return false;
+	if (!TestTrue(TEXT("Chapter completed in the first game when Inner did"), First.IsCompleted(TAG_StepGate_Chapter))) return false;
+
+	if (!Second.StartLive(*this, First.Chapter) || !Second.CompleteObjective(*this, First.Inner)) return false;
+	TestTrue(TEXT("Chapter completed in the second game when Inner did there"), Second.IsCompleted(TAG_StepGate_Chapter));
+	return true;
+}
+
+/**
+ * A Quest that still waits in one game goes on recording there that it was refused, after it has started in another. Which tag a
+ * waiting Quest was activated by is what one game knows about it, and the refusal is recorded under that tag. It used to be written on
+ * the Quest itself, which the games share, and the first game to start the Quest cleared it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AWaitingQuestKeepsItsTagInEachGame,
+	"SimpleQuest.NodeCall.AQuestStillWaitingInOneGameRecordsItsRefusalsAfterItStartsInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AWaitingQuestKeepsItsTagInEachGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// Chapter needs the door open and Source done. Meeting one of the two wakes it, and it is refused again.
+	FChapterFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FAccess::AddEntry(First.Chapter, TAG_StepGate_Inner);
+	FPrerequisiteExpression& Prerequisites = FAccess::Prerequisites(First.Chapter);
+	const int32 AndIndex = Prerequisites.AddCombinator(EPrerequisiteExpressionType::And);
+	Prerequisites.AddCombinatorChild(AndIndex, Prerequisites.AddFactLeaf(TAG_StepGate_DoorOpen));
+	Prerequisites.AddCombinatorChild(AndIndex, Prerequisites.AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName()));
+	Prerequisites.RootIndex = AndIndex;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	First.RequestActivation(TAG_StepGate_Chapter);
+	Second.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("both games are waiting on Chapter's prerequisites"),
+		First.IsWaiting(First.Chapter) && Second.IsWaiting(First.Chapter))) return false;
+	if (!TestEqual(TEXT("refused activations of Chapter on record in the second game, which activated it once"),
+		Second.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 1)) return false;
+
+	// The first game meets both, and Chapter starts there.
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!First.StartLive(*this, First.Source) || !First.CompleteObjective(*this, First.Source)) return false;
+	if (!TestFalse(TEXT("the first game is waiting on Chapter once both its prerequisites were met there"),
+		First.IsWaiting(First.Chapter))) return false;
+
+	// The second game meets one of the two.
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("the second game is still waiting on Chapter with one of its two prerequisites met"), Second.IsWaiting(First.Chapter));
+	TestEqual(TEXT("refused activations of Chapter on record in the second game, once one of its two prerequisites was met there"),
+		Second.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 2);
+	return true;
+}
+
+/**
+ * A Quest whose wait on its prerequisites is ended keeps nothing from that wait. Nested waits inside Chapter, and Chapter is resolved
+ * from outside, which ends everything inside it. The activation Nested was waiting with belongs to the run that was ended: when Chapter
+ * is entered again and Nested waits and starts, Nested is entered for the one activation that reached it since.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AWaitThatWasEndedLeavesNothing,
+	"SimpleQuest.NodeCall.AQuestWhoseWaitWasEndedIsEnteredOnceWhenItWaitsAgainAndStarts", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AWaitThatWasEndedLeavesNothing::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+	FQuestStepGateTestAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+	FQuestStepGateTestAccess::Prerequisites(F.Nested).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Nested waits on its prerequisite"), F.IsWaiting(F.Nested))) return false;
+	F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
+	if (!TestFalse(TEXT("Nested still waits on its prerequisite once Chapter was resolved"), F.IsWaiting(F.Nested))) return false;
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Nested waits on its prerequisite when Chapter is entered again"), F.IsWaiting(F.Nested))) return false;
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("Deep is Live once the door is open"), F.IsLive(TAG_StepGate_Deep))) return false;
+	TestEqual(TEXT("times Nested was entered, which one activation has reached since its wait was ended"), F.StartsOf(TAG_StepGate_Nested), 1);
+	return true;
+}
+
+/**
+ * An activation that bypasses prerequisites starts a Quest whose prerequisite is unmet, and stops it waiting if an earlier activation
+ * left it waiting. The prerequisite being met afterward does not start it a second time.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ABypassStartsAWaitingQuest,
+	"SimpleQuest.NodeCall.AnActivationThatBypassesPrerequisitesStartsAWaitingQuestAndStopsItWaiting", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ABypassStartsAWaitingQuest::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FQuestStepGateTestAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter waits on its prerequisite"), F.IsWaiting(F.Chapter))) return false;
+
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest,
+		FQuestActivationRequestEvent(TAG_StepGate_Chapter, FQuestObjectiveActivationParams(), true));
+	TestTrue(TEXT("Chapter is Live once an activation bypassed its prerequisite"), F.IsLive(TAG_StepGate_Chapter));
+	TestFalse(TEXT("Chapter still waits on its prerequisite once it has started"), F.IsWaiting(F.Chapter));
+
+	const int32 EnteredByTheBypass = F.StartsOf(TAG_StepGate_Chapter);
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter was entered because the door opened after it had started"),
+		F.StartsOf(TAG_StepGate_Chapter) - EnteredByTheBypass, 0);
+	return true;
+}
+
+/**
+ * One completion that reaches a Quest's exit by two wires completes the Quest once. Here Inner's outcome is wired to Chapter's exit, and
+ * to a node that leads to the same exit.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AQuestCompletesOnceForOneCompletion,
+	"SimpleQuest.NodeCall.OneCompletionThatReachesAQuestsExitByTwoWiresCompletesItOnce", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AQuestCompletesOnceForOneCompletion::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestUtility* Through = nullptr;
+	const FName ThroughKey = F.AddUtility(TAG_StepGate_Chapter, Through);
+	FAccess::SetAuthoredId(F.Inner, FGuid::NewGuid());   // a compiled Step has an authored ID, which its events are known by
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::WireOutcome(F.Inner, TAG_StepGate_Done, ThroughKey);
+	FAccess::WireForwardExit(Through, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	FAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	F.Register();
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Inner is Live once Chapter has started"), F.IsLive(TAG_StepGate_Inner))) return false;
+	if (!F.CompleteObjective(*this, F.Inner)) return false;
+	if (!TestEqual(TEXT("times the node between Inner and the exit was reached"), Through->TimesActivated, 1)) return false;
+	TestEqual(TEXT("times Chapter completed"), F.QuestState->GetResolutionHistory(TAG_StepGate_Chapter).Num(), 1);
+	return true;
+}
+
+/**
+ * What a Quest and a Prerequisite Gate remember of the completions they answered to goes when their run is ended from outside. Inner
+ * completes Chapter, Chapter is entered again and resolved from outside, and then Inner completes it a third time: the same Step at the
+ * same quest time as the first, which Chapter and the gate inside it would otherwise take for one they had answered to already.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnsweredCompletionsGoWithTheRun,
+	"SimpleQuest.NodeCall.AQuestResolvedFromOutsideIsCompletedInItsNextRunByTheStepThatCompletedItBefore", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnsweredCompletionsGoWithTheRun::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// A Quest that is replayed has the facts of its outcomes cleared, and FChapterFixture doesn't register those.
+	FGameplayTag PathFacts[2];
+	const FScopedFixtureGameplayTags PathTags(UE_PLUGIN_NAME, UE_MODULE_NAME, {
+		{ PathFacts[0], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Path.StepGateFixture.Done") },
+		{ PathFacts[1], TEXT("SimpleQuest.State.StepGateFixture.Chapter.Inner.Path.StepGateFixture.Done") } });
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	UQuestStepGateTestUtility* Counter = nullptr;
+	const FName GateKey = F.AddUtility(TAG_StepGate_Chapter, Gate);
+	FAccess::WireForward(Gate, F.AddUtility(TAG_StepGate_Chapter, Counter));
+	FAccess::SetAuthoredId(F.Inner, FGuid::NewGuid());
+	FAccess::SetResettable(F.Chapter, true);
+	FAccess::SetResettable(F.Inner, true);
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::WireOutcome(F.Inner, TAG_StepGate_Done, GateKey);
+	FAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	F.Register();
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!F.CompleteObjective(*this, F.Inner)) return false;
+	const auto TimesCompleted = [&F]() { return F.QuestState->GetResolutionHistory(TAG_StepGate_Chapter).Num(); };
+	if (!TestEqual(TEXT("times Chapter has completed once Inner completed it"), TimesCompleted(), 1)) return false;
+	if (!TestEqual(TEXT("times the gate inside Chapter has passed Inner's completion on"), Counter->TimesActivated, 1)) return false;
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
+	if (!TestEqual(TEXT("times Chapter has completed once it was resolved from outside"), TimesCompleted(), 2)) return false;
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Inner is Live once Chapter is entered a third time"), F.IsLive(TAG_StepGate_Inner))) return false;
+	if (!F.CompleteObjective(*this, F.Inner)) return false;
+	TestEqual(TEXT("times Chapter has completed once Inner completed it again"), TimesCompleted(), 3);
+	TestEqual(TEXT("times the gate inside Chapter has passed Inner's completion on, the second being after its run was ended"),
+		Counter->TimesActivated, 2);
+	return true;
+}
+
+/**
+ * A Prerequisite Gate passes one completion on once when two wires bring it. Here Source's outcome is wired to the gate, and to a node
+ * that leads to the gate. Nothing wakes the gate: it has no prerequisite.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AGatePassesOnOnceForTwoWires,
+	"SimpleQuest.NodeCall.APrerequisiteGatePassesOneCompletionOnOnceWhenTwoWiresBringIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AGatePassesOnOnceForTwoWires::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	UQuestStepGateTestUtility* Through = nullptr;
+	UQuestStepGateTestUtility* Counter = nullptr;
+	const FName GateKey = F.AddUtility(TAG_StepGate_Questline, Gate);
+	const FName ThroughKey = F.AddUtility(TAG_StepGate_Questline, Through);
+	FAccess::WireForward(Gate, F.AddUtility(TAG_StepGate_Questline, Counter));
+	FAccess::WireForward(Through, GateKey);
+	FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, GateKey);
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, ThroughKey);
+	F.Register();
+
+	if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
+	if (!TestEqual(TEXT("times the node between Source and the gate was reached"), Through->TimesActivated, 1)) return false;
+	TestEqual(TEXT("times the gate passed Source's completion on"), Counter->TimesActivated, 1);
 	return true;
 }
 

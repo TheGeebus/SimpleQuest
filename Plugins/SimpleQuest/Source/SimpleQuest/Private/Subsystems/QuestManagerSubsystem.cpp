@@ -1646,11 +1646,14 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         if (NodeGuid.IsValid() && PendingDeferredActivations.RemoveAndCopyValue(NodeGuid, Deferred))
         {
             Node->PendingActivationContext = Deferred;
-            Node->LastIncomingEventID = Deferred.IncomingParams.OriginatingEventID;
-            if (UQuest* Quest = Cast<UQuest>(Node))
             {
-                Quest->PendingEntryActivations = Saved.Arrivals;
-                if (Quest->PendingEntryActivations.IsEmpty()) Quest->PendingEntryActivations.Add(Deferred);   // an older save has only the last one
+                FQuestToDoNodeState& Record = RecordOf(*Node);
+                Record.LastIncomingEventID = Deferred.IncomingParams.OriginatingEventID;
+                if (Node->IsA<UQuest>())
+                {
+                    Record.Arrivals = Saved.Arrivals;
+                    if (Record.Arrivals.IsEmpty()) Record.Arrivals.Add(Deferred);   // an older save has only the last one
+                }
             }
             Node->DeferActivation(MakeNodeCall(), Node->GetContextualTag());
             DoFirst(EQuestToDoKind::Wake, Node, Node->GetContextualTag());
@@ -1914,7 +1917,7 @@ TMap<FGuid, FQuestObjectiveRuntimeContext> UQuestManagerSubsystem::CaptureDeferr
         if (IsWaitingForRestore(Node)) continue;
 
         // Armed-and-waiting on a prereq - the reliable signal for BOTH content and tag-less utility nodes (a Prereq Gate
-        // defers with an invalid DeferredContextualTag, which the old tag check missed).
+        // waits under no tag at all, which the old tag check missed).
         if (!IsAwaitingPrerequisite(Node)) continue;
 
         const FGuid NodeGuid = Node->GetQuestGuid();
@@ -2233,7 +2236,7 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
     }
     else
     {
-        Swap(Item.Arrivals, QuestNode->PendingEntryActivations);
+        Swap(Item.Arrivals, RecordOf(*Node).Arrivals);
         QuestNode->PendingActivationContext = FQuestObjectiveRuntimeContext{};
         if (Item.Arrivals.IsEmpty()) Item.Arrivals.AddDefaulted();   // a direct Activate call queues nothing, and Any-Outcome entries still fire
     }
@@ -2893,21 +2896,18 @@ void UQuestManagerSubsystem::ActOnActivation(const FQuestToDo& Item)
     // immediately, or later via TryActivateDeferred when a leaf fact arrives.
     Node->PendingActivationContext.IncomingOutcomeTag = IncomingOutcomeTag;
 
-    // For UQuest containers, snapshot this cascade's params into the per-cascade queue. HandleOnNodeStarted drains the
-    // queue and fires entry routes for each cascade - necessary so fan-in convergence patterns (multiple upstream
+    // For UQuest containers, snapshot this cascade's params into the queue on this game's record of the Quest. HandleOnNodeStarted
+    // takes the queue and fires entry routes for each cascade - necessary so fan-in convergence patterns (multiple upstream
     // outcomes converging at a single deferred Quest) all route correctly when the prereq satisfies. Without this
     // snapshot, only the most-recently-stamped IncomingOutcomeTag would survive, dropping earlier cascades.
-    if (UQuest* QuestNode = Cast<UQuest>(Node))
-    {
-        QuestNode->PendingEntryActivations.Add(QuestNode->PendingActivationContext);
-    }
+    if (Node->IsA<UQuest>()) RecordOf(*Node).Arrivals.Add(Node->PendingActivationContext);
 
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("ActOnActivation: '%s' activating (source '%s', outcome '%s')"),
         *NodeTagName.ToString(),
         *Item.SourceTagName.ToString(),
         *IncomingOutcomeTag.ToString());
 
-    Node->Activate(MakeNodeCall(), Item.Tag);
+    Node->Activate(MakeNodeCall(), Item.Tag, Item.bBypassPrerequisites);
 }
 
 void UQuestManagerSubsystem::LoadCompiledDisplayIni() const
@@ -3558,7 +3558,7 @@ void UQuestManagerSubsystem::ActivateAndComplete(const FGameplayTag QuestTag, co
     Activation.IncomingParams = Completion.CallerParams;
     Activation.Provenance = EQuestActivationProvenance::ExternalAPI;
     Node->PendingActivationContext = Activation;
-    if (UQuest* Quest = Cast<UQuest>(Node)) Quest->PendingEntryActivations.Add(Activation);
+    if (Node->IsA<UQuest>()) RecordOf(*Node).Arrivals.Add(Activation);
 
     // Not through ActivateNodeByTag, where its Giver, its prerequisites, or a hold would stop it. An earlier activation may still be waiting
     // on those prerequisites, and must not start the quest later.
@@ -4035,7 +4035,7 @@ void UQuestManagerSubsystem::OnAwaitedFactAdded(FGameplayTag Channel, const FWor
     if (QuestStateSubsystem)
     {
         const FOriginatingEventID FactEventID = QuestStateSubsystem->GetPathFactWriteEventID(Event.StateTag);
-        if (FactEventID.IsValid()) Node->LastIncomingEventID = FactEventID;
+        if (FactEventID.IsValid()) RecordOf(*Node).LastIncomingEventID = FactEventID;
     }
 
     Node->TryActivateDeferred(MakeNodeCall());
@@ -4060,7 +4060,7 @@ void UQuestManagerSubsystem::OnAwaitedResolutionRecorded(FGameplayTag Channel, c
         *NameForLog(Node), *Channel.ToString(), *Event.GetQuestTag().ToString(),
         Event.OriginatingEventID.IsValid() ? *Event.OriginatingEventID.AuthoredNodeGuid.ToString(EGuidFormats::Short) : TEXT("(invalid)"));
 
-    Node->LastIncomingEventID = Event.OriginatingEventID;
+    RecordOf(*Node).LastIncomingEventID = Event.OriginatingEventID;
     Node->TryActivateDeferred(MakeNodeCall());
 }
 
@@ -4071,7 +4071,7 @@ void UQuestManagerSubsystem::OnAwaitedEntryRecorded(FGameplayTag Channel, const 
     UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("OnAwaitedEntryRecorded: waiting='%s' wokeOnChannel='%s' eventQuestTag='%s'"),
         *NameForLog(Node), *Channel.ToString(), *Event.GetQuestTag().ToString());
 
-    Node->LastIncomingEventID = Event.OriginatingEventID;
+    RecordOf(*Node).LastIncomingEventID = Event.OriginatingEventID;
     Node->TryActivateDeferred(MakeNodeCall());
 }
 
@@ -4456,7 +4456,7 @@ void UQuestManagerSubsystem::DeriveContainerLive(FGameplayTag ContainerTag)
     else if (!bAnyInnerLive && bCurrentlyLive)
     {
         RemoveStateFactAcrossPerspectives(ContainerTag, EQuestStateLeaf::Live);
-        // ResolvedByEvents is intentionally NOT cleared here. Under multi-tag fanout, a single logical gameplay
+        // The record's HandledEvents is intentionally NOT cleared here. Under multi-tag fanout, a single logical gameplay
         // event can produce two sequential cascades (one per per-context Step), and the first cascade's resolution
         // causes this branch to fire mid-event - clearing the set here would empty it before the second cascade
         // arrives at the wrapper, defeating the gate. The set is kept bounded by the prune-on-add logic in
@@ -4700,9 +4700,11 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(UQuestNodeBase* Wrapp
         // a single Live phase from a different originating Step (different authored GUID) produce distinct
         // event IDs and proceed normally. Invalid event IDs (default-constructed, when no completion led here) skip
         // the dedupe logic entirely so non-cascade paths aren't filtered.
-        if (UQuest* WrapperContainer = Cast<UQuest>(WrapperNode); WrapperContainer && OriginatingEventID.IsValid())
+        if (WrapperNode->IsA<UQuest>() && OriginatingEventID.IsValid())
         {
-            if (WrapperContainer->ResolvedByEvents.Contains(OriginatingEventID))
+            // On this game's record of the Quest: the Quest itself is shared with every other game that runs the questline.
+            TArray<FOriginatingEventID>& Answered = RecordOf(*WrapperNode).HandledEvents;
+            if (Answered.Contains(OriginatingEventID))
             {
                 UE_LOG(LogSimpleQuestActivation, Verbose,
                     TEXT("FireWrapperBoundaryCompletion: skipping '%s' outcome='%s' - already resolved by event guid=%s ts=%.3f"),
@@ -4718,14 +4720,11 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(UQuestNodeBase* Wrapp
             // same world time would produce an identical entry already in the set, caught by the Contains
             // check above). Keeps the set bounded to events from the current tick - typically 1 entry,
             // occasionally a few for multi-resolution scenarios. No unbounded growth across session length.
-            for (auto It = WrapperContainer->ResolvedByEvents.CreateIterator(); It; ++It)
+            Answered.RemoveAll([&OriginatingEventID](const FOriginatingEventID& Earlier)
             {
-                if (It->ResolutionTimestamp < OriginatingEventID.ResolutionTimestamp)
-                {
-                    It.RemoveCurrent();
-                }
-            }
-            WrapperContainer->ResolvedByEvents.Add(OriginatingEventID);
+                return Earlier.ResolutionTimestamp < OriginatingEventID.ResolutionTimestamp;
+            });
+            Answered.Add(OriginatingEventID);
         }
 
         UE_LOG(LogSimpleQuestActivation, Verbose,

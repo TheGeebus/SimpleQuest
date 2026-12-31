@@ -145,6 +145,9 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	 */
 	friend class UQuestNodeBase;
 
+	/** Keeps the last completion it passed on in its game's record of it. */
+	friend class UPrereqGateNode;
+
 	/** These have the manager listen to the bus on their behalf. */
 	friend class UActivationGroupListenerNode;
 	friend class UQuestPrereqRuleNode;

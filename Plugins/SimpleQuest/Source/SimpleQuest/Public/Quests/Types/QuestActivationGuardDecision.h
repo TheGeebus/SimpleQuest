@@ -14,7 +14,7 @@
  *   - Refuse* values: caller logs and returns; no side effects.
  *   - ContainerReentry: caller logs the re-entry, then falls through to the post-gate
  *     side effects (Deactivated clear, cascade origin, IncomingOutcomeTag stamp,
- *     PendingEntryActivations append, Activate call). The Block check passed.
+ *     the arrival queued on the Quest's record, Activate call). The Block check passed.
  *   - GiverGateFire: caller runs the giver-gate handler block (SetQuestPendingGiver +
  *     FQuestActivatedEvent publish + EnablementWatch register, which publishes
  *     FQuestEnabledEvent) and returns. The node may be Blocked: Block refuses the give,

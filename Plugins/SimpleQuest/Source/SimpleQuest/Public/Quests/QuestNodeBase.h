@@ -197,8 +197,11 @@ public:
      * Entry point for node activation. Base implementation evaluates PrerequisiteExpression against WorldState; activates immediately
      * if satisfied, otherwise defers. UQuestStep overrides this to bypass prerequisite gating for non-giver steps (prerequisites gate
      * progression or completion instead - see EPrerequisiteGateMode).
+     *
+     * bBypassPrerequisites starts the node whatever its prerequisites say. It also stops the node waiting, if an earlier activation
+     * left it waiting in the call's game.
      */
-    virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
+    virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites);
     
     /** Resolve a raw, editor-time FName tag created by the graph compiler into the registered runtime FGameplayTag */
     void ResolveContextualTag(FName TagName);
@@ -526,19 +529,6 @@ protected:
     TObjectPtr<UQuestDisplayData> DisplayData;
 
 private:
-    /** Stores the contextual tag while waiting for prerequisites to clear */
-    FGameplayTag DeferredContextualTag;
-
-    /**
-     * Cascade event ID associated with the most recent wake-up of this node - either a cascade arrival
-     * (stamped via PendingActivationContext.IncomingParams.OriginatingEventID) or a wake-up by the quest manager, which was
-     * listening for this node's prerequisite (from the triggering FQuestResolutionRecordedEvent / FQuestEntryRecordedEvent
-     * payload, or looked up for the path fact that a fact event added).
-     * Read by subclasses with per-event-ID deduplication logic (UPrereqGateNode); invalid when the wake-up was
-     * not cascade-driven (raw Fact event with no OriginatingEventID plumbed).
-     */
-    FOriginatingEventID LastIncomingEventID;
-
     /**
      * Starts this node in the call's game if its prerequisite is met there now and it isn't Blocked, and leaves it waiting if not.
      * The call's quest manager calls this when something the prerequisite reads changes in its game, when a hold on one of the
@@ -546,20 +536,13 @@ private:
      */
     void TryActivateDeferred(const FQuestNodeCall& Call);
 
-    /**
-     * One-shot prerequisite-bypass directive for the next Activate. Set by ActivateNodeByTag from its
-     * bBypassPrerequisites parameter (re-stamped on every call, so it never goes stale); consumed and cleared in
-     * Activate, which then skips prereq evaluation and tears down any pending deferral. Cleared in ResetTransientState.
-     */
-    bool bBypassPrerequisitesOnce = false;
-
 public:
     /**
      * Current evaluation of this node's prerequisite expression, with per-leaf detail. A pure read: it evaluates against the
      * subsystems it is handed and caches nothing, so a caller sees present truth rather than the last value some other path
      * happened to push. A node with no wired prerequisites reports bIsAlways and bSatisfied true over an empty Leaves array.
      *
-     * Reports what the EXPRESSION says, deliberately ignoring bBypassPrerequisitesOnce: a one-shot activation bypass does not
+     * Reports what the EXPRESSION says, deliberately ignoring an activation that bypasses prerequisites: a one-shot bypass does not
      * make an unsatisfied prerequisite satisfied, and a surface that showed otherwise would hide the thing being inspected.
      */
     virtual FQuestPrereqStatus GetPrerequisiteStatus(const UWorldStateSubsystem* WorldState, const UQuestStateSubsystem* QuestState) const;
@@ -600,7 +583,6 @@ public:
     FORCEINLINE const FText& GetDisplayName() const { return DisplayName; }
     FORCEINLINE const FText& GetDescription() const { return Description; }
     FORCEINLINE UQuestDisplayData* GetDisplayData() const { return DisplayData; }
-    FORCEINLINE const FOriginatingEventID& GetLastIncomingEventID() const { return LastIncomingEventID; }
     FORCEINLINE const TMap<FName, FQuestNodeTagList>& GetNextNodesToDeactivateByPath() const { return NextNodesToDeactivateByPath; }
     FORCEINLINE const TSet<FName>& GetNextNodesToDeactivateOnAnyOutcome() const { return NextNodesToDeactivateOnAnyOutcome; }
 };

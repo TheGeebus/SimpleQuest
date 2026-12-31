@@ -27,26 +27,12 @@ class SIMPLEQUEST_API UPrereqGateNode : public UQuestNodeBase
 	friend class UQuestManagerSubsystem;
 
 protected:
+	/**
+	 * Passes the activation on, once for each completion. The same completion can reach a gate twice: by waking it, when that
+	 * completion meets the last of the gate's prerequisites, and by a wire into the gate. Each game keeps the last completion its gate
+	 * passed on (FQuestToDoNodeState::HandledEvents), and the gate does nothing for that one again. An activation that no completion
+	 * led to is always passed on.
+	 */
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual bool UseSymmetricPrereqSubscription() const override { return true; }
-
-	/**
-	 * PIE-session reset - clears LastFiredEventID so a fresh play session doesn't carry over the previous
-	 * session's deduplication state. Always call Super first.
-	 */
-	virtual void ResetTransientState() override;
-	
-	/** Clears LastFiredEventID when a run ends, as ResetTransientState does between PIE sessions. Always call Super first. */
-	virtual void EndRun(const FQuestNodeCall& Call) override;
-
-private:
-	/**
-	 * The OriginatingEventID this gate most recently fired for. Per-event-ID deduplication: when the same cascade
-	 * event reaches the gate via both the prereq deferral path AND a direct Enter wire (e.g., a Step whose
-	 * completion both satisfies the gate's last prereq AND cascades downstream to the gate), the gate fires
-	 * once. Subsequent cascades (different OriginatingEventID) fire normally.
-	 *
-	 * Invalid by default; set after each successful fire. ResetTransientState clears it on PIE re-entry.
-	 */
-	FOriginatingEventID LastFiredEventID;
 };

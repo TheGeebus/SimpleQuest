@@ -665,7 +665,6 @@ bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 	case 1:
 		// Asked again, because a subscriber to one of those facts can have started the node or blocked it.
 		Node->PendingActivationContext = Item.Context;
-		Node->bBypassPrerequisitesOnce = Item.bBypassPrerequisites;
 		ActOnActivation(Item);
 		return true;
 
@@ -1361,17 +1360,15 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	State.EndedAt = Record.EndedAt;
 	State.RunEndedAt = Record.RunEndedAt;
 	State.bWasGiverGated = Record.bWasGiverGated;
-
-	const UQuest* Quest = Cast<UQuest>(Node);
-	const UPrereqGateNode* Gate = Cast<UPrereqGateNode>(Node);
-	if (Quest) State.HandledEvents = Quest->ResolvedByEvents.Array();
-	else if (Gate && Gate->LastFiredEventID.IsValid()) State.HandledEvents.Add(Gate->LastFiredEventID);
+	State.HandledEvents = Record.HandledEvents;
 
 	const FGameplayTag Tag = Node->GetContextualTag();
 	if (!Tag.IsValid()) return State;
 
+	// The record's queue is saved for a Quest that waits on its prerequisites. One that waits for its giver has the activation it was
+	// offered with instead.
 	const bool bOffered = FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag);
-	if (Quest && IsAwaitingPrerequisite(Node)) State.Arrivals = Quest->PendingEntryActivations;
+	if (Node->IsA<UQuest>() && IsAwaitingPrerequisite(Node)) State.Arrivals = Record.Arrivals;
 	else if (bOffered) State.Arrivals.Add(Node->PendingActivationContext);
 	if (bOffered) State.OfferedTag = Tag;
 
@@ -1409,8 +1406,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::TakeSavedState(UQuestNodeBase* Node)
 	Record.EndedAt = FMath::Max(Record.EndedAt, State.EndedAt);
 	Record.RunEndedAt = FMath::Max(Record.RunEndedAt, State.RunEndedAt);
 	Record.bWasGiverGated |= State.bWasGiverGated;
-	if (UQuest* Quest = Cast<UQuest>(Node)) Quest->ResolvedByEvents.Append(State.HandledEvents);
-	else if (UPrereqGateNode* Gate = Cast<UPrereqGateNode>(Node); Gate && !State.HandledEvents.IsEmpty()) Gate->LastFiredEventID = State.HandledEvents.Last();
+	for (const FOriginatingEventID& Answered : State.HandledEvents) Record.HandledEvents.AddUnique(Answered);
 	return State;
 }
 
@@ -1471,7 +1467,10 @@ void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Sinc
 	if (!IsAwaitingPrerequisite(Node))
 	{
 		// The asset can have lost these prerequisites since the save was made.
-		if (Node->PrerequisiteExpression.IsAlways() && !EndedSince(Since, Node, Tag) && !FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag)) Node->Activate(MakeNodeCall(), Tag);
+		if (Node->PrerequisiteExpression.IsAlways() && !EndedSince(Since, Node, Tag) && !FQuestLifecycleQuery::HasActiveLifecycle(WorldState, Tag))
+		{
+			Node->Activate(MakeNodeCall(), Tag, false);
+		}
 		return;
 	}
 

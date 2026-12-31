@@ -2218,9 +2218,27 @@ bool FQuestStepGate_ResolveQuestStopsTheObjective::RunTest(const FString& Parame
 	TestEqual(TEXT("times Gated's objective was told it was interrupted"), Objective->Interruptions, 1);
 	TestNull(TEXT("Gated's live objective after Gated was resolved"), F.Gated->GetLiveObjective());
 
-	AddExpectedMessagePlain(TEXT("was released by its owning Step"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	// The objective warns each time it tells a framework that has stopped listening: once for the completion, and once for each
+	// of the four reports below.
+	AddExpectedMessagePlain(TEXT("was released by its owning Step"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 5);
 	Objective->CompleteNow(TAG_StepGate_Done);
 	TestEqual(TEXT("COMPLETED events for Gated after its old objective tried to complete it too"), F.Listener->Count(TEXT("Ended")), 1);
+
+	// Nothing else it reports is heard either.
+	using FHears = UQuestStepGateTestListener;
+	F.Signals->SubscribeMessage<FQuestProgressEvent>(TAG_StepGate_Gated, F.Listener.Get(), &FHears::OnProgress);
+	F.Signals->SubscribeMessage<FQuestTriggerResponseEvent>(TAG_StepGate_Gated, F.Listener.Get(), &FHears::OnTriggerResponded);
+	F.Signals->SubscribeMessage<FQuestTriggerDeactivatedEvent>(TAG_StepGate_Gated, F.Listener.Get(), &FHears::OnTriggerDeactivated);
+	F.Signals->SubscribeMessage<FQuestTriggerSatisfiedEvent>(TAG_StepGate_Gated, F.Listener.Get(), &FHears::OnTriggerSatisfied);
+	Objective->ReportNow();
+	Objective->RefuseTriggerNow();
+	Objective->EndTriggerNow();
+	Objective->CountTriggerNow();
+	const TCHAR* Reports[] = { TEXT("Progress"), TEXT("TriggerResponded"), TEXT("TriggerRefused"), TEXT("TriggerDeactivated"), TEXT("TriggerSatisfied") };
+	for (const TCHAR* Report : Reports)
+	{
+		TestEqual(*FString::Printf(TEXT("times %s was heard from the objective Gated had let go of"), Report), F.Listener->Count(Report), 0);
+	}
 	return true;
 }
 
@@ -7505,8 +7523,9 @@ bool FQuestStepGate_AWaitThatEndedDuringTheEventStartsNothing::RunTest(const FSt
  * the quest manager, which was listening for that, wakes the gate, and then the Step's own wire activates the gate as well. The manager
  * tells the gate which event woke it, and the wire brings the same event, so the gate lets the second one go by.
  *
- * Two kinds of prerequisite are left out. A plain fact has no event behind it. And ENTRY RECORDED, which is what announces a quest
- * being entered, does not yet say which event entered the quest, so a gate that waits on that cannot tell the two apart.
+ * A quest being entered comes after the others, because there the event is another Step's completion: one of its wires enters Source,
+ * and the next leads to the gate. ENTRY RECORDED says which event entered the quest, and the gate goes by that. A plain fact is left
+ * out, because it has no event behind it.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AWokenGatePassesOneEventOnOnce,
 	"SimpleQuest.StepGate.AGateWokenByAnEventPassesItOnOnceWhenAWireBringsItToo", QuestStepGateTest::Flags)
@@ -7538,6 +7557,29 @@ bool FQuestStepGate_AWokenGatePassesOneEventOnOnce::RunTest(const FString& Param
 		if (!Kind.Meet(*this, F)) return false;
 		TestEqual(*(Case + TEXT("times the gate passed Source's completion on")), Counter->TimesActivated, 1);
 		TestFalse(*(Case + TEXT("the gate still waits on it")), F.IsWaiting(Gate));
+	}
+
+	// A quest being entered. Gated's completion is the event: its first wire enters Source, which meets the gate's prerequisite, and
+	// its second leads to the gate.
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestGate* Gate = nullptr;
+		UQuestStepGateTestUtility* Counter = nullptr;
+		const FName GateKey = F.AddUtility(TAG_StepGate_Questline, Gate);
+		FAccess::AddEntry(F.Graph.Get(), GateKey);
+		FAccess::WireForward(Gate, F.AddUtility(TAG_StepGate_Questline, Counter));
+		FAccess::Prerequisites(Gate).AddEntryLeaf(TAG_StepGate_Source.GetTagName(), FGameplayTag());
+		FAccess::SetAuthoredId(F.Gated, FGuid::NewGuid());
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+		FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, GateKey);
+
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		if (!TestTrue(TEXT("a quest being entered: the gate waits on it"), F.IsWaiting(Gate))) return false;
+		if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+		if (!TestTrue(TEXT("a quest being entered: Gated's completion entered Source"), F.IsLive(TAG_StepGate_Source))) return false;
+		TestEqual(TEXT("a quest being entered: times the gate passed Gated's completion on"), Counter->TimesActivated, 1);
+		TestFalse(TEXT("a quest being entered: the gate still waits on it"), F.IsWaiting(Gate));
 	}
 	return true;
 }
@@ -7605,6 +7647,132 @@ bool FQuestStepGate_NothingToListenForIsNotWaiting::RunTest(const FString& Param
 	F.RequestActivation(TAG_StepGate_Chapter);
 	TestEqual(TEXT("times Chapter has started"), F.StartsOf(TAG_StepGate_Chapter), 0);
 	TestFalse(TEXT("Chapter counts as waiting on its prerequisite"), F.IsWaiting(F.Chapter));
+	return true;
+}
+
+/**
+ * What a Step's objective reports is handled in the game that started the Step: its progress, a trigger it refused, a trigger it is
+ * done with, a trigger it counted, and its completion. That game's quest manager listens to the objective. The Step used to listen,
+ * and passed each report to the game that loaded the questline last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnObjectiveReportsToItsOwnGame,
+	"SimpleQuest.NodeCall.AnObjectiveReportsToTheGameThatStartedItsStep", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnObjectiveReportsToItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FHears = UQuestStepGateTestListener;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+
+	// The second game loads the questline after the first, so it is the game each node last registered with.
+	First.Register();
+	Second.Register();
+	for (FFixture* Game : { &First, &Second })
+	{
+		Game->Signals->SubscribeMessage<FQuestProgressEvent>(TAG_StepGate_Source, Game->Listener.Get(), &FHears::OnProgress);
+		Game->Signals->SubscribeMessage<FQuestTriggerResponseEvent>(TAG_StepGate_Source, Game->Listener.Get(), &FHears::OnTriggerResponded);
+		Game->Signals->SubscribeMessage<FQuestTriggerDeactivatedEvent>(TAG_StepGate_Source, Game->Listener.Get(), &FHears::OnTriggerDeactivated);
+		Game->Signals->SubscribeMessage<FQuestTriggerSatisfiedEvent>(TAG_StepGate_Source, Game->Listener.Get(), &FHears::OnTriggerSatisfied);
+	}
+
+	First.RequestActivation(TAG_StepGate_Source);
+	if (!TestTrue(TEXT("Source is Live in the first game, which activated it"), First.IsLive(TAG_StepGate_Source))) return false;
+	UQuestStepGateTestObjective* Objective = First.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("Source's live test objective"), Objective)) return false;
+
+	Objective->ReportNow();
+	Objective->RefuseTriggerNow();
+	Objective->EndTriggerNow();
+	Objective->CountTriggerNow();
+	for (const TCHAR* Report : { TEXT("Progress"), TEXT("TriggerRefused"), TEXT("TriggerDeactivated"), TEXT("TriggerSatisfied") })
+	{
+		TestEqual(*FString::Printf(TEXT("times the first game heard %s from Source's objective"), Report), First.Listener->Count(Report), 1);
+		TestEqual(*FString::Printf(TEXT("times the second game heard %s from Source's objective"), Report), Second.Listener->Count(Report), 0);
+	}
+
+	Objective->CompleteNow(TAG_StepGate_Done);
+	TestTrue(TEXT("Source completed in the first game, where its objective completed"), First.IsCompleted(TAG_StepGate_Source));
+	TestFalse(TEXT("Source completed in the second game"), Second.IsCompleted(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * An objective that asks whether its progress is allowed is answered by the game that started its Step. Here the Step's prerequisite is
+ * met in the second game only, and the Step runs in the first, so the first game refuses the progress and says why.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnObjectiveAsksItsOwnGame,
+	"SimpleQuest.NodeCall.AnObjectiveAsksTheGameThatStartedItsStepWhetherProgressIsAllowed", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnObjectiveAsksItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	FAccess::SetGateMode(First.Gated, EPrerequisiteGateMode::GatesProgression);
+	FAccess::Prerequisites(First.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	First.Register();
+	Second.Register();
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+
+	if (!First.StartLive(*this, First.Gated)) return false;
+	UQuestStepGateTestObjective* Objective = First.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("Gated's live test objective"), Objective)) return false;
+
+	TestFalse(TEXT("progress the objective asked for was allowed, with the door shut in the game Gated runs in"), Objective->RequestNow());
+	TestEqual(TEXT("times the first game said the prerequisite was unmet"),
+		First.Listener->RefusalsFor(EQuestActivationBlocker::PrereqUnmet), 1);
+	TestEqual(TEXT("times the second game said anything was refused"), Second.Listener->RefusalReasons.Num(), 0);
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestTrue(TEXT("progress the objective asked for was allowed once the door opened in the game Gated runs in"), Objective->RequestNow());
+	return true;
+}
+
+/**
+ * A Quest that is activated again once its prerequisite is met starts, and stops waiting. A Quest that waits on a fact being absent is
+ * not woken when the fact goes away, so the next activation is what starts it. The wait its first activation left used to stay, so
+ * the Quest counted as waiting while it ran, and that is what a save goes by to decide what waits after a load.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AQuestActivatedAgainStopsWaiting,
+	"SimpleQuest.StepGate.AWaitingQuestActivatedAgainWithItsPrerequisiteMetStopsWaiting", QuestStepGateTest::Flags)
+bool FQuestStepGate_AQuestActivatedAgainStopsWaiting::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FPrerequisiteExpression& Reads = FAccess::Prerequisites(F.Chapter);
+	const int32 NotIndex = Reads.AddNot();
+	Reads.AddCombinatorChild(NotIndex, Reads.AddFactLeaf(TAG_StepGate_DoorOpen));
+	Reads.RootIndex = NotIndex;
+	F.Register();
+
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter waits while the door is open"), F.IsWaiting(F.Chapter))) return false;
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	// Chapter starts Inner each time it starts, so Inner's starts count Chapter's.
+	if (!TestEqual(TEXT("times Chapter has started Inner when the door shuts, which a Quest is not woken by"), F.StartsOf(TAG_StepGate_Inner), 0))
+	{
+		return false;
+	}
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	TestEqual(TEXT("times Chapter has started Inner once Chapter is activated again"), F.StartsOf(TAG_StepGate_Inner), 1);
+	TestFalse(TEXT("Chapter still counts as waiting on its prerequisite"), F.IsWaiting(F.Chapter));
+
+	// The door is what the wait listened to.
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter has started Inner after the door opened and shut again"), F.StartsOf(TAG_StepGate_Inner), 1);
 	return true;
 }
 

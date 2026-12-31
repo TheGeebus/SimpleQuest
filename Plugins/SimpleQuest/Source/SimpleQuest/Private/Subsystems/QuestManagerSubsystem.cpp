@@ -4124,6 +4124,64 @@ void UQuestManagerSubsystem::OnActivationGroupTriggered(FGameplayTag Channel, co
     ForwardFromGroup(Item);
 }
 
+void UQuestManagerSubsystem::ListenToObjective(UQuestStep* Step, UQuestObjective* Objective)
+{
+    if (!Step || !Objective) return;
+
+    // An objective's delegates say nothing about which game it runs in or which Step it belongs to. Each binding here is this game's
+    // manager's, and carries the Step.
+    const TWeakObjectPtr<UQuestStep> WeakStep(Step);
+    Objective->OnQuestObjectiveComplete.AddWeakLambda(this, [this, WeakStep](const FGameplayTag OutcomeTag, const FName PathIdentity)
+    {
+        if (UQuestStep* Reporting = WeakStep.Get()) Reporting->OnObjectiveComplete(MakeNodeCall(), OutcomeTag, PathIdentity);
+    });
+    Objective->OnQuestObjectiveProgress.AddWeakLambda(this, [this, WeakStep](const FQuestObjectiveTriggerContext& Context)
+    {
+        if (UQuestStep* Reporting = WeakStep.Get()) HandleOnNodeProgress(Reporting, Context);
+    });
+    Objective->OnQuestObjectiveRefused.AddWeakLambda(this, [this, WeakStep](const FGameplayTag Reason, const FQuestObjectiveTriggerContext& Context)
+    {
+        if (UQuestStep* Reporting = WeakStep.Get()) HandleOnNodeRefused(Reporting, Reason, Context);
+    });
+    Objective->OnQuestObjectiveTriggerDeactivation.AddWeakLambda(this,
+        [this, WeakStep](const FGameplayTag Outcome, const FQuestObjectiveTriggerContext& Context)
+    {
+        if (UQuestStep* Reporting = WeakStep.Get()) HandleOnNodeTriggerDeactivation(Reporting, Outcome, Context);
+    });
+    Objective->OnQuestObjectiveTriggerSatisfied.AddWeakLambda(this, [this, WeakStep](const FQuestObjectiveTriggerContext& Context)
+    {
+        if (UQuestStep* Reporting = WeakStep.Get()) HandleOnNodeTriggerSatisfied(Reporting, Context);
+    });
+
+    // The gate asks before the objective counts anything. With the Step gone there is nothing left to gate.
+    Objective->ProgressGate.BindWeakLambda(this, [this, WeakStep](const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
+    {
+        UQuestStep* Asking = WeakStep.Get();
+        return !Asking || AllowStepProgress(Asking, Request, Context);
+    });
+
+    UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("ListenToObjective: listening to '%s' for '%s'"), *Objective->GetName(), *NameForLog(Step));
+}
+
+void UQuestManagerSubsystem::StopListeningToObjective(UQuestObjective* Objective)
+{
+    if (!Objective) return;
+
+    Objective->OnQuestObjectiveComplete.RemoveAll(this);
+    Objective->OnQuestObjectiveProgress.RemoveAll(this);
+    Objective->OnQuestObjectiveRefused.RemoveAll(this);
+    Objective->OnQuestObjectiveTriggerDeactivation.RemoveAll(this);
+    Objective->OnQuestObjectiveTriggerSatisfied.RemoveAll(this);
+
+    // The progress gate stays bound. A subscriber to PROGRESS REFUSED can end the Step, and the Step then lets go of the objective
+    // while that delegate is still answering. A released objective stops asking anyway.
+}
+
+
+/*------------------------------------------------------------------------------------------------------------------
+ * Deferred Completion
+ *----------------------------------------------------------------------------------------------------------------*/
+
 void UQuestManagerSubsystem::DeferChainToNextNodes(const FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion)
 {
     DropDeferredCompletion(QuestTag);   // the newest completion wins, and the prerequisites are listened to once

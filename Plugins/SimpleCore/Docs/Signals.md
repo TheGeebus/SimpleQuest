@@ -191,3 +191,22 @@ Call **Unsubscribe Listener** in End Play, or in Destruct for a widget. The bus 
 - Subscribers on the published tag are called first, then those on its parent, and so on up. On the same tag, they are called in the order they subscribed.
 - A handler can publish, subscribe, and unsubscribe. A subscriber removed while a signal is being delivered may still be called for that one signal. One added while it is being delivered isn't.
 - Use the bus on the game thread only.
+
+---
+
+## Hearing every publish
+
+A tool that writes down or passes on what the bus carries, such as a log, a replay, or a network mirror, needs every signal, whatever tag it is on. In C++, bind `OnMessagePublished`:
+
+```cpp
+Signals->OnMessagePublished.AddUObject(this, &UMyRecorder::OnPublished);
+
+void UMyRecorder::OnPublished(TConstArrayView<FGameplayTag> Channels, const FInstancedStruct& Payload, bool bAllChannels)
+{
+    // Channels is only good for the length of this call. Copy it to keep it.
+}
+```
+
+It is called once for every publish, before any subscriber hears it and whether or not anyone is subscribed. `Channels` is the tag the signal went out on, or the whole set for [one event on several tags](#one-event-on-several-tags). A signal a subscriber publishes is reported when it is published, partway through the signal that called the subscriber.
+
+Gameplay code subscribes to a tag instead.

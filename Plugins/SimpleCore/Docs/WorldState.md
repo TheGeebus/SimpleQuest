@@ -117,6 +117,7 @@ Nothing above depends on this section. Read it when you need one of these:
 
 - [When others are told](#when-others-are-told): telling subscribers about every count change, or about none, and changing several facts as one.
 - [When the facts arrive late](#when-the-facts-arrive-late): holding back whatever watches facts until a slow load has finished.
+- [Hearing every write](#hearing-every-write): for a tool that records or mirrors the facts.
 
 ### When others are told
 
@@ -171,3 +172,20 @@ ReadyHandle = WorldState->CallWhenStateReady(this, [this]() { SubscribeToPower()
 ```
 
 Pass the returned handle to `CancelWhenStateReady` in End Play.
+
+### Hearing every write
+
+A tool that records or mirrors the facts needs every change to a count, in the order the changes were made. In C++, bind `OnFactWritten`:
+
+```cpp
+WorldState->OnFactWritten.AddUObject(this, &UMyRecorder::OnFactWritten);
+
+void UMyRecorder::OnFactWritten(FGameplayTag Tag, int32 NewCount, bool bPublishes)
+{
+    // NewCount is the count after the change, and zero when the fact is gone.
+}
+```
+
+It is called at the moment of each change, even inside an `FScopedFactChanges`, where the fact events wait for the scope to end. `bPublishes` says whether subscribers will be told about this change. Restore Facts calls it once for each fact whose count is different afterward.
+
+Don't change a fact from the handler. Gameplay code subscribes to a fact instead.

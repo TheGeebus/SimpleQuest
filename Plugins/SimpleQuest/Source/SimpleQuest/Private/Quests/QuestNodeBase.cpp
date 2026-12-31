@@ -42,10 +42,13 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
     const bool bBlocked = FQuestLifecycleQuery::IsBlocked(WorldState, GetContextualTag());
     if (bSatisfied && !bBlocked)
     {
+        // An earlier activation may have left this node waiting, and nothing woke it: a Quest that waits on a fact being absent
+        // does not hear the fact go away. It starts now, so it stops waiting first, as the bypass above does.
+        CancelDeferredActivation(Call);
         ActivateInternal(Call, InContextualTag);
         return;
     }
-    
+
     // Named at Verbose so a "nothing happened on activate" symptom (with no authored prereq in view - e.g. a compiler-injected
     // chapter-chain gate) surfaces the responsible node.
     UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestNodeBase::Activate : '%s' deferring - %s"),

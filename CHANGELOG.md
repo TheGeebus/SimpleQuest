@@ -450,6 +450,17 @@ event pins had fired since 0.8.1.
   when it loaded a questline, and nothing else in the plugin used them.
   **This is a breaking change only if your own C++ bound one of them.**
 
+- **An objective's five report delegates are C++ delegates now.**
+  `OnQuestObjectiveComplete`, `OnQuestObjectiveProgress`,
+  `OnQuestObjectiveRefused`, `OnQuestObjectiveTriggerDeactivation`, and
+  `OnQuestObjectiveTriggerSatisfied` on `UQuestObjective` were dynamic
+  delegates that only the Step bound. The quest manager binds them now, and a
+  dynamic delegate can't carry which Step a report is for. Bind one with
+  `AddUObject` or `AddWeakLambda` where you used `AddDynamic`. Blueprint never
+  saw them. `UQuestStateSubsystem::PublishEntryRecorded` also takes one more
+  argument, the event that entered the quest. **This is a breaking change only
+  if your own C++ bound one of the five or called that function.**
+
 - **Two C++ functions are removed.** `UQuestNodeBase::IsAwaitingPrerequisite`
   is gone, because a node no longer keeps what it is waiting on: the quest
   manager of each game does. The form of
@@ -924,9 +935,7 @@ event pins had fired since 0.8.1.
   every report reached the game that loaded it last. A node now tells the
   quest manager of the game that called it. A Step's start, an activation
   its prerequisites refuse, and the registration of its objective each land
-  in the game that asked. An objective that completes, reports progress, or
-  refuses a trigger still reports to the last game; that part isn't fixed
-  yet.
+  in the game that asked.
 
 - **When two games in one process run the same questline, whatever waits on
   a prerequisite wakes in its own game.** A Quest, a Step, or a Prerequisite
@@ -938,6 +947,25 @@ event pins had fired since 0.8.1.
   manager now listens for its own nodes, so all three act in the game where
   the change happened. Two games that wait on the same Quest at the same
   time are still not kept apart; that part isn't fixed yet.
+
+- **When two games in one process run the same questline, an objective reports
+  to the game that started its Step.** A Step listened to its own objective
+  and passed each report to the game that loaded the questline last. So an
+  objective that completed, reported progress, refused a trigger, or asked
+  whether its progress was allowed was handled in the wrong game: the Step
+  stayed unfinished in the game it ran in. Each game's quest manager now
+  listens to the objectives it starts.
+
+- **A Prerequisite Gate that waits on a quest being entered passes one event
+  on once.** When the same event both entered that quest and reached the gate
+  by a wire, the gate passed it on twice. ENTRY RECORDED didn't say which
+  event entered the quest, so the gate couldn't tell they were the same one.
+  It says so now.
+
+- **A waiting Quest that is activated again with its prerequisites met stops
+  waiting.** It started, but still counted as waiting while it ran. This took
+  a prerequisite that became met with nothing to wake the Quest, such as a
+  NOT on a fact that was then removed.
 
 - **A waiting Quest no longer starts after its questline's run has ended.**
   This took something that listens for an event and calls End Questline Run

@@ -641,8 +641,12 @@ private:
 	/** Has HasEnteredFrom forget what led into the quest so far. The history stays. Returns false if there was nothing to forget. */
 	bool StartEntriesOver(FGameplayTag QuestTag);
 
-	/** Publishes ENTRY RECORDED for a row RecordEntry wrote. Apart from it, because the row comes before the quest's first event. */
-	void PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime);
+	/**
+	 * Publishes ENTRY RECORDED for a row RecordEntry wrote. Apart from it, because the row comes before the quest's first event.
+	 * OriginatingEventID is the gameplay event that entered the quest, as RecordEntry was given it.
+	 */
+	void PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime,
+		const FOriginatingEventID& OriginatingEventID);
 
 	void RecordActivationRefusal(FGameplayTag QuestTag, EQuestActivationBlocker Reason, double RefusalTime);
 

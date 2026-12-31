@@ -20,6 +20,9 @@
 #include "Events/QuestResolutionRecordedEvent.h"
 #include "Events/QuestRewardGrantedEvent.h"
 #include "Events/QuestStartedEvent.h"
+#include "Events/QuestTriggerDeactivatedEvent.h"
+#include "Events/QuestTriggerResponseEvent.h"
+#include "Events/QuestTriggerSatisfiedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
 #include "Objectives/CountingQuestObjective.h"
 #include "Objectives/QuestObjective.h"
@@ -56,6 +59,11 @@ public:
 	}
 	void ReportNow()  { ReportProgress(FQuestObjectiveTriggerContext()); }
 	bool RequestNow() { return RequestProgress(FQuestObjectiveTriggerContext()); }
+
+	/** The three things an objective tells the framework about a trigger: it refused one, it is done with one, and it counted one. */
+	void RefuseTriggerNow() { RefuseTrigger(FGameplayTag(), FQuestObjectiveTriggerContext()); }
+	void EndTriggerNow()    { PublishTriggerDeactivation(FGameplayTag(), FQuestObjectiveTriggerContext()); }
+	void CountTriggerNow()  { PublishTriggerSatisfied(FQuestObjectiveTriggerContext()); }
 
 	/** Units that got past every gate and reached this objective: trigger fires, and its own input through RequestNow. */
 	int32 FiresReceived = 0;
@@ -311,7 +319,15 @@ public:
 	void OnNamedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Recorded")); }
 	void OnNamedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event) { Hear(NameOf(Channel) + TEXT(" Entered")); }
 	void OnNamedProgress(FGameplayTag Channel, const FQuestProgressEvent& Event)           { Hear(NameOf(Channel) + TEXT(" Progress")); }
-	void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
+
+	/** What an objective tells the framework about a trigger. Progress has a response of its own, which is named apart from a refusal. */
+	void OnTriggerResponded(FGameplayTag Channel, const FQuestTriggerResponseEvent& Event)
+	{
+		Sequence.Add(Event.Resolution == EQuestTriggerResolution::Refused ? TEXT("TriggerRefused") : TEXT("TriggerResponded"));
+	}
+	void OnTriggerDeactivated(FGameplayTag Channel, const FQuestTriggerDeactivatedEvent& Event) { Sequence.Add(TEXT("TriggerDeactivated")); }
+	void OnTriggerSatisfied(FGameplayTag Channel, const FQuestTriggerSatisfiedEvent& Event)     { Sequence.Add(TEXT("TriggerSatisfied")); }
+void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
 	void OnNamedPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)
 	{
 		Hear(NameOf(Channel) + (Event.PrereqStatus.bSatisfied ? TEXT(" PrereqsMet") : TEXT(" PrereqsUnmet")));

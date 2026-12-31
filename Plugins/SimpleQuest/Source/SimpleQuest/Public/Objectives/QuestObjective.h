@@ -31,47 +31,52 @@ public:
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnEnableTarget, UObject*, InTargetObject, bool, bNewIsEnabled);
 	FOnEnableTarget OnEnableTarget;
 
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FQuestObjectiveComplete, FGameplayTag, OutcomeTag, FName, PathIdentity);
+	/**
+	 * The next five tell the framework what this objective did. The quest manager of the game that started the Step listens to them
+	 * (UQuestManagerSubsystem::ListenToObjective), so each report is handled in that game. They are C++ delegates: bind with AddUObject
+	 * or AddWeakLambda.
+	 */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FQuestObjectiveComplete, FGameplayTag /*OutcomeTag*/, FName /*PathIdentity*/);
 	FQuestObjectiveComplete OnQuestObjectiveComplete;
-	
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnQuestObjectiveProgress, FQuestObjectiveTriggerContext, ProgressContext);
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnQuestObjectiveProgress, const FQuestObjectiveTriggerContext& /*ProgressContext*/);
 	FOnQuestObjectiveProgress OnQuestObjectiveProgress;
 
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnQuestObjectiveRefused, FGameplayTag, RefusalReason, FQuestObjectiveTriggerContext, TriggerContext);
-		
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnQuestObjectiveRefused, FGameplayTag /*RefusalReason*/,
+		const FQuestObjectiveTriggerContext& /*TriggerContext*/);
+
 	/**
-	 * Fired by RefuseTrigger when the objective sees a SendTriggerEvent fire but declines to act on it. Step subscribes
-	 * and forwards to the manager, which publishes FQuestTriggerResponseEvent(Refused) on the step's tag channel so
-	 * adopters bound to UQuestTriggerComponent::OnQuestTriggerResponded receive the refusal with the originating
-	 * TriggerContext echoed back for own-fire filtering.
+	 * Fired by RefuseTrigger when the objective sees a SendTriggerEvent fire but declines to act on it. The quest manager
+	 * publishes FQuestTriggerResponseEvent(Refused) on the step's tag channel so adopters bound to
+	 * UQuestTriggerComponent::OnQuestTriggerResponded receive the refusal with the originating TriggerContext echoed back
+	 * for own-fire filtering.
 	 */
 	FOnQuestObjectiveRefused OnQuestObjectiveRefused;
 
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnQuestObjectiveTriggerDeactivation, FGameplayTag, OutcomeTag, FQuestObjectiveTriggerContext, FinalContext);
-	
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnQuestObjectiveTriggerDeactivation, FGameplayTag /*OutcomeTag*/,
+		const FQuestObjectiveTriggerContext& /*FinalContext*/);
+
 	/**
 	 * Fired by PublishTriggerDeactivation when the objective explicitly signals "I'm done consuming fires on this trigger"
-	 * without ending the step. Step subscribes and forwards to the manager, which publishes FQuestTriggerDeactivatedEvent
-	 * with EndReason = Manual. Distinct from the auto-publish path (Completed / Interrupted) that fires alongside the
-	 * step's lifecycle transitions.
+	 * without ending the step. The quest manager publishes FQuestTriggerDeactivatedEvent with EndReason = Manual. Distinct
+	 * from the auto-publish path (Completed / Interrupted) that fires alongside the step's lifecycle transitions.
 	 */
 	FOnQuestObjectiveTriggerDeactivation OnQuestObjectiveTriggerDeactivation;
 
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnQuestObjectiveTriggerSatisfied, FQuestObjectiveTriggerContext, Context);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnQuestObjectiveTriggerSatisfied, const FQuestObjectiveTriggerContext& /*Context*/);
 
 	/**
 	 * Fired by PublishTriggerSatisfied when the Objective marks a specific Trigger Component's actor as having
-	 * been consumed by a multi-target satisfaction list. Step subscribes and forwards to the manager, which
-	 * publishes FQuestTriggerSatisfiedEvent on the step's tag channel. Trigger Components subscribe to that
-	 * event and filter by own-actor to react per-target.
+	 * been consumed by a multi-target satisfaction list. The quest manager publishes FQuestTriggerSatisfiedEvent on the
+	 * step's tag channel. Trigger Components subscribe to that event and filter by own-actor to react per-target.
 	 */
 	FOnQuestObjectiveTriggerSatisfied OnQuestObjectiveTriggerSatisfied;
 
 	DECLARE_DELEGATE_RetVal_TwoParams(bool, FQuestObjectiveProgressGate, EQuestProgressRequest, const FQuestObjectiveTriggerContext&);
 
 	/**
-	 * Bound by the owning Step, which passes the question on to the manager. The delegates above tell the framework what
-	 * happened; this one asks first, and returns the answer. Subclasses ask through PassesProgressGate.
+	 * Bound by the quest manager of the game that started the Step, which answers for that game. The delegates above tell the
+	 * framework what happened; this one asks first, and returns the answer. Subclasses ask through PassesProgressGate.
 	 */
 	FQuestObjectiveProgressGate ProgressGate;
 

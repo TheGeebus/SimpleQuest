@@ -68,16 +68,11 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 
 	LiveObjective = NewObject<UQuestObjective>(this, ObjClass);
 
-	LiveObjective->OnQuestObjectiveComplete.AddDynamic(this, &UQuestStep::OnObjectiveComplete);
-	LiveObjective->OnQuestObjectiveProgress.AddDynamic(this, &UQuestStep::OnObjectiveProgress);
-	LiveObjective->OnQuestObjectiveRefused.AddDynamic(this, &UQuestStep::OnObjectiveRefused);
-	LiveObjective->OnQuestObjectiveTriggerDeactivation.AddDynamic(this, &UQuestStep::OnObjectiveTriggerDeactivation);
-	LiveObjective->OnQuestObjectiveTriggerSatisfied.AddDynamic(this, &UQuestStep::OnObjectiveTriggerSatisfied);
-	// ReleaseLiveObjective leaves this one bound. A subscriber to PROGRESS REFUSED can end the Step, and the release then runs
-	// while this delegate is still answering. A released objective stops asking anyway.
-	LiveObjective->ProgressGate.BindUObject(this, &UQuestStep::AllowObjectiveProgress);
+	// What the objective reports goes to the game that is starting it, so that game's manager is the one that listens. A Step no
+	// manager runs has an objective nobody listens to, and its progress gate lets everything through.
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenToObjective(this, LiveObjective);
 
-	if (const UGameInstance* GI = Call.GetGame())
+if (const UGameInstance* GI = Call.GetGame())
 	{
 		if (UQuestStateSubsystem* StateSubsystem = GI->GetSubsystem<UQuestStateSubsystem>())
 		{
@@ -170,11 +165,10 @@ void UQuestStep::EndRun(const FQuestNodeCall& Call)
 	Super::EndRun(Call);
 }
 
-void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity)
+void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity)
 {
-	const FQuestNodeCall Call = CallFromCachedGame();   // an objective's delegate carries no game
 	if (UQuestObjective* Objective = LiveObjective)
-	{
+{
 		// Fire the deactivation hook FIRST, before TakeCompletionContext / TakeForwardActivationParams move
 		// data out of the objective, so the subclass override can read CompletionContext / ForwardActivation-
 		// Params if it needs them. The objective is still live (we're inside its OnQuestObjectiveComplete
@@ -211,9 +205,9 @@ void UQuestStep::OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity
 
 		// *** BINDINGS STAY UP FOR THE REST OF THIS FRAME. *** We are inside the objective's own completion
 		// broadcast and the Blueprint chain that called Complete is still running - unbinding here would silently
-		// orphan whatever it does next (a PublishTriggerSatisfied, a cleanup publish). So the Step keeps listening
-		// and schedules the release for the end of the frame instead: post-completion work is a supported pattern
-		// with a definite end, rather than an objective that lives on until the step happens to be deactivated -
+		// orphan whatever it does next (a PublishTriggerSatisfied, a cleanup publish). So the manager keeps listening
+		// and the Step schedules the release for the end of the frame instead: post-completion work is a supported pattern
+// with a definite end, rather than an objective that lives on until the step happens to be deactivated -
 		// which, for a step that simply completes, never happens. A second completion cannot slip through; the
 		// objective refuses it at the source.
 		ScheduleCompletedObjectiveRelease(Call);
@@ -229,43 +223,11 @@ void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRunti
 	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
-// The live objective's delegates come in through the next five functions, and a delegate carries no game. So each asks the game this Step
-// remembers, until the manager is the one an objective tells.
-void UQuestStep::OnObjectiveProgress(FQuestObjectiveTriggerContext ProgressContext)
-{
-	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeProgress(this, ProgressContext);
-}
-
-void UQuestStep::OnObjectiveRefused(FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext)
-{
-	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeRefused(this, RefusalReason, TriggerContext);
-}
-
-void UQuestStep::OnObjectiveTriggerDeactivation(FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext)
-{
-	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeTriggerDeactivation(this, OutcomeTag, FinalContext);
-}
-
-void UQuestStep::OnObjectiveTriggerSatisfied(FQuestObjectiveTriggerContext Context)
-{
-	if (UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager()) Manager->HandleOnNodeTriggerSatisfied(this, Context);
-}
-
-bool UQuestStep::AllowObjectiveProgress(const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
-{
-	UQuestManagerSubsystem* Manager = CallFromCachedGame().GetManager();
-	return !Manager || Manager->AllowStepProgress(this, Request, Context);
-}
-
 void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call)
 {
 	if (!LiveObjective) return;
 
-	LiveObjective->OnQuestObjectiveComplete.RemoveDynamic(this, &UQuestStep::OnObjectiveComplete);
-	LiveObjective->OnQuestObjectiveProgress.RemoveDynamic(this, &UQuestStep::OnObjectiveProgress);
-	LiveObjective->OnQuestObjectiveRefused.RemoveDynamic(this, &UQuestStep::OnObjectiveRefused);
-	LiveObjective->OnQuestObjectiveTriggerDeactivation.RemoveDynamic(this, &UQuestStep::OnObjectiveTriggerDeactivation);
-	LiveObjective->OnQuestObjectiveTriggerSatisfied.RemoveDynamic(this, &UQuestStep::OnObjectiveTriggerSatisfied);
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->StopListeningToObjective(LiveObjective);
 	LiveObjective->MarkReleased();
 
 	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestStep::ReleaseLiveObjective : '%s' released '%s'"),
@@ -291,9 +253,11 @@ void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
 	// tick group, so a completion raised from gameplay releases late in that SAME frame; one raised after that point
 	// (a tickable object, a latent resume) releases on the next. Both land after the synchronous chain, which is the
 	// guarantee. The timer is world-owned, so PIE teardown drops it for free; a paused game defers to the unpause.
+	//
+	// The timer takes the call along: it belongs to the call's world, so it never outlives the game the call names.
 	TWeakObjectPtr<UQuestStep> WeakStep(this);
 	TWeakObjectPtr<UQuestObjective> WeakObjective(LiveObjective);
-	World->GetTimerManager().SetTimerForNextTick([WeakStep, WeakObjective]()
+	World->GetTimerManager().SetTimerForNextTick([WeakStep, WeakObjective, Call]()
 	{
 		UQuestStep* Step = WeakStep.Get();
 
@@ -301,7 +265,7 @@ void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
 		// and releasing that one would unbind a step that has only just started.
 		if (Step && WeakObjective.IsValid() && Step->LiveObjective == WeakObjective.Get())
 		{
-			Step->ReleaseLiveObjective(Step->CallFromCachedGame());   // a timer carries no game
+			Step->ReleaseLiveObjective(Call);
 		}
 	});
 }

@@ -537,8 +537,9 @@ bool UQuestManagerSubsystem::DoCompleteFromOutside(const FQuestToDo& Item)
 		if (!Item.Arrivals.IsEmpty() && QuestStateSubsystem)
 		{
 			const FQuestObjectiveRuntimeContext& Arrival = Item.Arrivals[0];
-			QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, Item.Time);
-		}
+			QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, Item.Time,
+				Arrival.IncomingParams.OriginatingEventID);
+}
 		return true;
 
 	case 2:
@@ -855,7 +856,8 @@ bool UQuestManagerSubsystem::DoStart(const FQuestToDo& Item)
 void UQuestManagerSubsystem::AnnounceArrival(const FGameplayTag QuestTag, const FQuestObjectiveRuntimeContext& Arrival, const double EntryTime) const
 {
 	if (!QuestStateSubsystem) return;
-	QuestStateSubsystem->PublishEntryRecorded(QuestTag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, EntryTime);
+	QuestStateSubsystem->PublishEntryRecorded(QuestTag, Arrival.IncomingParams.OriginTag, Arrival.IncomingOutcomeTag, EntryTime,
+		Arrival.IncomingParams.OriginatingEventID);
 }
 
 void UQuestManagerSubsystem::TellEntry(const FQuestToDo& Item)
@@ -965,8 +967,11 @@ bool UQuestManagerSubsystem::DoStartQuestline(const FQuestToDo& Item)
 		return true;
 
 	case 4:
-		if (QuestStateSubsystem) QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Params.OriginTag, FGameplayTag(), Item.Time);
-		return true;
+		if (QuestStateSubsystem)
+		{
+			QuestStateSubsystem->PublishEntryRecorded(Item.Tag, Params.OriginTag, FGameplayTag(), Item.Time, Params.OriginatingEventID);
+		}
+return true;
 
 	case 5:
 	{

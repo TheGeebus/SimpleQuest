@@ -60,6 +60,7 @@ enum class EQuestStateLeaf : uint8;
 class UActivationGroupListenerNode;
 class UQuestlineGraph;
 class UQuestNodeBase;
+class UQuestObjective;
 class UQuestPrereqRuleNode;
 class UQuestRewardBase;
 class UQuestStateSubsystem;
@@ -750,14 +751,6 @@ private:
 	TObjectPtr<UQuestStateSubsystem> QuestStateSubsystem;
 
 	/**
-	 * Rich-record registry paired with WorldState's QuestState.<X>.Completed fact. Written atomically alongside
-	 * WorldState in SetQuestResolved; read by catch-up paths on UQuestLifecycleObserver and UQuestObserverComponent.
-	 * Holds the current session's resolution record per quest: outcome, timestamp, running count.
-	 */
-	UPROPERTY()
-	TMap<FGameplayTag, FQuestResolutionRecord> QuestResolutions;
-	
-	/**
 	 * Async-load a soft asset reference with weak-bound completion callback. Hot path (already-loaded
 	 * asset; SoftPtr.Get() non-null) calls OnComplete synchronously on the same frame. Cold path
 	 * schedules an async load via FStreamableManager and invokes OnComplete on load completion. Null
@@ -1197,6 +1190,17 @@ private:
 	 */
 	void ListenForActivationGroup(UActivationGroupListenerNode* Listener, FGameplayTag GroupTag);
 	void OnActivationGroupTriggered(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event, UActivationGroupListenerNode* Listener);
+
+	/**
+	 * Listens to what Objective reports, which Step has just created in this game. Its completion goes to Step with this game's call.
+	 * Its progress, a trigger it refused, a trigger it is done with, and a trigger it counted go to this manager's own handlers. This
+	 * manager also answers the objective's progress gate. Nothing is stored for it: each binding lapses with this manager or with
+	 * Step. UQuestStep::InstantiateLiveObjective asks for this.
+	 */
+	void ListenToObjective(UQuestStep* Step, UQuestObjective* Objective);
+
+	/** Stops listening to what Objective reports. Still answers its progress gate. UQuestStep::ReleaseLiveObjective asks for this. */
+	void StopListeningToObjective(UQuestObjective* Objective);
 
 
 	/*------------------------------------------------------------------------------------------------------------------

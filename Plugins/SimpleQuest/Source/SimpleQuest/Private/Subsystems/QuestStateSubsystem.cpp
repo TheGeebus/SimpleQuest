@@ -563,7 +563,8 @@ void UQuestStateSubsystem::RecordEntry(
 		Sequence);
 }
 
-void UQuestStateSubsystem::PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime)
+void UQuestStateSubsystem::PublishEntryRecorded(FGameplayTag QuestTag, FGameplayTag SourceQuestTag, FGameplayTag IncomingOutcomeTag, double EntryTime,
+	const FOriginatingEventID& OriginatingEventID)
 {
 	// Broadcast on the destination quest's tag channel + each AssetScopedAliasTag + the incoming outcome tag.
 	// PrereqLeafSubscription consumers routed by Leaf_Entry listen here and trigger expression re-evaluation;
@@ -577,8 +578,8 @@ void UQuestStateSubsystem::PublishEntryRecorded(FGameplayTag QuestTag, FGameplay
 		ResolveSignalSubsystem(),
 		QuestTag,
 		AssetScopedAliasTagsByContextualTag,
-		FQuestEntryRecordedEvent(QuestTag, SourceQuestTag, IncomingOutcomeTag, EntryTime),
-		IncomingOutcomeChannels);
+		FQuestEntryRecordedEvent(QuestTag, SourceQuestTag, IncomingOutcomeTag, EntryTime, OriginatingEventID),
+IncomingOutcomeChannels);
 
 	OnAnyRegistryChanged.Broadcast();
 }

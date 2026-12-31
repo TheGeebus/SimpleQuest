@@ -60,6 +60,12 @@ public:
 	/** Completes this Step as if its objective had just finished this way, for a save that was made while that was happening. */
 	void FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
 
+	/**
+	 * This Step's objective has just completed, in the call's game. Runs the objective's cleanup, keeps what it completed with, and
+	 * tells the manager the Step is done. The quest manager calls this when the objective it listens to reports its completion.
+	 */
+	void OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity);
+
 protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
@@ -128,42 +134,24 @@ private:
 	/** Completion payload captured from the objective before teardown. Read by the manager during context assembly. */
 	FQuestObjectiveTriggerContext CompletionContext;
 
-	UFUNCTION()
-	void OnObjectiveComplete(FGameplayTag OutcomeTag, FName PathIdentity);
-
-	UFUNCTION()
-	void OnObjectiveProgress(FQuestObjectiveTriggerContext ProgressContext);
-	
-	UFUNCTION()
-	void OnObjectiveRefused(FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext);
-
-	UFUNCTION()
-	void OnObjectiveTriggerDeactivation(FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext);
-
-	UFUNCTION()
-	void OnObjectiveTriggerSatisfied(FQuestObjectiveTriggerContext Context);
-
-	/** Passes the live objective's question on to the manager and returns the answer. A Step no manager runs lets everything through. */
-	bool AllowObjectiveProgress(EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
-
 	static void UnregisterObjectiveFromQuestStateSubsystem(UQuestObjective* Objective, const UWorld* World);
 	
 	/** Packs this Step's authored UPROPERTYs into the objective's authored-config half. Identical for fresh activation and save restore. */
 	FQuestObjectiveAuthoredConfig BuildAuthoredConfig() const;
 
 	/**
-	 * Instantiates LiveObjective, wires its delegates, registers it with the state subsystem, and dispatches
-	 * OnObjectiveActivated. The instantiation half of activation with no lifecycle side effects - shared by the normal
-	 * ActivateInternal path and the save-restore RestoreObjective path.
+	 * Instantiates LiveObjective, has the call's quest manager listen to it, registers it with the state subsystem, and
+	 * dispatches OnObjectiveActivated. The instantiation half of activation with no lifecycle side effects - shared by the
+	 * normal ActivateInternal path and the save-restore RestoreObjective path.
 	 */
-	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
 	/**
-	 * Unbinds this Step from LiveObjective, marks the objective released, and drops the reference. The single place the
-	 * Step lets go of an objective: at the end of the frame a completion happened in, immediately on interruption, and
-	 * defensively if a new activation arrives while an old objective is still held.
+	 * Has the call's quest manager stop listening to LiveObjective, marks the objective released, and drops the reference.
+	 * The single place the Step lets go of an objective: at the end of the frame a completion happened in, immediately on
+	 * interruption, and defensively if a new activation arrives while an old objective is still held.
 	 */
-	void ReleaseLiveObjective(const FQuestNodeCall& Call);
+void ReleaseLiveObjective(const FQuestNodeCall& Call);
 
 	/**
 	 * Queues ReleaseLiveObjective for the next tick, so the completing frame's execution chain - the Blueprint work

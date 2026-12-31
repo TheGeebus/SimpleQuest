@@ -303,6 +303,9 @@ public:
 	/** Whether this manager's game offered the node through a giver, as its record of the node says. */
 	static bool WasOffered(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).bWasGiverGated; }
 
+	/** The manager's counter when the node's latest run started, as its record of the node says. Zero if it has never started. */
+	static int32 StartedAt(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).StartedAt; }
+
 	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
 	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
 
@@ -6134,6 +6137,33 @@ namespace QuestStepGateTest
 		if (PointsFailed > 0) { Test.AddError(FString::Printf(TEXT("%s: %d of %d saves didn't carry on as if nothing had happened"), *Case, PointsFailed, Points.Num())); }
 		else { Test.AddInfo(FString::Printf(TEXT("%s: %d saves, all carried on as if nothing had happened"), *Case, Points.Num())); }
 	}
+
+	/**
+	 * A Quest that loops back to itself while its start still has something to start. Chapter starts Inner and then Nested, and Chapter's
+	 * own outcome is wired back to Chapter. Inner's objective finds its work already done the first time and completes as it starts, as
+	 * one that checks for something the player already has does. That completes Chapter, which starts again and starts both. The first
+	 * run still has Nested to start.
+	 */
+	bool BuildLoopedChapter(FAutomationTestBase& Test, FSaveFixture& F)
+	{
+		using FAccess = FQuestStepGateTestAccess;
+		if (!F.BuildUnwired(Test)) return false;
+		for (UQuestStep* Step : { F.Inner, F.Deep }) { FAccess::SetResettable(Step, true); }
+		for (UQuest* Quest : { F.Chapter, F.Nested }) { FAccess::SetResettable(Quest, true); }
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Chapter);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+		FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		FAccess::WireExit(F.Inner, TAG_StepGate_Done, TAG_StepGate_Chapter);
+		FAccess::WireOutcome(F.Chapter, TAG_StepGate_Done, TAG_StepGate_Chapter);
+
+		// Which start this is comes from Inner's history, which a save keeps, so a game that is loaded part way does the same.
+		UQuestStepGateTestObjective::WhenStarted = [&F](UQuestStepGateTestObjective& Objective)
+		{
+			if (Objective.GetOuter() == F.Inner && F.StartsOf(TAG_StepGate_Inner) == 1) { Objective.CompleteNow(TAG_StepGate_Done); }
+		};
+		return true;
+	}
 }
 
 /** A game saved anywhere carries on exactly where it was, even from the middle of everything a completion leads to. */
@@ -6435,6 +6465,11 @@ bool FQuestStepGate_SaveAnywhereWaiting::RunTest(const FString& Parameters)
 	},
 		{ StartIt, FinishGated, CountInInner, CountInInner, FinishDeep, ActivateIt(TEXT("activate Gated again"), TAG_StepGate_Gated), FinishGated,
 			CountInInner, CountInInner, FinishDeep });
+
+	// A Quest that completes and starts again while its first start still has something to start. See BuildLoopedChapter.
+	ON_SCOPE_EXIT { UQuestStepGateTestObjective::WhenStarted = nullptr; };
+	SaveEverywhere(*this, TEXT("looped while it starts"), [this](FSaveFixture& F) { return BuildLoopedChapter(*this, F); },
+		{ StartIt, FinishDeep });
 	return true;
 }
 
@@ -7877,6 +7912,105 @@ bool FQuestNodeCall_AnOfferInOneGameIsNotAnOfferInAnother::RunTest(const FString
 	TestTrue(TEXT("Gated is Live in the second game, which has no giver for it"), Second.IsLive(TAG_StepGate_Gated));
 	TestFalse(TEXT("Gated waits on its prerequisite in the second game"), Second.IsWaiting(First.Gated));
 	TestTrue(TEXT("Gated still waits for its giver in the first game"), First.IsPendingGiver(TAG_StepGate_Gated));
+	return true;
+}
+
+/**
+ * A start is counted, so what is left of a Quest's last run can be told from its next one. Nothing from outside ends a Quest that
+ * completes, so its first run's start used to go on into the second run: it entered Nested again, which tried to start the Step that
+ * was already running there.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_WhatIsLeftOfAQuestsLastRunStaysOutOfItsNextOne,
+	"SimpleQuest.StepGate.AnEntryLeftOverFromAQuestsLastRunDoesNotEnterItsNextRun", QuestStepGateTest::Flags)
+bool FQuestStepGate_WhatIsLeftOfAQuestsLastRunStaysOutOfItsNextOne::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FSaveFixture F;
+	ON_SCOPE_EXIT { UQuestStepGateTestObjective::WhenStarted = nullptr; };
+	if (!BuildLoopedChapter(*this, F)) return false;
+	F.Register();
+	F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+	F.Signals->SubscribeMessage<FQuestActivationFailedEvent>(TAG_StepGate_Deep, F.Listener.Get(), &UQuestStepGateTestListener::OnActivationFailed);
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+
+	// Preconditions: Chapter did complete and start again, and its second run is the one that is running.
+	if (!TestEqual(TEXT("times Chapter completed"), F.Listener->Count(TEXT("Chapter Ended")), 1)
+		|| !TestEqual(TEXT("times Inner started"), F.StartsOf(TAG_StepGate_Inner), 2)
+		|| !TestTrue(TEXT("Inner is Live in Chapter's second run"), F.IsLive(TAG_StepGate_Inner))
+		|| !TestTrue(TEXT("Deep is Live in Chapter's second run"), F.IsLive(TAG_StepGate_Deep)))
+	{
+		AddInfo(TEXT("heard: ") + F.Listener->SequenceText());
+		return false;
+	}
+
+	TestEqual(TEXT("times Nested was entered"), F.StartsOf(TAG_StepGate_Nested), 1);
+	TestEqual(TEXT("activations of Deep that were refused because it was already running"),
+		F.Listener->ActivationFailuresFor(EQuestActivationBlocker::AlreadyLive), 0);
+	return true;
+}
+
+/**
+ * A Quest that is reached a second time while it is still starting has not started again. Gated and Source each lead to Chapter, and each
+ * starts its own part of it. Source finishes from inside Chapter's ACTIVATED, before anything in Chapter runs. That is one more way
+ * into the run Chapter is in, so it must not call off what the first arrival still has to start.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ASecondWayInWhileAQuestStartsIsNotANewRun,
+	"SimpleQuest.StepGate.AQuestReachedAgainWhileItStartsStillStartsWhatItsFirstArrivalLeadsTo", QuestStepGateTest::Flags)
+bool FQuestStepGate_ASecondWayInWhileAQuestStartsIsNotANewRun::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FSaveFixture F;
+	if (!F.BuildUnwired(*this)) return false;
+	FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Gated, TAG_StepGate_Done, TAG_StepGate_Inner);
+	FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Source, TAG_StepGate_Done, TAG_StepGate_Nested);
+	FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+	F.Register();
+	F.FollowByName({ TAG_StepGate_Chapter });
+	if (!F.StartLive(*this, F.Gated) || !F.StartLive(*this, F.Source)) return false;
+
+	F.Listener->Answers.Add(TEXT("Chapter Activated"), [this, &F]() { F.CompleteObjective(*this, F.Source); });
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+
+	// A precondition: both arrivals reached Chapter, the second before anything in it ran.
+	if (!TestEqual(TEXT("arrivals in Chapter's history"), F.StartsOf(TAG_StepGate_Chapter), 2)) return false;
+
+	TestTrue(TEXT("Inner, which Gated's arrival starts, is Live"), F.IsLive(TAG_StepGate_Inner));
+	TestTrue(TEXT("Deep, which Source's arrival starts, is Live"), F.IsLive(TAG_StepGate_Deep));
+	return true;
+}
+
+/**
+ * Every run of a Step is counted when it starts, and the Step's record keeps the count. Completing is not counted, so the record still
+ * names the run that completed until the next one starts.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_EachRunOfAStepIsCounted,
+	"SimpleQuest.StepGate.AStepsRecordSaysWhenItsLatestRunStarted", QuestStepGateTest::Flags)
+bool FQuestStepGate_EachRunOfAStepIsCounted::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::SetResettable(F.Gated, true);
+	F.Register();
+	TestEqual(TEXT("Gated's record before it has ever started"), FAccess::StartedAt(F.Manager, F.Gated), 0);
+
+	if (!F.StartLive(*this, F.Gated)) return false;
+	const int32 FirstRun = FAccess::StartedAt(F.Manager, F.Gated);
+	TestTrue(TEXT("Gated's record says when its first run started"), FirstRun > 0);
+
+	if (!F.CompleteObjective(*this, F.Gated) || !TestTrue(TEXT("Gated completed"), F.IsCompleted(TAG_StepGate_Gated))) return false;
+	TestEqual(TEXT("Gated's record once that run has completed"), FAccess::StartedAt(F.Manager, F.Gated), FirstRun);
+
+	if (!F.StartLive(*this, F.Gated)) return false;
+	TestTrue(TEXT("Gated's second run started later than its first, by the counter"), FAccess::StartedAt(F.Manager, F.Gated) > FirstRun);
 	return true;
 }
 

@@ -33,7 +33,7 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 		UQuestStep* Step = Cast<UQuestStep>(GetOuter());
 		const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
 		UQuestManagerSubsystem* Manager = Step && bReachedCount && GameInstance ? GameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
-		FQuestToDo Rest(EQuestToDoKind::FinishCount, Step, Manager ? Manager->EndingsSoFar : 0);
+		FQuestToDo Rest(EQuestToDoKind::FinishCount, Step, Manager ? Manager->StartsAndEndingsSoFar : 0);
 		Rest.Completion.OutcomeTag = OutcomeTag;
 		Rest.Payload.CompletionTrigger = OutContext;
 		const FScopedQuestToDo Remember(Manager, Rest);

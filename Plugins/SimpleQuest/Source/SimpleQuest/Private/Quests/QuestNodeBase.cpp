@@ -84,7 +84,7 @@ void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pie
         return;
     }
 
-    FQuestToDo Item(EQuestToDoKind::UtilityWork, this, ActingSince != INDEX_NONE ? ActingSince : Manager->EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::UtilityWork, this, ActingSince != INDEX_NONE ? ActingSince : Manager->StartsAndEndingsSoFar);
     Item.Count = Pieces;
     Item.Context = PendingActivationContext;
     Manager->WorkThrough({ Item });

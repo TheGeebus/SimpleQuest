@@ -74,7 +74,7 @@ struct SIMPLEQUEST_API FQuestToDo
 	UPROPERTY(SaveGame)
 	int32 Stage = 0;
 
-	/** UQuestManagerSubsystem::EndingsSoFar from when this began. Anything that ended after that ended while it was under way. */
+	/** UQuestManagerSubsystem::StartsAndEndingsSoFar from when this began. Whatever started or ended after that did so while this was under way. */
 	UPROPERTY(SaveGame)
 	int32 Since = 0;
 
@@ -217,8 +217,8 @@ struct SIMPLEQUEST_API FQuestToDo
  * What one game knows about one placement that no fact says.
  *
  * The quest manager keeps one for each placement while the game runs (UQuestManagerSubsystem::NodeRecords), because the node itself is
- * shared with every other game that runs the questline. A save writes them out. EndedAt, RunEndedAt, and bWasGiverGated are kept
- * current while the game runs. The rest are still worked out as a save is made.
+ * shared with every other game that runs the questline. A save writes them out. StartedAt, EndedAt, RunEndedAt, and bWasGiverGated are
+ * kept current while the game runs. The rest are still worked out as a save is made.
  */
 USTRUCT()
 struct SIMPLEQUEST_API FQuestToDoNodeState
@@ -226,10 +226,18 @@ struct SIMPLEQUEST_API FQuestToDoNodeState
 	GENERATED_BODY()
 
 	/**
-	 * UQuestManagerSubsystem::EndingsSoFar when something last ended this placement from outside: Deactivate Quest, Resolve Quest, or its
-	 * run ending. RunEndedAt counts only the last of those, where everything around the node ended too. A completion goes by that one,
-	 * because a Step can complete, loop back, and be deactivated on its own while its first completion still has wires to follow. Both
-	 * are on the same count as FQuestToDo::Since.
+	 * UQuestManagerSubsystem::StartsAndEndingsSoFar when this placement's latest run started. A quest that completes is ended by nothing
+	 * from outside, so this is how something made for its last run is told from the run it is in now. A Quest that is entered again
+	 * while it runs has not started again, and this stays as it is.
+	 */
+	UPROPERTY(SaveGame)
+	int32 StartedAt = 0;
+
+	/**
+	 * The same counter when something last ended this placement from outside: Deactivate Quest, Resolve Quest, or its run ending.
+	 * RunEndedAt counts only the last of those, where everything around the node ended too. A completion goes by that one, because a
+	 * Step can complete, loop back, and be deactivated on its own while its first completion still has wires to follow. All three are
+	 * on the same count as FQuestToDo::Since.
 	 */
 	UPROPERTY(SaveGame)
 	int32 EndedAt = 0;
@@ -290,9 +298,9 @@ struct SIMPLEQUEST_API FQuestToDoList
 	UPROPERTY(SaveGame)
 	TArray<FSoftObjectPath> Graphs;
 
-	/** UQuestManagerSubsystem::EndingsSoFar, counted from the last load. Every Since and EndedAt in here is on the same count. */
+	/** UQuestManagerSubsystem::StartsAndEndingsSoFar, counted from the last load. Every Since, StartedAt, and EndedAt in here is on it. */
 	UPROPERTY(SaveGame)
-	int32 EndingsSoFar = 0;
+	int32 StartsAndEndingsSoFar = 0;
 
 	/** By QuestContentGuid. Only nodes there is something to say about. */
 	UPROPERTY(SaveGame)

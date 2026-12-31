@@ -995,6 +995,17 @@ event pins had fired since 0.8.1.
   objective's nodes that need a world, such as a timer or a spawn, ran in the
   other game. An objective is now told which game created it.
 
+- **A Quest that completes and starts again before it has finished starting
+  no longer has its first start carry on into the second run.** A Quest
+  starts what its entry leads to one node at a time. The first of those can
+  complete the Quest on the spot, as a Step does whose objective finds its
+  work already done, and the Quest's own outcome can be wired back to the
+  Quest. The Quest then started again while its first start still had nodes
+  to start, and that first start went on: it entered them a second time,
+  which put a second entry in their history and raised Activation Failed,
+  reason Already Live, for each Step the second run had just started. What
+  is left of a start now stops once its Quest has started again.
+
 - **A Prerequisite Gate that waits on a quest being entered passes one event
   on once.** When the same event both entered that quest and reached the gate
   by a wire, the gate passed it on twice. ENTRY RECORDED didn't say which

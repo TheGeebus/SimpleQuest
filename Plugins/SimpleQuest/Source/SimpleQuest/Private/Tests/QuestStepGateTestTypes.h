@@ -83,12 +83,16 @@ public:
 	/** Runs whenever a load brings an objective back, inside its On Objective Activated. For the counter below as well. */
 	inline static TFunction<void()> WhenRestored;
 
+	/** Runs whenever one is started any other way, inside its On Objective Activated, for an objective that can finish as it starts. */
+	inline static TFunction<void(UQuestStepGateTestObjective&)> WhenStarted;
+
 protected:
 	virtual void OnObjectiveActivated_Implementation(const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime) override
 	{
 		StartedAs = Runtime.Provenance;
 		Super::OnObjectiveActivated_Implementation(Authored, Runtime);
-		if (StartedAs == EQuestActivationProvenance::Restored && WhenRestored) { WhenRestored(); }
+		if (StartedAs == EQuestActivationProvenance::Restored) { if (WhenRestored) { WhenRestored(); } }
+		else if (WhenStarted) { WhenStarted(*this); }
 	}
 	virtual void TryCompleteObjective_Implementation(const FQuestObjectiveTriggerContext& InContext) override { ++FiresReceived; }
 	virtual void OnObjectiveDeactivated_Implementation() override

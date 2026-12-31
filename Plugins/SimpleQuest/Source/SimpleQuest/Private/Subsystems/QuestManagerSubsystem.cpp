@@ -978,7 +978,7 @@ void UQuestManagerSubsystem::EndQuestlineRun(UQuestlineGraph* Graph)
     if (IdentityTag.IsValid()) IdentityTags.Add(IdentityTag);
 
     // Loading a save made in the middle of this ends whatever is still running then.
-    FQuestToDo Item(EQuestToDoKind::EndQuestlineRun, nullptr, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::EndQuestlineRun, nullptr, StartsAndEndingsSoFar);
     Item.Graph = Graph;
     Item.Tag = IdentityTag;
     const FScopedQuestToDo Rest(this, Item);
@@ -1021,7 +1021,7 @@ void UQuestManagerSubsystem::EndAllQuestlineRuns()
 
     const TGuardValue<bool> ReplacingGuard(bReplacingState, true);
     const FQuestRunTeardownTally Tally = TearDownRun(Instances, IdentityTags, false);
-    StateReplacedAt = ++EndingsSoFar;
+    StateReplacedAt = ++StartsAndEndingsSoFar;
 
     // Both can also name questlines that aren't loaded, which the teardown can't reach.
     UnfinishedRuns.Reset();
@@ -1105,9 +1105,16 @@ const FQuestToDoNodeState& UQuestManagerSubsystem::ReadRecord(const UQuestNodeBa
     return Record ? *Record : Empty;
 }
 
+int32 UQuestManagerSubsystem::NoteStarted(const UQuestNodeBase& Node)
+{
+    const int32 Now = ++StartsAndEndingsSoFar;
+    RecordOf(Node).StartedAt = Now;
+    return Now;
+}
+
 int32 UQuestManagerSubsystem::NoteEnded(const FGameplayTag QuestTag)
 {
-    const int32 Now = ++EndingsSoFar;
+    const int32 Now = ++StartsAndEndingsSoFar;
     if (const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName())) RecordOf(*Node).EndedAt = Now;
     else QuestlineEndedAt.Add(QuestTag, Now);
     return Now;
@@ -1136,7 +1143,7 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
     const TGuardValue<TSet<FGameplayTag>> QuestlinesGuard(EndingQuestlines, Questlines);
 
     // Anything still starting or completing further up the call stack finds out from these that its run is over.
-    const int32 Now = ++EndingsSoFar;
+    const int32 Now = ++StartsAndEndingsSoFar;
     for (const UQuestNodeBase* Instance : RunInstances)
     {
         FQuestToDoNodeState& Record = RecordOf(*Instance);
@@ -1557,7 +1564,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
         ResetInsideForReplay(QuestlineTag);
     }
 
-    FQuestToDo Item(EQuestToDoKind::StartQuestline, nullptr, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::StartQuestline, nullptr, StartsAndEndingsSoFar);
     Item.Tag = QuestlineTag;
     Item.Time = QuestNow();
     Item.Graph = Graph;
@@ -1608,7 +1615,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
     TArray<FQuestToDo> First;
     const auto DoFirst = [this, &First](const EQuestToDoKind Kind, UQuestNodeBase* Node, const FGameplayTag Tag)
     {
-        First.Emplace_GetRef(Kind, Node, EndingsSoFar).Tag = Tag;
+        First.Emplace_GetRef(Kind, Node, StartsAndEndingsSoFar).Tag = Tag;
     };
 
     // From here it goes node by node. Bringing an objective back runs game code, which can save, and it can even load another save.
@@ -1877,13 +1884,14 @@ void UQuestManagerSubsystem::RestoreRunState(const FSimpleQuestSaveSnapshot& Sna
     UnfinishedRuns = Snapshot.UnfinishedRuns;
     StoredOutcomes = Snapshot.StoredOutcomes;
 
-    // The save counts endings from zero. Here they go on from where this session has got to.
+    // The save counts from zero. Here the count goes on from where this session has got to.
     PendingToDo = Snapshot.ToDo;
-    const int32 Before = EndingsSoFar;
-    EndingsSoFar += PendingToDo.EndingsSoFar;
+    const int32 Before = StartsAndEndingsSoFar;
+    StartsAndEndingsSoFar += PendingToDo.StartsAndEndingsSoFar;
     for (FQuestToDo& Item : PendingToDo.Items) Item.Since += Before;
     for (TPair<FGuid, FQuestToDoNodeState>& Node : PendingToDo.Nodes)
     {
+        if (Node.Value.StartedAt > 0) Node.Value.StartedAt += Before;
         if (Node.Value.EndedAt > 0) Node.Value.EndedAt += Before;
         if (Node.Value.RunEndedAt > 0) Node.Value.RunEndedAt += Before;
     }
@@ -2205,7 +2213,11 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
     UQuest* QuestNode = Cast<UQuest>(Node);
     if (!NodeTag.IsValid() || (!Step && !QuestNode)) return;
 
-    FQuestToDo Item(EQuestToDoKind::Start, Node, EndingsSoFar);
+    // *** A START IS COUNTED. *** A quest that completes is ended by nothing from outside, so no ending is noted for it, and something
+    // made for that run can still be on its way when the quest starts again. The count is how that is told from the new run: see
+    // EndedSince. A Quest that is reached while it runs has not started again. That is one more way into the run it is in.
+    const bool bJoinsItsRun = bIsContainer && (UnfinishedRuns.Contains(NodeTag) || FQuestLifecycleQuery::IsLive(WorldState, NodeTag));
+    FQuestToDo Item(EQuestToDoKind::Start, Node, bJoinsItsRun ? StartsAndEndingsSoFar : NoteStarted(*Node));
     Item.Tag = NodeTag;
     Item.Time = QuestNow();
 
@@ -2298,7 +2310,7 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
 
     // From when it was activated, not from now: what it did in between can have ended the run, as a subscriber to REWARD GRANTED can.
     // ChainToNextNodes says what still happens then.
-    const int32 Since = Node->ActingSince != INDEX_NONE ? Node->ActingSince : EndingsSoFar;
+    const int32 Since = Node->ActingSince != INDEX_NONE ? Node->ActingSince : StartsAndEndingsSoFar;
 
     // Exits come first, as they do for a completion, so a Quest that completes here has its facts written before the prerequisites of
     // whatever starts next are checked.
@@ -2644,7 +2656,7 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
     {
         // Ending a run drops everything a hold was keeping back in it. What only gets here once the run is over, or while it is being
         // ended, is dropped as well, so releasing the hold afterwards does nothing either way.
-        const int32 Since = Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : EndingsSoFar;
+        const int32 Since = Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : StartsAndEndingsSoFar;
         if (EndingNodes.Contains(Instance) || RunEndedSince(Since, Instance))
         {
             UE_LOG(LogSimpleQuestActivation, Log,
@@ -2683,7 +2695,7 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
         return;
     }
 
-    FQuestToDo Item(EQuestToDoKind::Activate, Instance, Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::Activate, Instance, Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : StartsAndEndingsSoFar);
     Item.NodeTagName = NodeTagName;
     Item.Tag = NodeTag;
     Item.Context = Instance->PendingActivationContext;
@@ -3000,7 +3012,7 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     // *** WHAT A COMPLETION LEADS TO STILL HAPPENS IF ITS RUN ENDS. *** Everything below runs game code on the spot, and that can end the
     // Quest or the questline this node is in. The rewards, facts, and other questlines this outcome leads to are still due, but nothing
     // starts, stops, or completes in a run that is over. A new game or a loaded save gets none of it. Each item on the list checks for both.
-    FQuestToDo Item(EQuestToDoKind::Complete, Node, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::Complete, Node, StartsAndEndingsSoFar);
     Item.Tag = NodeTag;
     Item.EventID = OriginatingEventID;
     Item.Completion.OutcomeTag = OutcomeTag;
@@ -3196,7 +3208,7 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
     {
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("SetQuestDeactivated: '%s' not active - forwarding deactivate cascade only (pass-through)"), *QuestTag.ToString());
         // A run ending relays nothing: its teardown reaches every node of the run itself.
-        if (Source != EDeactivationSource::RunEnded) WorkThrough(MakeDeactivationFollowers(QuestTag, Source, EndingsSoFar, false));
+        if (Source != EDeactivationSource::RunEnded) WorkThrough(MakeDeactivationFollowers(QuestTag, Source, StartsAndEndingsSoFar, false));
         return;
     }
 
@@ -3285,7 +3297,7 @@ void UQuestManagerSubsystem::HandleGiveQuestEvent(FGameplayTag Channel, const FQ
         UQuestNodeBase* Instance = LoadedNodeInstances.FindRef(Placement.GetTagName());
         if (!Instance) continue;
 
-        FQuestToDo& Item = Items.Emplace_GetRef(EQuestToDoKind::Give, Instance, EndingsSoFar);
+        FQuestToDo& Item = Items.Emplace_GetRef(EQuestToDoKind::Give, Instance, StartsAndEndingsSoFar);
         Item.Tag = Placement;
         Item.Giver = Event.Params.Instigator.Get();
 
@@ -3337,7 +3349,8 @@ void UQuestManagerSubsystem::HandleActivationRequest(FGameplayTag Channel, const
         if (SeenInstances.Contains(Instance)) continue;
         SeenInstances.Add(Instance);
 
-        FQuestToDo& Item = Items.Add_GetRef(MakeFollowWire(CanonicalTag.GetTagName(), nullptr, EndingsSoFar, EQuestActivationProvenance::ExternalAPI));
+        FQuestToDo& Item = Items.Add_GetRef(
+            MakeFollowWire(CanonicalTag.GetTagName(), nullptr, StartsAndEndingsSoFar, EQuestActivationProvenance::ExternalAPI));
         Item.bStamps = Instance->IsStepNode();
         Item.Context.IncomingParams = Event.Params;
         Item.bBypassPrerequisites = Event.bBypassPrerequisites;
@@ -3369,7 +3382,7 @@ void UQuestManagerSubsystem::HandleBlockRequest(FGameplayTag Channel, const FQue
     const FGameplayTag QuestTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (!QuestTag.IsValid() || !WorldState) return;
 
-    FQuestToDo Item(EQuestToDoKind::Block, nullptr, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::Block, nullptr, StartsAndEndingsSoFar);
     Item.Tag = QuestTag;
     Item.DeactivationSource = Event.Source;
     Item.Payload = Event.Context;
@@ -3393,7 +3406,7 @@ void UQuestManagerSubsystem::HandleClearBlockRequest(FGameplayTag Channel, const
     const FGameplayTag QuestTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
     if (!QuestTag.IsValid() || !WorldState) return;
 
-    FQuestToDo Item(EQuestToDoKind::Block, nullptr, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::Block, nullptr, StartsAndEndingsSoFar);
     Item.Tag = QuestTag;
     Item.DeactivationSource = Event.Source;
     Item.Payload = Event.Context;
@@ -3483,7 +3496,7 @@ void UQuestManagerSubsystem::HandleResolveRequest(FGameplayTag Channel, const FQ
     }
 
     // No questline that is loaded has this tag, so there is no graph to run. Record the outcome and tell whoever listens.
-    FQuestToDo Item(EQuestToDoKind::Complete, nullptr, EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::Complete, nullptr, StartsAndEndingsSoFar);
     Item.Tag = QuestTag;
     Item.Completion = Completion;
     Item.Payload = Event.Context;
@@ -3668,7 +3681,7 @@ void UQuestManagerSubsystem::HandleQuestlineStartRequest(FGameplayTag Channel, c
 
     if (!Event.bRestoreFromSave)
     {
-        FQuestToDo Item(EQuestToDoKind::LoadQuestline, nullptr, EndingsSoFar);
+        FQuestToDo Item(EQuestToDoKind::LoadQuestline, nullptr, StartsAndEndingsSoFar);
         Item.Graph = Event.Graph;
         Item.Context.IncomingParams = Event.Params;
         LoadAndStartQuestline(Item);
@@ -4121,7 +4134,7 @@ void UQuestManagerSubsystem::OnActivationGroupTriggered(FGameplayTag Channel, co
     // What the Listener leads to belongs to whatever activated the Setter, and goes by the moment that began. It gets what the Setter was
     // activated with: a group adds nothing to the chain, and passes the OriginatingEventID on, so a Quest that completes further down
     // recognizes the same gameplay event. SourceTag is only for information.
-    FQuestToDo Item(EQuestToDoKind::UtilityWork, Listener, Event.Since != INDEX_NONE ? Event.Since : EndingsSoFar);
+    FQuestToDo Item(EQuestToDoKind::UtilityWork, Listener, Event.Since != INDEX_NONE ? Event.Since : StartsAndEndingsSoFar);
     Item.Context.IncomingParams = Event.ForwardParams;
     Item.Context.IncomingParams.OriginChain = Event.OriginChain;
     Item.Context.IncomingParams.OriginatingEventID = Event.OriginatingEventID;
@@ -4323,7 +4336,7 @@ void UQuestManagerSubsystem::TryFireDeferredCompletion(FGameplayTag QuestTag)
     }
 
     // The event ID is minted now, not when the objective finished, because now is when the player sees the Step complete.
-    CompleteNow(QuestTag, Completion, EndingsSoFar);
+    CompleteNow(QuestTag, Completion, StartsAndEndingsSoFar);
 }
 
 void UQuestManagerSubsystem::HandleGiverRegisteredEvent(FGameplayTag Channel, const FQuestGiverRegisteredEvent& Event)
@@ -4726,7 +4739,7 @@ void UQuestManagerSubsystem::FireWrapperBoundaryCompletion(UQuestNodeBase* Wrapp
         UE_LOG(LogSimpleQuestActivation, Warning,
             TEXT("FireWrapperBoundaryCompletion: wrapper '%s' instance not loaded - recording the outcome and nothing else"),
             *WrapperTag.ToString());
-        FQuestToDo Item(EQuestToDoKind::Complete, nullptr, EndingsSoFar);
+        FQuestToDo Item(EQuestToDoKind::Complete, nullptr, StartsAndEndingsSoFar);
         Item.Tag = WrapperTag;
         Item.EventID = OriginatingEventID;
         Item.Completion.OutcomeTag = OutcomeTag;
@@ -4832,7 +4845,7 @@ void UQuestManagerSubsystem::ReevaluateEnablementWatch(FGameplayTag QuestTag)
             NewStatus.bSatisfied ? TEXT("now satisfied") : TEXT("no longer satisfied"));
         {
             // ENABLED or DISABLED can still be to come.
-            FQuestToDo Rest(EQuestToDoKind::TellPrerequisites, Instance, EndingsSoFar);
+            FQuestToDo Rest(EQuestToDoKind::TellPrerequisites, Instance, StartsAndEndingsSoFar);
             Rest.Tag = QuestTag;
             const FScopedQuestToDo Remember(this, Rest);
             FQuestPublish::OnAllNodeTags(QuestSignalSubsystem, Instance, FQuestPrereqStatusFlippedEvent(QuestTag,

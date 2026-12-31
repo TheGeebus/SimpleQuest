@@ -180,7 +180,7 @@ void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag Ou
 		{
 			// Loading a save made from inside that hook completes the Step without the objective, which has finished.
 			UQuestManagerSubsystem* Manager = Call.GetManager();
-			FQuestToDo Rest(EQuestToDoKind::FinishObjective, this, Manager ? Manager->EndingsSoFar : 0);
+			FQuestToDo Rest(EQuestToDoKind::FinishObjective, this, Manager ? Manager->StartsAndEndingsSoFar : 0);
 			Rest.Context = ReceivedRuntimeContext;
 			Rest.TimesInterrupted = TimesInterrupted;
 			Rest.Completion.OutcomeTag = OutcomeTag;

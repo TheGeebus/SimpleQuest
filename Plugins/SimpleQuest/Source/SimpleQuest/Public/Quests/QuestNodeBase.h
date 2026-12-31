@@ -372,7 +372,7 @@ protected:
     FQuestObjectiveRuntimeContext PendingActivationContext;
 
     /**
-     * UQuestManagerSubsystem::EndingsSoFar from when what this node is doing now began: the completion that activated it, for a utility
+     * UQuestManagerSubsystem::StartsAndEndingsSoFar from when what this node is doing now began: the completion that activated it, for a utility
      * node, or its own DEACTIVATED. The node passes it on, so everything one completion leads to goes by the same moment. INDEX_NONE while
      * the node is doing nothing.
      */

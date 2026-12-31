@@ -89,7 +89,11 @@ void UQuestManagerSubsystem::DoNext(const TArray<FQuestToDo>& Items)
 
 bool UQuestManagerSubsystem::EndedSince(const int32 Since, const UQuestNodeBase* Node, const FGameplayTag QuestlineTag) const
 {
-	return (Node ? ReadRecord(*Node).EndedAt : QuestlineEndedAt.FindRef(QuestlineTag)) > Since;
+	if (!Node) return QuestlineEndedAt.FindRef(QuestlineTag) > Since;
+
+	// A run that started after Since counts. The one before it is over, even if nothing from outside ended it.
+	const FQuestToDoNodeState& Record = ReadRecord(*Node);
+	return Record.EndedAt > Since || Record.StartedAt > Since;
 }
 
 bool UQuestManagerSubsystem::HasToDo(const UQuestNodeBase* Node, const EQuestToDoKind Kind) const
@@ -414,7 +418,7 @@ void UQuestManagerSubsystem::CompleteQuestline(const FGameplayTag QuestlineTag, 
 
 	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("CompleteQuestline: '%s' outcome='%s'"), *QuestlineTag.ToString(), *OutcomeTag.ToString());
 
-	FQuestToDo Item(EQuestToDoKind::CompleteQuestline, nullptr, EndingsSoFar);
+	FQuestToDo Item(EQuestToDoKind::CompleteQuestline, nullptr, StartsAndEndingsSoFar);
 	Item.Tag = QuestlineTag;
 	Item.Time = QuestNow();
 	Item.Completion.OutcomeTag = OutcomeTag;
@@ -1330,7 +1334,7 @@ void UQuestManagerSubsystem::CaptureToDo(FQuestToDoList& Out) const
 	// What ended, and which completions have been answered to, only matters to something that is under way.
 	const bool bUnderWay = !Out.Items.IsEmpty();
 	const auto SinceLoad = [this, bUnderWay](const int32 At) { return bUnderWay ? FMath::Max(At - StateReplacedAt, 0) : 0; };
-	Out.EndingsSoFar = SinceLoad(EndingsSoFar);
+	Out.StartsAndEndingsSoFar = SinceLoad(StartsAndEndingsSoFar);
 	for (const TPair<FGameplayTag, int32>& Questline : QuestlineEndedAt)
 	{
 		if (const int32 At = SinceLoad(Questline.Value)) Out.QuestlineEndedAt.Add(Questline.Key, At);
@@ -1338,11 +1342,12 @@ void UQuestManagerSubsystem::CaptureToDo(FQuestToDoList& Out) const
 	for (auto It = Out.Nodes.CreateIterator(); It; ++It)
 	{
 		FQuestToDoNodeState& State = It.Value();
+		State.StartedAt = SinceLoad(State.StartedAt);
 		State.EndedAt = SinceLoad(State.EndedAt);
 		State.RunEndedAt = SinceLoad(State.RunEndedAt);
 		if (!bUnderWay) State.HandledEvents.Reset();
-		const bool bSaysSomething = State.EndedAt > 0 || State.RunEndedAt > 0 || !State.HandledEvents.IsEmpty() || !State.Arrivals.IsEmpty()
-			|| State.bWasGiverGated || State.bNoObjective || State.bNotWatched || State.bTellsLater;
+		const bool bSaysSomething = State.StartedAt > 0 || State.EndedAt > 0 || State.RunEndedAt > 0 || !State.HandledEvents.IsEmpty()
+			|| !State.Arrivals.IsEmpty() || State.bWasGiverGated || State.bNoObjective || State.bNotWatched || State.bTellsLater;
 		if (!bSaysSomething) It.RemoveCurrent();
 	}
 }
@@ -1352,6 +1357,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	// What the record keeps current is copied. The rest is worked out here, as a save is made.
 	FQuestToDoNodeState State;
 	const FQuestToDoNodeState& Record = ReadRecord(*Node);
+	State.StartedAt = Record.StartedAt;
 	State.EndedAt = Record.EndedAt;
 	State.RunEndedAt = Record.RunEndedAt;
 	State.bWasGiverGated = Record.bWasGiverGated;
@@ -1399,6 +1405,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::TakeSavedState(UQuestNodeBase* Node)
 	if (!PendingToDo.Nodes.RemoveAndCopyValue(Node->GetQuestGuid(), State)) return State;
 
 	FQuestToDoNodeState& Record = RecordOf(*Node);
+	Record.StartedAt = FMath::Max(Record.StartedAt, State.StartedAt);
 	Record.EndedAt = FMath::Max(Record.EndedAt, State.EndedAt);
 	Record.RunEndedAt = FMath::Max(Record.RunEndedAt, State.RunEndedAt);
 	Record.bWasGiverGated |= State.bWasGiverGated;

@@ -550,18 +550,22 @@ private:
 	bool bReplacingState = false;
 
 	/**
-	 * Goes up by one whenever something ends a quest from outside: Deactivate Quest, Resolve Quest, a run ending, a new game, or a load.
+	 * Goes up by one whenever a Step or a Quest starts a run, and whenever something ends a quest from outside: Deactivate Quest, Resolve
+	 * Quest, a run ending, a new game, or a load. It says what came before what, and nothing about time.
 	 *
 	 * Every event runs its subscribers on the spot, so any of those can happen in the middle of a start or a completion. Whatever is
 	 * under way remembers this number from when it began, always in a variable called Since, and compares it with the ones below and on
 	 * each placement's record (NodeRecords) to find out what ended in the meantime.
+	 *
+	 * A start is counted because a quest that completes is ended by nothing from outside, so no ending is noted for it. If it then
+	 * starts again, the record's StartedAt is how what is left of the last run is told from the new one.
 	 */
-	int32 EndingsSoFar = 0;
+	int32 StartsAndEndingsSoFar = 0;
 
-	/** EndingsSoFar when a new game or a load last ended every run. */
+	/** StartsAndEndingsSoFar when a new game or a load last ended every run. */
 	int32 StateReplacedAt = 0;
 
-	/** EndingsSoFar when each questline that was started on its own was last ended. It has no node, so it has no record. */
+	/** StartsAndEndingsSoFar when each questline that was started on its own was last ended. It has no node, so it has no record. */
 	TMap<FGameplayTag, int32> QuestlineEndedAt;
 
 	/** One active advancement hold. Plain struct, not reflected - it holds no UObject references, so GC has no stake. */
@@ -893,11 +897,14 @@ private:
 	 */
 	void EndLifecycles(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish, FQuestRunTeardownTally& Tally);
 
-	/** Notes that something is ending this quest from outside, on its node or in QuestlineEndedAt. Returns the new EndingsSoFar. */
+	/** Notes on a placement's record that it is starting a run. Returns the new StartsAndEndingsSoFar, which the start keeps as its Since. */
+	int32 NoteStarted(const UQuestNodeBase& Node);
+
+	/** Notes that something is ending this quest from outside, on its record or in QuestlineEndedAt. Returns the new StartsAndEndingsSoFar. */
 	int32 NoteEnded(FGameplayTag QuestTag);
 
 	/**
-	 * Whether the run this node is in has ended since EndingsSoFar was at Since. A new game or a load ends every run, so either counts.
+	 * Whether the run this node is in has ended since StartsAndEndingsSoFar was at Since. A new game or a load ends every run, so either counts.
 	 * For a questline that was started on its own, which has no node, pass a null Node and the questline's tag.
 	 */
 	bool RunEndedSince(int32 Since, const UQuestNodeBase* Node, FGameplayTag QuestlineTag = FGameplayTag()) const;
@@ -923,7 +930,7 @@ private:
 	/**
 	 * Ends an active quest: interrupts its objective, clears its state, writes Deactivated, publishes FQuestDeactivatedEvent, and then does
 	 * what its Deactivated output is wired to. SetQuestDeactivated checks whether the quest is active first. EndLifecycles also uses this
-	 * for a Quest whose content has ended. Since is EndingsSoFar from when the deactivation began.
+	 * for a Quest whose content has ended. Since is StartsAndEndingsSoFar from when the deactivation began.
 	 */
 	void MarkQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context, int32 Since);
 
@@ -1422,7 +1429,11 @@ private:
 	/** Whether an item of this kind is on the list for a node. */
 	bool HasToDo(const UQuestNodeBase* Node, EQuestToDoKind Kind) const;
 
-	/** Whether a quest has been ended since EndingsSoFar was at Since, by anything at all. Tag is for a questline that has no node. */
+	/**
+	 * Whether a quest has ended since StartsAndEndingsSoFar was at Since. Being ended from outside counts, and so does having started a
+	 * run since then, because the run before that one is over, however it ended. Tag is for a questline that has no node, and so has no
+	 * record: only being ended from outside is known about one of those.
+	 */
 	bool EndedSince(int32 Since, const UQuestNodeBase* Node, FGameplayTag QuestlineTag) const;
 
 	bool DoActivate(const FQuestToDo& Item);

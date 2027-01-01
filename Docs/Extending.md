@@ -14,9 +14,7 @@ If your node does something at runtime and then passes activation on, call `Work
 
 ## Tier 2 — Registered seams (subclass + register)
 
-Two seams take a registration from your module: one replaces a default, the other adds alongside it.
-
-**Graph walk rules are replaceable.** `FQuestlineGraphTraversalPolicy` encapsulates classification decisions used during graph traversal and compilation. Subclass it and register your subclass via `ISimpleQuestEditorModule` to override classification project-wide. Useful for projects with bespoke node-type behavior that differs from the defaults.
+One seam takes a registration from your module, and it adds alongside what ships.
 
 **Data formats register additively.** `FQuestDataFormatRegistry::RegisterFormat` *adds* a format alongside the shipped TSV and JSON rather than replacing anything, so any number coexist and each source selects one by name. Implement `ISimpleQuestDataFormat` and register from your editor module's startup - see [Data Resolver](DataResolver.md) for the interface and what a provider is responsible for. Used when your data is in a format the framework doesn't already read - a Mapping asset covers the other case, where the file type is one of those but the *columns* are yours.
 

@@ -1021,6 +1021,7 @@ bool UQuestStateSubsystem::ApplySnapshot(const FSimpleQuestSaveSnapshot& Snapsho
 
 	QuestResolutions = Snapshot.Resolutions;   // Layer 2 - direct overwrite of the histories
 	QuestEntries = Snapshot.Entries;
+	QuestRefusals.Reset();                     // not in a save, and the ones on record are the replaced game's
 	RebuildRegistryIndices();
 
 	// Continue the clock from the saved value: from here on, the current world's TimeSeconds counts on top of it.

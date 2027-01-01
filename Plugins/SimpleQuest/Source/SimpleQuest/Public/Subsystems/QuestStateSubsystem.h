@@ -138,7 +138,8 @@ public:
 	TArray<FQuestResolutionEntry> GetResolutionHistory(FGameplayTag QuestTag) const;
 
 	/**
-	 * Returns this session's refused activation attempts for a quest, oldest first. Empty if it has never been refused.
+	 * Returns this game's refused activation attempts for a quest, oldest first. Empty if it has never been refused. Not saved: a
+	 * load, Reset Quest State, and a new game empty it.
 	 * Bounded - see FQuestRefusalRecord - so a long session reports the most recent refusals rather than all of them.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Quest|State")
@@ -559,7 +560,7 @@ private:
 	UPROPERTY()
 	TMap<FGameplayTag, FQuestResolutionRecord> QuestResolutions;
 
-	/** Refused activation attempts by perspective, written by RecordActivationRefusal. Session-scoped, not saved. */
+	/** Refused activation attempts by perspective, written by RecordActivationRefusal. Not saved, and emptied by ApplySnapshot. */
 	UPROPERTY()
 	TMap<FGameplayTag, FQuestRefusalRecord> QuestRefusals;
 

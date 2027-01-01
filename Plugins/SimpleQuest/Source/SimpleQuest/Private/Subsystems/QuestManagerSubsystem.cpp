@@ -70,7 +70,7 @@ namespace
     /**
      * Overlay a caller-supplied attribution payload onto a framework-assembled context. Returns Base with
      * Overlay's populated FQuestContextBase fields layered on top - NodeInfo (graph identity) stays from
-     * Base; Instigator / CustomData / OriginTag / OriginChain from Overlay win where populated. Used at
+     * Base; Instigator / CustomData / CustomTag / OriginTag / OriginChain from Overlay win where populated. Used at
      * request-handler boundaries to let BP callers' attribution data carry through into lifecycle event
      * payloads without losing the framework's node-perspective metadata.
      */
@@ -79,6 +79,7 @@ namespace
         FQuestEventPayload Result = Base;
         if (Overlay.Instigator.IsValid())   Result.Instigator = Overlay.Instigator;
         if (Overlay.CustomData.IsValid())   Result.CustomData = Overlay.CustomData;
+        if (Overlay.CustomTag.IsValid())    Result.CustomTag = Overlay.CustomTag;
         if (Overlay.OriginTag.IsValid())    Result.OriginTag = Overlay.OriginTag;
         if (!Overlay.OriginChain.IsEmpty()) Result.OriginChain = Overlay.OriginChain;
         return Result;
@@ -591,7 +592,11 @@ FGameplayTag UQuestManagerSubsystem::ResolveSingleCanonicalForMutation(FGameplay
 {
     if (!InputTag.IsValid() || !QuestStateSubsystem) return FGameplayTag();
 
-    const TArray<FGameplayTag> Canonicals = QuestStateSubsystem->ResolveCanonicalTags(InputTag);
+    TArray<FGameplayTag> Canonicals = QuestStateSubsystem->ResolveCanonicalTags(InputTag);
+
+    // The list always starts with the tag that was asked about. A tag that is only a second name for what is placed is no placement
+    // itself: nothing is loaded under it. Counted, it made one placement read as two.
+    if (Canonicals.Num() > 1 && !LoadedNodeInstances.Contains(InputTag.GetTagName())) Canonicals.RemoveAt(0);
     if (Canonicals.Num() == 1) return Canonicals[0];
 
     UE_LOG(LogSimpleQuestActivation, Warning,
@@ -1541,6 +1546,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
         Payload.NodeInfo.QuestTag = QuestlineTag;
         Payload.Instigator = Params.Instigator;
         Payload.CustomData = Params.CustomData;
+        Payload.CustomTag = Params.CustomTag;
         if (QuestStateSubsystem) QuestStateSubsystem->RecordActivationRefusal(QuestlineTag, EQuestActivationBlocker::Blocked, QuestNow());
         if (QuestSignalSubsystem)
         {
@@ -1572,6 +1578,7 @@ void UQuestManagerSubsystem::ActivateQuestlineGraph(UQuestlineGraph* Graph, cons
     Item.Payload.NodeInfo.QuestTag = QuestlineTag;
     Item.Payload.Instigator = Params.Instigator;
     Item.Payload.CustomData = Params.CustomData;
+    Item.Payload.CustomTag = Params.CustomTag;
 
     if (QuestlineTag.IsValid())
     {
@@ -1993,16 +2000,14 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
         const FQuestObjectiveRuntimeContext& Pending = Record.Pending;
         const bool bPendingHasData = Pending.IncomingParams.Instigator.IsValid()
             || Pending.IncomingParams.CustomData.IsValid()
+            || Pending.IncomingParams.CustomTag.IsValid()
             || Pending.IncomingParams.OriginTag.IsValid()
             || !Pending.IncomingParams.OriginChain.IsEmpty();
 
         const FQuestObjectiveRuntimeContext& Source = bPendingHasData ? Pending : Record.Received;
 
-        Context.Instigator = Source.IncomingParams.Instigator;
-        Context.CustomData = Source.IncomingParams.CustomData;
-        Context.OriginTag = Source.IncomingParams.OriginTag;
-        Context.OriginChain = Source.IncomingParams.OriginChain;
-        Context.OriginatingEventID = Source.IncomingParams.OriginatingEventID;
+        // Every field the two share, the custom tag among them. A field added to FQuestContextBase later is passed on without a line here.
+        static_cast<FQuestContextBase&>(Context) = Source.IncomingParams;
     }
 
     // Completion / progress events attribute to whoever completed or advanced the node (the trigger), not who activated
@@ -3389,11 +3394,7 @@ void UQuestManagerSubsystem::HandleActivationRequest(FGameplayTag Channel, const
             *QuestTag.ToString(), CanonicalTags.Num());
 
         FQuestEventPayload Payload;
-        Payload.Instigator = Event.Params.Instigator;
-        Payload.CustomData = Event.Params.CustomData;
-        Payload.OriginTag = Event.Params.OriginTag;
-        Payload.OriginChain = Event.Params.OriginChain;
-        Payload.OriginatingEventID = Event.Params.OriginatingEventID;
+        static_cast<FQuestContextBase&>(Payload) = Event.Params;   // what the caller passed, the custom tag among it
         // Payload.NodeInfo stays default (no node identity to forward for UnknownQuest).
 
         PublishUnknownQuestFailure(QuestSignalSubsystem, LoadedNodeInstances, QuestTag.GetTagName(), Payload);

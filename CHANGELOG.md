@@ -1178,7 +1178,40 @@ event pins had fired since 0.8.1.
   that Step's second tag, where a listener of your own would hear it. A tag
   that also names a Step the fire does reach still carries it, once.
 
+- **A Custom Tag passed with a request reaches the events the request
+  produces.** Custom Data and the Instigator were carried; the Custom Tag
+  beside them was dropped. A Step started or offered with only a Custom Tag
+  published ACTIVATED, ENABLED, and STARTED without it. DEACTIVATED did not
+  carry the tag its caller passed. A questline started with one left it off
+  its own events, and so did the ACTIVATION FAILED that answers a request
+  for a Blocked questline or for a quest that is not loaded.
+
+- **Block Quest, Clear Block, Deactivate Quest, and Resolve Quest take a
+  Step's second tag when one Step has it.** Everything a Linked Questline
+  places has a second tag, shared with the other copies of it. These four act
+  on one placement, so they refuse a tag that names two. They also refused
+  one that named a single placement, with a warning that it named two.
+
+- **An Observer's Active Quest Tags lists a quest that starts while the
+  component watches.** A quest heard while catching up went on the list at
+  ACTIVATED, ENABLED, or STARTED. A quest heard live went on it only at
+  ENABLED, so one that started with no Giver was never listed. Both now add
+  at the first of the three.
+
+- **Get Refusal History reports the current game's refusals only.** The list
+  is not saved, and nothing emptied it. After a load, Reset Quest State, or a
+  new game it still returned the refusals of the game before. Each of the
+  three now empties it.
+
 ### Documentation
+
+- **The Extending page no longer says a traversal policy can be registered.**
+  It described `FQuestlineGraphTraversalPolicy` as a replaceable seam with a
+  registration on the editor module. There is no such registration, and the
+  compiler, the schema, and the Data Resolver each make their own instance.
+  A custom node type overrides the classification virtuals on its own node
+  class, which the page's first tier already covers. The class's header
+  comment made the same claim and is corrected.
 
 - **The Data Resolver page lists what an export and import doesn't keep yet.**
   It had called the round trip lossless. That holds for nodes, their saved

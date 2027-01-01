@@ -355,6 +355,18 @@ public:
 		Hear(NameOf(Channel) + (Event.PrereqStatus.bSatisfied ? TEXT(" PrereqsMet") : TEXT(" PrereqsUnmet")));
 	}
 
+	/** For a test about the custom tag an event carries: each entry is the event and the last part of that tag, as in "Started Other". */
+	void OnTaggedActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)               { HearTagged(TEXT("Activated"), Event.Payload); }
+	void OnTaggedEnabled(FGameplayTag Channel, const FQuestEnabledEvent& Event)                   { HearTagged(TEXT("Enabled"), Event.Payload); }
+	void OnTaggedStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)                   { HearTagged(TEXT("Started"), Event.Payload); }
+	void OnTaggedDeactivated(FGameplayTag Channel, const FQuestDeactivatedEvent& Event)           { HearTagged(TEXT("Deactivated"), Event.Payload); }
+	void OnTaggedActivationFailed(FGameplayTag Channel, const FQuestActivationFailedEvent& Event) { HearTagged(TEXT("ActivationFailed"), Event.Payload); }
+	void HearTagged(const TCHAR* EventName, const FQuestEventPayload& Payload)
+	{
+		TaggedEvents.Add(FString(EventName) + TEXT(" ") + (Payload.CustomTag.IsValid() ? NameOf(Payload.CustomTag) : FString(TEXT("none"))));
+	}
+	TArray<FString> TaggedEvents;
+
 	/** What a Quest Giver Component tells its owner. Its delegates are dynamic, so these do need to be UFUNCTIONs. */
 	UFUNCTION()
 	void OnGiven(FGameplayTag QuestTag, FQuestEventPayload Payload) { Hear(NameOf(QuestTag) + TEXT(" Given")); }

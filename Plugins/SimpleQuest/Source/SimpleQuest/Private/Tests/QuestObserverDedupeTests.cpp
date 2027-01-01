@@ -12,6 +12,10 @@
 #include "Components/QuestGiverComponent.h"
 #include "Components/QuestObserverComponent.h"
 #include "Components/QuestTriggerComponent.h"
+#include "Events/QuestActivatedEvent.h"
+#include "Events/QuestDeactivatedEvent.h"
+#include "Events/QuestEnabledEvent.h"
+#include "Events/QuestEndedEvent.h"
 #include "Events/QuestPrereqStatusFlippedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Subsystems/QuestStateSubsystem.h"
@@ -82,6 +86,8 @@ public:
 	}
 
 	static void KnowTag(UQuestStateSubsystem* QuestState, const FGameplayTag Tag) { QuestState->RegisterQuestTag(Tag, true); }
+
+	static bool ListsAsActive(const UQuestObserverComponent* Component, const FGameplayTag Tag) { return Component->ActiveQuestTags.HasTagExact(Tag); }
 };
 
 namespace
@@ -499,6 +505,60 @@ bool FQuestObserverRegistration_DestroyingTheOwnerEndsIt::RunTest(const FString&
 			Fixture.Play();
 			TestEqual(FString::Printf(TEXT("Giver, destroyed %s: availability changes"), When), Fixture.Sink->AvailabilityChanges, 0);
 		}
+	}
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+// Active Quest Tags is a list a Blueprint reads. A quest goes on it at the first of ACTIVATED, ENABLED, and STARTED the component
+// hears, whether it hears that live or while catching up, and comes off it at COMPLETED or DEACTIVATED.
+// -------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestObserver_ActiveQuestTagsListsAQuestHeardLive,
+	"SimpleQuest.Observer.ActiveQuestTagsListsAQuestThatStartsWhileTheComponentWatches", ObsTestFlags)
+bool FQuestObserver_ActiveQuestTagsListsAQuestHeardLive::RunTest(const FString& Parameters)
+{
+	using FAccess = FQuestObserverDedupeTestAccess;
+	enum class EFirst { Activated, Enabled, Started };
+	struct FCase { const TCHAR* Name; EFirst First; bool bEndsByCompleting; };
+	const FCase Cases[] = {
+		{ TEXT("ACTIVATED, then COMPLETED: "), EFirst::Activated, true },
+		{ TEXT("ENABLED, then DEACTIVATED: "), EFirst::Enabled, false },
+		{ TEXT("STARTED, then COMPLETED: "), EFirst::Started, true },
+		{ TEXT("STARTED, then DEACTIVATED: "), EFirst::Started, false },
+	};
+	for (const FCase& Each : Cases)
+	{
+		const FString Case = Each.Name;
+		FLiveObsFixture Fixture;
+		if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+		// Root has not started, so catching up has nothing to say about it.
+		FObservedQuestEventSettings Settings = FLiveObsFixture::WithRouting();
+		Settings.bObserveActivated = true;
+		Settings.bObserveDeactivated = true;
+		UQuestObserverComponent* Observer = Fixture.AddObserver();
+		Observer->AddObservedTag(TAG_ObsFixture_Root, Settings);
+		Fixture.Play();
+		if (!TestFalse(*(Case + TEXT("Root is listed before anything happens to it")), FAccess::ListsAsActive(Observer, TAG_ObsFixture_Root))) return false;
+
+		const FGameplayTag Root = TAG_ObsFixture_Root;
+		switch (Each.First)
+		{
+		case EFirst::Activated: Fixture.Signals->PublishMessage<FQuestActivatedEvent>(Root, FQuestActivatedEvent(Root)); break;
+		case EFirst::Enabled:   Fixture.Signals->PublishMessage<FQuestEnabledEvent>(Root, FQuestEnabledEvent(Root)); break;
+		default:                Fixture.PublishStarted(Root); break;
+		}
+		TestTrue(*(Case + TEXT("Root is listed once the first is heard")), FAccess::ListsAsActive(Observer, Root));
+
+		if (Each.bEndsByCompleting)
+		{
+			Fixture.Signals->PublishMessage<FQuestEndedEvent>(Root, FQuestEndedEvent(Root, FGameplayTag(), EQuestResolutionSource::Graph));
+		}
+		else
+		{
+			Fixture.Signals->PublishMessage<FQuestDeactivatedEvent>(Root, FQuestDeactivatedEvent(Root, EDeactivationSource::External));
+		}
+		TestFalse(*(Case + TEXT("Root is listed once the second is heard")), FAccess::ListsAsActive(Observer, Root));
 	}
 	return true;
 }

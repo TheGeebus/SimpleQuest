@@ -67,6 +67,8 @@ void UQuestObserverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UQuestObserverComponent::HandleQuestActivated(FGameplayTag Channel, const FQuestActivatedEvent& Event)
 {
+	// The list takes a quest at the first of ACTIVATED, ENABLED, and STARTED this component hears, as catching up does.
+	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestActivated.IsBound())
 	{
 		OnQuestActivated.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.PrereqStatus);
@@ -113,6 +115,7 @@ void UQuestObserverComponent::HandleQuestGiveBlocked(FGameplayTag Channel, const
 
 void UQuestObserverComponent::HandleQuestStarted(FGameplayTag Channel, const FQuestStartedEvent& Event)
 {
+	ActiveQuestTags.AddTag(Event.GetQuestTag());
 	if (OnQuestStarted.IsBound())
 	{
 		OnQuestStarted.Broadcast(Event.GetQuestTag(), Channel, Event.Payload, Event.GiverActor.Get());

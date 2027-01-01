@@ -268,6 +268,10 @@ public:
 
 	/** Starts the questline as Start Questline does, which registers it first. */
 	static void StartQuestline(UQuestManagerSubsystem* M, UQuestlineGraph* Graph) { M->ActivateQuestlineGraph(Graph); }
+	static void StartQuestline(UQuestManagerSubsystem* M, UQuestlineGraph* Graph, const FQuestObjectiveActivationParams& With)
+	{
+		M->ActivateQuestlineGraph(Graph, With);
+	}
 
 	/** Has a utility node pass its activation on in this manager's game. Only a manager makes the call a node is handed. */
 	static void Open(UQuestManagerSubsystem* M, UQuestStepGateTestUtility* Node) { Node->Open(M->MakeNodeCall()); }
@@ -9936,6 +9940,211 @@ bool FQuestStepGate_FireOnASharedTagReachesOnlyTheRunsItWasFiredAt::RunTest(cons
 		TestEqual(*(Case + TEXT("fires the next one added to it")), Latest->FiresReceived - ObjectiveHad, 1);
 		TestEqual(*(Case + TEXT("fires the next one added on the second tag")), F.Listener->TriggerFiresHeard - TagHad,
 			FMath::Max(Each.FiresHeardOnTheSecondTag, 1));
+	}
+	return true;
+}
+
+/**
+ * A custom tag that comes with a request is on the events the request produces: a Step's ACTIVATED and STARTED, an offered Step's
+ * ACTIVATED and ENABLED, DEACTIVATED, a questline's own start, and the refusal that answers a request for something that can't start.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ACallersCustomTagReachesItsEvents,
+	"SimpleQuest.StepGate.ACallersCustomTagReachesTheEventsItsRequestProduces", QuestStepGateTest::Flags)
+bool FQuestStepGate_ACallersCustomTagReachesItsEvents::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	const auto With = [](const FGameplayTag CustomTag)
+	{
+		FQuestObjectiveActivationParams Params;
+		Params.CustomTag = CustomTag;
+		return Params;
+	};
+	const auto Follow = [](FFixture& F, const FGameplayTag Quest)
+	{
+		UQuestStepGateTestListener* Hears = F.Listener.Get();
+		const ESignalRoutingMode Alone = FSignalRoutingDefaults::ExactOnly;
+		F.Signals->SubscribeMessage<FQuestActivatedEvent>(Quest, Hears, &UQuestStepGateTestListener::OnTaggedActivated, Alone);
+		F.Signals->SubscribeMessage<FQuestEnabledEvent>(Quest, Hears, &UQuestStepGateTestListener::OnTaggedEnabled, Alone);
+		F.Signals->SubscribeMessage<FQuestStartedEvent>(Quest, Hears, &UQuestStepGateTestListener::OnTaggedStarted, Alone);
+		F.Signals->SubscribeMessage<FQuestDeactivatedEvent>(Quest, Hears, &UQuestStepGateTestListener::OnTaggedDeactivated, Alone);
+		F.Signals->SubscribeMessage<FQuestActivationFailedEvent>(Quest, Hears, &UQuestStepGateTestListener::OnTaggedActivationFailed, Alone);
+	};
+	const auto Request = [&With](FFixture& F, const FGameplayTag Quest, const FGameplayTag CustomTag)
+	{
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(Quest, With(CustomTag)));
+	};
+	const auto Heard = [](const FFixture& F) { return FString::Join(F.Listener->TaggedEvents, TEXT(", ")); };
+
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Gated);
+		F.Register();
+		Request(F, TAG_StepGate_Gated, TAG_StepGate_Other);
+		TestEqual(TEXT("a Step started with only a custom tag: its events, each with the tag it carried"), Heard(F),
+			FString(TEXT("Activated Other, Started Other")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Gated);
+		F.Register();
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+		Request(F, TAG_StepGate_Gated, TAG_StepGate_Other);
+		if (!TestTrue(TEXT("the Step is on offer"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+		TestEqual(TEXT("a Step offered with only a custom tag: its events, each with the tag it carried"), Heard(F),
+			FString(TEXT("Activated Other, Enabled Other")));
+	}
+	for (const bool bCallerHasItsOwn : { false, true })
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Gated);
+		F.Register();
+		Request(F, TAG_StepGate_Gated, TAG_StepGate_Done);
+		if (!TestTrue(TEXT("the Step runs before it is deactivated"), F.IsLive(TAG_StepGate_Gated))) return false;
+		F.Listener->TaggedEvents.Reset();
+
+		FQuestEventPayload Callers;
+		if (bCallerHasItsOwn) Callers.CustomTag = TAG_StepGate_Other;
+		F.Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest,
+			FQuestDeactivateRequestEvent(TAG_StepGate_Gated, EDeactivationSource::External, Callers));
+		TestEqual(bCallerHasItsOwn ? TEXT("deactivated by a caller with a custom tag of its own: DEACTIVATED carries the caller's")
+			: TEXT("deactivated by a caller with no custom tag: DEACTIVATED carries the one the Step was started with"), Heard(F),
+			FString(bCallerHasItsOwn ? TEXT("Deactivated Other") : TEXT("Deactivated Done")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Questline);
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::StartQuestline(F.Manager, F.Graph.Get(), With(TAG_StepGate_Other));
+		if (!TestTrue(TEXT("the questline started what it leads to"), F.IsLive(TAG_StepGate_Gated))) return false;
+		TestEqual(TEXT("a questline started with only a custom tag: its own events, each with the tag it carried"), Heard(F),
+			FString(TEXT("Activated Other, Started Other")));
+	}
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Questline);
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		F.Block(TAG_StepGate_Questline);
+		FAccess::StartQuestline(F.Manager, F.Graph.Get(), With(TAG_StepGate_Other));
+		TestEqual(TEXT("a Blocked questline refuses a start that came with a custom tag: the refusal, with the tag it carried"), Heard(F),
+			FString(TEXT("ActivationFailed Other")));
+	}
+	{
+		// Nothing is registered, so the tag names a quest this game has not loaded.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		Follow(F, TAG_StepGate_Gated);
+		AddExpectedMessagePlain(TEXT("no placements reached an activation"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		Request(F, TAG_StepGate_Gated, TAG_StepGate_Other);
+		TestEqual(TEXT("a quest that is not loaded refuses a request that came with a custom tag: the refusal, with the tag it carried"),
+			Heard(F), FString(TEXT("ActivationFailed Other")));
+	}
+	return true;
+}
+
+/**
+ * Block Quest, Clear Block, Deactivate Quest, and Resolve Quest act on one placement. Asked by a Step's second tag, each acts on the
+ * Step when it is the only one with that tag, and does nothing when two Steps have it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ASecondTagNamesAStepWhenOnlyOneHasIt,
+	"SimpleQuest.StepGate.AStepsSecondTagNamesItToACommandWhenNoOtherStepHasTheTag", QuestStepGateTest::Flags)
+bool FQuestStepGate_ASecondTagNamesAStepWhenOnlyOneHasIt::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// Each refusal warns that the tag names two placements.
+	AddExpectedMessagePlain(TEXT("address a single placement by its contextual tag"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 5);
+
+	for (const bool bSourceHasItToo : { false, true })
+	{
+		const FString Case = bSourceHasItToo ? TEXT("two Steps have the tag: ") : TEXT("one Step has the tag: ");
+		const bool bActs = !bSourceHasItToo;
+		const auto Build = [this, bSourceHasItToo](FChapterFixture& F)
+		{
+			if (!F.Build(*this)) return false;
+			FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Gated, TAG_StepGate_Linked);
+			if (bSourceHasItToo) FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Source, TAG_StepGate_Linked);
+			F.Register();
+			return true;
+		};
+		{
+			FChapterFixture F;
+			if (!Build(F)) return false;
+			F.Block(TAG_StepGate_Linked);
+			TestEqual(*(Case + TEXT("Block Quest by the second tag Blocks Gated")), F.IsBlocked(TAG_StepGate_Gated), bActs);
+			TestFalse(*(Case + TEXT("Block Quest by the second tag Blocks Source")), F.IsBlocked(TAG_StepGate_Source));
+		}
+		{
+			FChapterFixture F;
+			if (!Build(F)) return false;
+			F.Block(TAG_StepGate_Gated);
+			if (!TestTrue(*(Case + TEXT("Gated is Blocked by its own tag first")), F.IsBlocked(TAG_StepGate_Gated))) return false;
+			F.ClearBlock(TAG_StepGate_Linked);
+			TestEqual(*(Case + TEXT("Clear Block by the second tag leaves Gated Blocked")), F.IsBlocked(TAG_StepGate_Gated), !bActs);
+		}
+		{
+			FChapterFixture F;
+			if (!Build(F) || !F.StartLive(*this, F.Gated)) return false;
+			F.Deactivate(TAG_StepGate_Linked);
+			TestEqual(*(Case + TEXT("Deactivate Quest by the second tag leaves Gated running")), F.IsLive(TAG_StepGate_Gated), !bActs);
+		}
+		{
+			FChapterFixture F;
+			if (!Build(F) || !F.StartLive(*this, F.Gated)) return false;
+			F.Resolve(TAG_StepGate_Linked, TAG_StepGate_Done);
+			TestEqual(*(Case + TEXT("Resolve Quest by the second tag completes Gated")), F.IsCompleted(TAG_StepGate_Gated), bActs);
+		}
+	}
+	{
+		// Gated's own tag is also Source's second tag, so it names two placements, and one of them is Gated itself.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Source, TAG_StepGate_Gated);
+		F.Register();
+		F.Block(TAG_StepGate_Gated);
+		const FString Case = TEXT("a tag that is one Step's own and another Step's second: ");
+		TestFalse(*(Case + TEXT("Block Quest by it Blocks the Step whose own tag it is")), F.IsBlocked(TAG_StepGate_Gated));
+		TestFalse(*(Case + TEXT("Block Quest by it Blocks the Step that has it as a second tag")), F.IsBlocked(TAG_StepGate_Source));
+	}
+	return true;
+}
+
+/**
+ * The refused activations on record are one game's. A load replaces the game, and so do Reset Quest State and a new game, which
+ * load an empty save.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_RefusalsOnRecordEndWithTheirGame,
+	"SimpleQuest.StepGate.RefusedActivationsOnRecordEndWithTheGameTheyHappenedIn", QuestStepGateTest::Flags)
+bool FQuestStepGate_RefusalsOnRecordEndWithTheirGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const bool bByALoad : { false, true })
+	{
+		const FString Case = bByALoad ? TEXT("a load: ") : TEXT("a new game: ");
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		const FSimpleQuestSaveSnapshot Before = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+
+		F.RequestActivation(TAG_StepGate_Chapter);
+		if (!TestEqual(*(Case + TEXT("refused activations of Chapter on record before it")),
+			F.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 1)) return false;
+
+		if (bByALoad) USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Before, false);
+		else FAccess::StartANewGame(F.Manager);
+		TestEqual(*(Case + TEXT("refused activations of Chapter on record after it")),
+			F.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 0);
 	}
 	return true;
 }

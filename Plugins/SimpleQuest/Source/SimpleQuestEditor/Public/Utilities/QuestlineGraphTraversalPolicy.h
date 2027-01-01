@@ -36,9 +36,9 @@ struct SIMPLEQUESTEDITOR_API FQuestEffectiveSource
  * Graph traversal utility class for questline graphs. Non-virtual traversal methods implement a fixed walk-forward algorithm;
  * virtual classification methods determine how individual node types are interpreted during traversal.
  *
- * Override the classification methods to support custom node types without rewriting traversal logic. Register a custom subclass
- * via ISimpleQuestEditorModule::RegisterTraversalFactory — the compiler and schema both acquire their traversal instance from
- * the same factory, keeping classification consistent across the editor.
+ * To support a custom node type, override the classification virtuals on the node class itself (UQuestlineNodeBase): the methods
+ * here ask the node. A subclass of this class is not picked up by the editor - the compiler, the schema, and the Data Resolver each
+ * make an instance of this one.
  *
  * @see FQuestlineGraphCompiler
  */
@@ -83,7 +83,7 @@ public:
     /**
 	 * For a child graph whose outer is either a container Quest node (inline inner graph) or a top-level UQuestlineGraph
 	 * asset, collect all terminal outcome pins in parent assets that route into this child's Entry point. One level of
-	 * parentage only — chained LinkedQuestline hierarchies are not traversed (creates UX noise for Surface A without
+	 * parentage only - chained LinkedQuestline hierarchies are not traversed (creates UX noise for Surface A without
 	 * clear value). Session 20+ surfaces may add deeper traversal if needed.
 	 *
 	 * Two parent shapes are handled:

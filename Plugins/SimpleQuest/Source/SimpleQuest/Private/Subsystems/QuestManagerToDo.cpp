@@ -58,6 +58,26 @@ FScopedQuestToDo::~FScopedQuestToDo()
 	if (Manager) { Manager->ToDo.SetNum(Index); }
 }
 
+/**
+ * Says on this game's record of a node that the node is acting since a given moment, for as long as this lives, then puts back what the
+ * record said before. The record is looked up again at the end, because game code runs in between and can add records.
+ */
+struct FScopedQuestNodeActing
+{
+	FScopedQuestNodeActing(UQuestManagerSubsystem& InManager, const UQuestNodeBase& InNode, const int32 Since)
+		: Manager(InManager), Node(InNode), Before(InManager.ReadRecord(InNode).ActingSince)
+	{
+		Manager.RecordOf(Node).ActingSince = Since;
+	}
+	~FScopedQuestNodeActing() { Manager.RecordOf(Node).ActingSince = Before; }
+	UE_NONCOPYABLE(FScopedQuestNodeActing);
+
+private:
+	UQuestManagerSubsystem& Manager;
+	const UQuestNodeBase& Node;
+	const int32 Before;
+};
+
 void UQuestManagerSubsystem::WorkThrough(const TArray<FQuestToDo>& Items)
 {
 	const int32 Before = ToDo.Num();
@@ -197,8 +217,8 @@ void UQuestManagerSubsystem::FollowWire(const FQuestToDo& Item)
 		return;
 	}
 
-	if (Item.bStamps) Dest->PendingActivationContext = Context;
-	const TGuardValue<int32> ActingGuard(Dest->ActingSince, Item.Since);
+	if (Item.bStamps) RecordOf(*Dest).Pending = Context;
+	const FScopedQuestNodeActing Acting(*this, *Dest, Item.Since);
 	const TGuardValue<FName> HoldGuard(ForcedThroughHolds, Item.Completion.bForced ? Item.SourceTagName : FName());
 	ActivateNodeByTag(DestTagName, Context.Provenance, Context.IncomingOutcomeTag, Item.SourceTagName, Item.bBypassGiverGate, Item.bBypassPrerequisites);
 }
@@ -632,8 +652,8 @@ bool UQuestManagerSubsystem::DoUtilityWork(const FQuestToDo& Item)
 	if (!Node || Item.Stage > Item.Count) return false;
 
 	// Something a piece of its work leads to can activate the node again, so each piece gets what this activation came with.
-	Node->PendingActivationContext = Item.Context;
-	const TGuardValue<int32> ActingGuard(Node->ActingSince, Item.Since);
+	RecordOf(*Node).Pending = Item.Context;
+	const FScopedQuestNodeActing Acting(*this, *Node, Item.Since);
 	if (Item.Stage < Item.Count) Node->DoWork(MakeNodeCall(), Item.Stage);
 	else                         Node->ForwardActivation(MakeNodeCall());
 	return true;
@@ -646,7 +666,7 @@ bool UQuestManagerSubsystem::DoUtilityWork(const FQuestToDo& Item)
 bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 {
 	UQuestNodeBase* Node = Item.Node;
-	const TGuardValue<int32> ActingGuard(Node->ActingSince, Item.Since);
+	const FScopedQuestNodeActing Acting(*this, *Node, Item.Since);
 
 	switch (Item.Stage)
 	{
@@ -664,7 +684,7 @@ bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 
 	case 1:
 		// Asked again, because a subscriber to one of those facts can have started the node or blocked it.
-		Node->PendingActivationContext = Item.Context;
+		RecordOf(*Node).Pending = Item.Context;
 		ActOnActivation(Item);
 		return true;
 
@@ -680,7 +700,7 @@ bool UQuestManagerSubsystem::DoOffer(const FQuestToDo& Item)
 	switch (Item.Stage)
 	{
 	case 0:
-		Node->PendingActivationContext = Item.Context;
+		RecordOf(*Node).Pending = Item.Context;
 		RecordOf(*Node).bWasGiverGated = true;
 		SetQuestPendingGiver(Item.Tag);
 		return true;
@@ -730,7 +750,7 @@ bool UQuestManagerSubsystem::DoGive(const FQuestToDo& Item)
 		return true;
 
 	case 1:
-		Item.Node->PendingActivationContext = Item.Context;
+		RecordOf(*Item.Node).Pending = Item.Context;
 		if (AActor* Giver = Item.Giver.Get()) RecentGiverActors.Add(Item.Node->GetContextualTag(), Giver);
 		ActivateNodeByTag(Item.Tag.GetTagName(), EQuestActivationProvenance::GiverGate, FGameplayTag(), NAME_None, true);
 		return true;
@@ -1369,7 +1389,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	// offered with instead.
 	const bool bOffered = FQuestLifecycleQuery::IsPendingGiver(WorldState, Tag);
 	if (Node->IsA<UQuest>() && IsAwaitingPrerequisite(Node)) State.Arrivals = Record.Arrivals;
-	else if (bOffered) State.Arrivals.Add(Node->PendingActivationContext);
+	else if (bOffered) State.Arrivals.Add(Record.Pending);
 	if (bOffered) State.OfferedTag = Tag;
 
 	const UQuestStep* Step = Cast<UQuestStep>(Node);

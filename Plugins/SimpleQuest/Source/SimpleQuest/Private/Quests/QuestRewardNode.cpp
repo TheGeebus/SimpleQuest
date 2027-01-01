@@ -92,12 +92,13 @@ void UQuestRewardNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 	UQuestManagerSubsystem* Manager = Call.GetManager();
 	if (!Manager) return;
 
+	const FQuestObjectiveRuntimeContext Pending = GetPendingActivationContext(Call);
 	FQuestRewardActivationContext Incoming;
-	static_cast<FQuestContextBase&>(Incoming) = PendingActivationContext.IncomingParams;
-	Incoming.Provenance                       = PendingActivationContext.Provenance;
-	Incoming.IncomingOutcomeTag               = PendingActivationContext.IncomingOutcomeTag;
+	static_cast<FQuestContextBase&>(Incoming) = Pending.IncomingParams;
+	Incoming.Provenance                       = Pending.Provenance;
+	Incoming.IncomingOutcomeTag               = Pending.IncomingOutcomeTag;
 	// A reward node is tagless, so the nearest thing carrying a resolution history is whatever cascaded into it - which is
 	// what OriginTag already holds. Reached from something that records no resolution, the count stays zero and nothing gates.
 	Incoming.ResolvingQuestTag                = Incoming.OriginTag;
-	Manager->GrantReward(Rewards[Index], Incoming, ActingSince);
+	Manager->GrantReward(Rewards[Index], Incoming, GetActingSince(Call));
 }

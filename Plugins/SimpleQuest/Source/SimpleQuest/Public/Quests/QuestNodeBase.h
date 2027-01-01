@@ -255,13 +255,17 @@ protected:
     virtual void DoWork(const FQuestNodeCall& Call, int32 Index) {}
 
     /**
-     * Clears every member set during an earlier Activate / Deactivate cycle. Called by
-     * UQuestManagerSubsystem::ActivateQuestlineGraph before each PIE session wires the node back into a live subsystem -
-     * the compiled instances persist across PIE sessions (they live on the UQuestlineGraph asset), so any delegate
-     * handles or scratch state from a prior session are stale and must be dropped. Override on subclasses that add
-     * their own transient members; always call Super first.
+     * What this node was last activated with in the call's game: the caller's input, with what the manager stamped on it. It is kept on
+     * that game's record of the node, so two games that run the same questline each have their own. Returns a copy.
      */
-    virtual void ResetTransientState();
+    FQuestObjectiveRuntimeContext GetPendingActivationContext(const FQuestNodeCall& Call) const;
+
+    /**
+     * UQuestManagerSubsystem::StartsAndEndingsSoFar from when what this node is doing now began in the call's game: the completion that
+     * activated it, for a utility node, or its own DEACTIVATED. The node passes it on, so everything one completion leads to goes by the
+     * same moment. INDEX_NONE while the node is doing nothing.
+     */
+    int32 GetActingSince(const FQuestNodeCall& Call) const;
     
     /**
      * Cancels a prerequisite-deferred activation this node is armed on, in the call's game. Goes by whether that game's quest
@@ -273,10 +277,9 @@ protected:
 
     /**
      * Ends this node's part in its questline's current run. Called by UQuestManagerSubsystem when a run is ended (End
-     * Questline Run) or replaced (a snapshot applied, a new game). Unlike ResetTransientState, this runs against a LIVE
-     * session: it unsubscribes instead of dropping handles, and it leaves alone anything that lasts the instance's whole
-     * registration (an activation group listener's channel, a rule's subscriptions). Override on subclasses that hold
-     * per-run state; always call Super.
+     * Questline Run) or replaced (a snapshot applied, a new game). It runs against a LIVE session: it unsubscribes, and it
+     * leaves alone anything that lasts the instance's whole registration (an activation group listener's channel, a rule's
+     * subscriptions). Override on subclasses that hold per-run state; always call Super.
      */
     virtual void EndRun(const FQuestNodeCall& Call);
 
@@ -364,23 +367,6 @@ protected:
     UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
     TArray<FGameplayTag> AssetScopedAliasTags;
     
-    /**
-     * Transient scratch slot for activation-time context stamped by the manager before Activate runs. Populated by
-     * ChainToNextNodes (cascade pre-stamp), HandleGiveQuestEvent, HandleActivationRequest, and ActivateNodeByTag's
-     * Quest-boundary forwarder. Consumed and cleared by the concrete subclass during its activation (UQuestStep packs
-     * it as the runtime half handed to the objective; UQuest forwards to inner entries). Not serialized - save/load
-     * restoration republishes the activation event rather than persisting this stash.
-     */
-    UPROPERTY(Transient)
-    FQuestObjectiveRuntimeContext PendingActivationContext;
-
-    /**
-     * UQuestManagerSubsystem::StartsAndEndingsSoFar from when what this node is doing now began: the completion that activated it, for a utility
-     * node, or its own DEACTIVATED. The node passes it on, so everything one completion leads to goes by the same moment. INDEX_NONE while
-     * the node is doing nothing.
-     */
-    int32 ActingSince = INDEX_NONE;
-
     /**
      * Routing table keyed by completion path identity. For static K2 placements PathIdentity equals the outcome
      * tag's full FName; for dynamic placements it's the sanitized PathName authored on the K2 node. Either way

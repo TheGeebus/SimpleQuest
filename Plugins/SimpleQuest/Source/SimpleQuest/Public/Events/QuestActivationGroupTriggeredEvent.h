@@ -20,7 +20,7 @@
  * loop case short-circuited on the stale fact.
  *
  * Group is transparent to chain bookkeeping: Listener stamps OriginChain straight onto each NextNodesOnForward destination's
- * PendingActivationContext without appending its own tag. SourceTag is preserved as signal provenance for diagnostic logging
+ * activation (Pending, on its game's record of it) without appending its own tag. SourceTag is preserved as signal provenance for diagnostic logging
  * and designer-facing introspection only - not as a chain extension.
  */
 USTRUCT(BlueprintType)
@@ -40,7 +40,7 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
     UPROPERTY(BlueprintReadOnly)
     FGameplayTag GroupTag;
 
-    /** Activation params reaching the Setter. Listener stamps these onto each NextNodesOnForward destination's PendingActivationContext. */
+    /** Activation params reaching the Setter. Listener stamps these onto each NextNodesOnForward destination's activation. */
     UPROPERTY(BlueprintReadOnly)
     FQuestObjectiveActivationParams ForwardParams;
 
@@ -61,6 +61,6 @@ struct SIMPLEQUEST_API FQuestActivationGroupTriggeredEvent
 	UPROPERTY(BlueprintReadOnly)
 	FOriginatingEventID OriginatingEventID;
 
-	/** Internal: UQuestNodeBase::ActingSince of the Setter, so each Listener goes by the same moment. */
+	/** Internal: ActingSince on its game's record of the Setter, so each Listener goes by the same moment. */
 	int32 Since = INDEX_NONE;
 };

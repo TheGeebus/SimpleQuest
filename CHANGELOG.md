@@ -478,6 +478,18 @@ event pins had fired since 0.8.1.
   needs the new `bool bBypassPrerequisites` parameter, or that called
   `GetLastIncomingEventID`.**
 
+- **A quest node no longer holds what it was activated with, and
+  `ResetTransientState` is removed.** The protected members
+  `UQuestNodeBase::PendingActivationContext` and `ActingSince` are gone. A
+  compiled node is shared by every game that runs its questline, so what one
+  game activated it with is kept by that game. A node class of your own
+  reads them with `GetPendingActivationContext(Call)` and
+  `GetActingSince(Call)`, passing the call it was handed.
+  `UQuestNodeBase::ResetTransientState` is removed, because a node has
+  nothing left to reset between sessions. **This is a breaking change only
+  for your own C++ node classes that read either member or overrode
+  `ResetTransientState`.**
+
 - **A Step no longer holds its objective, and five getters on `UQuestStep` are
   removed.** `GetLiveObjective`, `GetReceivedRuntimeContext`,
   `GetCompletionContext`, `GetCompletionForwardParams`, and
@@ -1035,6 +1047,21 @@ event pins had fired since 0.8.1.
   time gave one Step's completion the same identity, so in the second game
   the Quest did not complete and the gate did not pass its activation on.
   Each game keeps its own now.
+
+- **When two games in one process run the same questline, a node that waits
+  in both keeps what each game activated it with.** A node that waits on its
+  prerequisites or on its giver keeps what activated it until it starts.
+  That was held by the node itself, and every game shares that node.
+  So the game that reached the node last replaced what the other game's node
+  went on to start with or pass on: a Prerequisite Gate passed on the other
+  game's details, and Resolve Quest completed an offered Step with them.
+  Each game keeps its own now.
+
+- **When two games in one process run the same questline, ending its run in
+  one no longer clears what a node is waiting with in the other.** Ending a
+  run clears what each node in it was activated with. That cleared it for
+  every game, so a node still waiting in another game went on to pass on
+  nothing.
 
 - **When two games in one process run the same questline, both can run the
   same Step.** The objective a Step was running was held by the Step itself,

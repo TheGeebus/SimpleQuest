@@ -157,6 +157,7 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	friend class UQuestRewardNode;
 	friend class UQuestStep;
 	friend struct FScopedQuestToDo;
+	friend struct FScopedQuestNodeActing;
 	
 public:
 	/**
@@ -212,8 +213,8 @@ protected:
 	virtual void ArmRestoreOnNextLevelLoad();
 
 	/**
-	 * Looks up the instance for NodeTagName in LoadedNodeInstances and activates it. Stamps Provenance onto the
-	 * destination's PendingActivationContext so it rides through ActivateInternal onto the game's record of the Step;
+	 * Looks up the instance for NodeTagName in LoadedNodeInstances and activates it. Stamps Provenance onto what the
+	 * destination is activated with (Pending, on this game's record of it) so it rides through ActivateInternal onto Received;
 	 * HandleOnNodeStarted then captures it on the FQuestEntryArrival snapshot the state subsystem persists, giving
 	 * catch-up subscribers and save/load reconstitution access to "how was this activation initiated?"
 	 *
@@ -229,7 +230,7 @@ protected:
 	 *                            outcome / forward / deactivation routing from another node; ExternalAPI for
 	 *                            FQuestActivationRequestEvent and programmatic / procedural / save-rehydration paths.
 	 * @param IncomingOutcomeTag  Outcome from the parent node for per-path entry routing in UQuest container nodes.
-     *                            Stamped onto PendingActivationContext.IncomingOutcomeTag and consumed by the wrapper's
+     *                            Stamped onto the record's Pending.IncomingOutcomeTag and consumed by the wrapper's
 	 *                            inner-entry routing. Invalid (default) for non-cascade activations.
 	 * @param IncomingSourceTag   FName of the specific parent source whose outcome fired. UQuest entry routing filters
 	 *                            source-qualified entries against this tag so only the matching spec's entry step
@@ -847,8 +848,8 @@ private:
 	 *  - CompletionTrigger: from the InCompletionTrigger argument. Default-constructed for non-completion
 	 *     publishes (activation, progress, lifecycle); populated by callers emitting completion-flavored events.
 	 *  - FQuestContextBase fields (Instigator / CustomData / OriginTag / OriginChain / OriginatingEventID):
-	 *     forwarded from the Step's PendingActivationContext (pre-Live and Started phases) or Received-
-	 *     ActivationContext (post-Started phases, after Pending is cleared at the tail of ActivateInternal).
+	 *     forwarded from this game's record of the Step: Pending (pre-Live and Started phases) or Received
+	 *     (post-Started phases, after Pending is cleared at the head of UQuestStep::ActivateInternal).
 	 *     See the buffer-selection comment in the cpp for details.
 	 *
 	 * No broadcast / no external hook - the function is a pure read from node state. CustomData / typed config

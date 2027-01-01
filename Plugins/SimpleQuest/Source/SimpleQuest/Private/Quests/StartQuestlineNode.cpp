@@ -11,7 +11,7 @@ void UStartQuestlineNode::ActivateInternal(const FQuestNodeCall& Call, FGameplay
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. The
 	// questline-start request routes through the manager's HandleQuestlineStartRequest, which async-loads the
-	// graph and applies Params to the entry Step's PendingActivationContext. Single mechanism shared with
+	// graph and applies Params to what the entry Step is activated with. Single mechanism shared with
 	// USimpleQuestBlueprintLibrary::StartQuestline so graph-native and BP-callable paths converge.
 	WorkThenForward(Call, 1);
 }

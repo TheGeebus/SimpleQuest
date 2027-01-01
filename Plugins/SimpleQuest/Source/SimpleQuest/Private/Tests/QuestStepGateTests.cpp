@@ -315,6 +315,15 @@ public:
 		return M->ReadRecord(*Step).Received;
 	}
 
+	/** What the node waits with in this manager's game, as its record of the node says. Empty once the node has started or ended. */
+	static const FQuestObjectiveRuntimeContext& WaitingWith(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node)
+	{
+		return M->ReadRecord(*Node).Pending;
+	}
+
+	/** The moment the node is acting since in this manager's game, as its record says. INDEX_NONE unless the manager is calling it. */
+	static int32 ActingSince(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).ActingSince; }
+
 	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
 	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
 
@@ -8871,6 +8880,399 @@ bool FQuestNodeCall_ASecondRestoreKeepsTheObjective::RunTest(const FString& Para
 	if (!TestNotNull(TEXT("the objective Gated runs once the save is loaded"), Restored)) return false;
 	F.Restore();
 	TestTrue(TEXT("Gated runs the same objective after its questline is restored a second time"), F.LiveObjective(F.Gated) == Restored);
+	return true;
+}
+
+/**
+ * A Prerequisite Gate that waits in two games passes on, in each, what reached it there. What a node was activated with is what one
+ * game knows about it, and a node that waits keeps it for as long as it waits. The node used to keep it on itself, and every game that
+ * runs the questline shares the node: the game that reached the gate last replaced what the first game's gate went on to pass on.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AWaitingGatePassesOnItsOwnGamesActivation,
+	"SimpleQuest.NodeCall.APrerequisiteGateWaitingInTwoGamesPassesOnWhatReachedItInEach", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AWaitingGatePassesOnItsOwnGamesActivation::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	FAccess::SetAuthoredId(First.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(First.Source, TAG_StepGate_Done, First.AddUtility(TAG_StepGate_Questline, Gate));
+	FAccess::WireForward(Gate, TAG_StepGate_Gated);
+	FAccess::Prerequisites(Gate).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// Source completes in both games, and only the first game's completion passes a custom tag on. Both doors are shut, so both gates wait.
+	if (!First.StartLive(*this, First.Source) || !Second.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Source);
+	UQuestStepGateTestObjective* SecondObjective = Second.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the first game"), FirstObjective)
+		|| !TestNotNull(TEXT("the objective Source runs in the second game"), SecondObjective))
+	{
+		return false;
+	}
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	FirstObjective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	SecondObjective->CompleteNow(TAG_StepGate_Done);
+	if (!TestTrue(TEXT("the first game's gate waits on its prerequisite"), First.IsWaiting(Gate))
+		|| !TestTrue(TEXT("the second game's gate waits on its prerequisite"), Second.IsWaiting(Gate)))
+	{
+		return false;
+	}
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("Gated is Live in the first game once its door opened"), First.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated was started in the first game with the custom tag that Source's completion passed on there"),
+		First.Received(First.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
+	TestFalse(TEXT("the first game still has a custom tag for Gated to start with, once Gated has started"),
+		FAccess::WaitingWith(First.Manager, First.Gated).IncomingParams.CustomTag.IsValid());
+	TestFalse(TEXT("Gated is Live in the second game, whose door is still shut"), Second.IsLive(TAG_StepGate_Gated));
+
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("Gated is Live in the second game once its own door opened"), Second.IsLive(TAG_StepGate_Gated))) return false;
+	TestFalse(TEXT("Gated was started in the second game with a custom tag, which Source's completion passed on without there"),
+		Second.Received(First.Gated).IncomingParams.CustomTag.IsValid());
+	return true;
+}
+
+/**
+ * Ending a questline's run in one game leaves what a waiting node has in another. Ending a run clears what each node in it was
+ * activated with. That used to be on the node itself, so one game ending its run took away what the same node was waiting with in
+ * another game, and the node went on to pass on nothing.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_EndingARunLeavesAnotherGamesWaitingNode,
+	"SimpleQuest.NodeCall.EndingAQuestlinesRunInOneGameLeavesWhatAWaitingNodeHasInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_EndingARunLeavesAnotherGamesWaitingNode::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	FAccess::WireOutcome(First.Source, TAG_StepGate_Done, First.AddUtility(TAG_StepGate_Questline, Gate));
+	FAccess::WireForward(Gate, TAG_StepGate_Gated);
+	FAccess::Prerequisites(Gate).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// The first game's gate waits with the custom tag that Source's completion passed on.
+	if (!First.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the first game"), FirstObjective)) return false;
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	FirstObjective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	if (!TestTrue(TEXT("the first game's gate waits on its prerequisite"), First.IsWaiting(Gate))) return false;
+
+	// The second game starts the questline and ends its run.
+	if (!Second.StartLive(*this, First.Source)) return false;
+	FAccess::EndQuestlineRun(Second.Manager, Second.Graph.Get());
+	if (!TestFalse(TEXT("Source is Live in the second game once its run is ended"), Second.IsLive(TAG_StepGate_Source))) return false;
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("Gated is Live in the first game once its door opened"), First.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated was started in the first game with the custom tag that Source's completion passed on there"),
+		First.Received(First.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A Step that two games have offered keeps, in each, what it was activated with there. An offered Step waits for its giver with
+ * what activated it, and Resolve Quest completes it with that. The Step used to keep it on itself, so the game that offered the Step
+ * last replaced what the first game's completion went on to carry.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnOfferedStepKeepsItsOwnGamesActivation,
+	"SimpleQuest.NodeCall.AStepOfferedInTwoGamesKeepsWhatItWasActivatedWithInEach", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnOfferedStepKeepsItsOwnGamesActivation::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// Both games have a giver for Gated. Only the first activates it with custom data.
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	First.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+	Second.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+	First.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, Details));
+	Second.RequestActivation(TAG_StepGate_Gated);
+	if (!TestTrue(TEXT("Gated waits for its giver in the first game"), First.IsPendingGiver(TAG_StepGate_Gated))
+		|| !TestTrue(TEXT("Gated waits for its giver in the second game"), Second.IsPendingGiver(TAG_StepGate_Gated)))
+	{
+		return false;
+	}
+
+	First.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the first game"), First.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("the first game's COMPLETED carries the custom data Gated was activated with there"),
+		First.Listener->Completions[0].Payload.CustomData.IsValid());
+	TestTrue(TEXT("the first game's history of Gated has the custom data it was activated with there"),
+		First.QuestState->GetLastActivationParamsSnapshot(TAG_StepGate_Gated).CustomData.IsValid());
+	TestFalse(TEXT("the first game still has custom data for Gated to start with, once Gated has completed"),
+		FQuestStepGateTestAccess::WaitingWith(First.Manager, First.Gated).IncomingParams.CustomData.IsValid());
+
+	Second.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the second game"), Second.Listener->Completions.Num(), 1)) return false;
+	TestFalse(TEXT("the second game's COMPLETED carries custom data, which Gated was activated without there"),
+		Second.Listener->Completions[0].Payload.CustomData.IsValid());
+	return true;
+}
+
+/**
+ * A node that waits on its prerequisite when the game is saved starts, once the save is loaded, with what reached it. What a waiting
+ * node was activated with is on its game's record of the node, which is not saved. The save takes a copy of it, and loading the save
+ * puts that copy on the loading game's record.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AWaitingNodeKeepsItsActivationAcrossASave,
+	"SimpleQuest.NodeCall.ANodeWaitingOnItsPrerequisiteWhenTheGameIsSavedStartsWithWhatReachedItOnceLoaded", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AWaitingNodeKeepsItsActivationAcrossASave::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture Saving;
+	FFixture Loading;
+	if (!Saving.Build(*this) || !Loading.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	FAccess::SetAuthoredId(Saving.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(Saving.Source, TAG_StepGate_Done, Saving.AddUtility(TAG_StepGate_Questline, Gate));
+	FAccess::WireForward(Gate, TAG_StepGate_Gated);
+	FAccess::Prerequisites(Gate).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Loading.Graph = Saving.Graph;
+	Saving.Register();
+
+	if (!Saving.StartLive(*this, Saving.Source)) return false;
+	UQuestStepGateTestObjective* Objective = Saving.ObjectiveOf(Saving.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the game that makes the save"), Objective)) return false;
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	if (!TestTrue(TEXT("the gate waits on its prerequisite in the game that makes the save"), Saving.IsWaiting(Gate))) return false;
+
+	const FSimpleQuestSaveSnapshot Save = USimpleQuestBlueprintLibrary::CaptureQuestState(Saving.World.GetTestWorld());
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(Loading.World.GetTestWorld(), Save, false);
+	Loading.Restore();
+	if (!TestTrue(TEXT("the gate waits on its prerequisite in the game that loaded the save"), Loading.IsWaiting(Gate))) return false;
+
+	Loading.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestTrue(TEXT("Gated is Live in the game that loaded the save once its door opened"), Loading.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated was started there with the custom tag that Source's completion passed on before the save"),
+		Loading.Received(Saving.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A Step that waits for its giver when the game is saved completes, once the save is loaded, with what it was activated with. The
+ * save keeps what an offered Step was activated with, and loading it puts that on the loading game's record of the Step.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AnOfferedStepKeepsItsActivationAcrossASave,
+	"SimpleQuest.NodeCall.AStepOfferedWhenTheGameIsSavedCompletesWithWhatItWasActivatedWithOnceLoaded", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AnOfferedStepKeepsItsActivationAcrossASave::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture Saving;
+	FFixture Loading;
+	if (!Saving.Build(*this) || !Loading.Build(*this)) return false;
+	Loading.Graph = Saving.Graph;
+	Saving.Register();
+
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	Saving.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+	Saving.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, Details));
+	if (!TestTrue(TEXT("Gated waits for its giver in the game that makes the save"), Saving.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	const FSimpleQuestSaveSnapshot Save = USimpleQuestBlueprintLibrary::CaptureQuestState(Saving.World.GetTestWorld());
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(Loading.World.GetTestWorld(), Save, false);
+	Loading.Restore();
+	if (!TestTrue(TEXT("Gated waits for its giver in the game that loaded the save"), Loading.IsPendingGiver(TAG_StepGate_Gated))) return false;
+
+	Loading.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the game that loaded the save"), Loading.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("COMPLETED carries the custom data Gated was activated with before the save"),
+		Loading.Listener->Completions[0].Payload.CustomData.IsValid());
+	return true;
+}
+
+/**
+ * An activation that a hold keeps back starts its node, once the hold is released, with what it came with. A held activation takes
+ * its own copy of what reached the node, from the game's record of the node.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AHeldActivationKeepsWhatItCameWith,
+	"SimpleQuest.NodeCall.AnActivationThatAHoldKeepsBackStartsItsNodeWithWhatItCameWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AHeldActivationKeepsWhatItCameWith::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Gated);
+	F.Register();
+	if (!F.StartLive(*this, F.Source)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Source);
+	if (!TestNotNull(TEXT("the objective Source runs"), Objective)) return false;
+
+	const FQuestAdvancementHold Hold = FAccess::Hold(F.Manager, TAG_StepGate_Source);
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	if (!TestFalse(TEXT("Gated is Live while a hold names Source"), F.IsLive(TAG_StepGate_Gated))) return false;
+
+	FAccess::Release(F.Manager, Hold);
+	if (!TestTrue(TEXT("Gated is Live once the hold on Source was released"), F.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated was started with the custom tag that Source's completion passed on while it was held"),
+		F.Received(F.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A Grant Rewards node passes on what it was activated with. Its rewards are granted one at a time, and the node passes its
+ * activation on after the last. What it was activated with is carried from one of those to the next, and put back on the game's
+ * record of the node before each.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AGrantRewardsNodePassesItsActivationOn,
+	"SimpleQuest.NodeCall.AGrantRewardsNodePassesOnWhatItWasActivatedWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AGrantRewardsNodePassesItsActivationOn::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestRewardNode* RewardNode = nullptr;
+	UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+	FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, RewardNode));
+	FAccess::AddReward(RewardNode, Reward);
+	FAccess::WireForward(RewardNode, TAG_StepGate_Gated);
+	F.Register();
+	if (!F.StartLive(*this, F.Source)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Source);
+	if (!TestNotNull(TEXT("the objective Source runs"), Objective)) return false;
+
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	TestEqual(TEXT("times the reward was granted"), Reward->TimesGranted, 1);
+	if (!TestTrue(TEXT("Gated is Live once the Grant Rewards node passed its activation on"), F.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated was started with the custom tag that Source's completion passed on to the Grant Rewards node"),
+		F.Received(F.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A Quest that is given starts with what it was activated with. An offered Quest waits for its giver with what activated it, and the
+ * give carries that from the game's record of the Quest to its start.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AGivenQuestStartsWithItsActivation,
+	"SimpleQuest.NodeCall.AQuestThatIsGivenStartsWithWhatItWasActivatedWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AGivenQuestStartsWithItsActivation::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FQuestStepGateTestAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	F.Register();
+	F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Chapter));
+	if (!F.StartLive(*this, F.Source)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Source);
+	if (!TestNotNull(TEXT("the objective Source runs"), Objective)) return false;
+
+	// Source's completion activates Chapter and passes a custom tag on to it. Chapter has a giver, so it waits.
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	if (!TestTrue(TEXT("Chapter waits for its giver"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+
+	F.Give(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter started once it was given"), F.IsStarted(TAG_StepGate_Chapter))) return false;
+	TestTrue(TEXT("Chapter's history says it started with the custom tag that Source's completion passed on to it"),
+		F.QuestState->GetLatestEntry(TAG_StepGate_Chapter).ActivationParamsSnapshot.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * Ending a questline's run leaves its waiting nodes nothing to start with. A node that waits keeps what activated it, and the end of
+ * the run it waits in clears that from the game's record of the node.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_EndingARunClearsWhatItsNodesWaitWith,
+	"SimpleQuest.NodeCall.EndingAQuestlinesRunLeavesItsWaitingNodesNothingToStartWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_EndingARunClearsWhatItsNodesWaitWith::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestGate* Gate = nullptr;
+	FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, Gate));
+	FAccess::WireForward(Gate, TAG_StepGate_Gated);
+	FAccess::Prerequisites(Gate).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	if (!F.StartLive(*this, F.Source)) return false;
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Source);
+	if (!TestNotNull(TEXT("the objective Source runs"), Objective)) return false;
+
+	FQuestObjectiveActivationParams PassedOn;
+	PassedOn.CustomTag = TAG_StepGate_Other;
+	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
+	// A precondition: the claim below would also pass for a gate that never got the custom tag.
+	if (!TestTrue(TEXT("the gate waits with the custom tag that Source's completion passed on"),
+		F.IsWaiting(Gate) && FAccess::WaitingWith(F.Manager, Gate).IncomingParams.CustomTag == TAG_StepGate_Other))
+	{
+		return false;
+	}
+
+	FAccess::EndQuestlineRun(F.Manager, F.Graph.Get());
+	TestFalse(TEXT("the gate waits on its prerequisite once its questline's run is ended"), F.IsWaiting(Gate));
+	TestFalse(TEXT("the gate still has a custom tag to start with once its questline's run is ended"),
+		FAccess::WaitingWith(F.Manager, Gate).IncomingParams.CustomTag.IsValid());
+	return true;
+}
+
+/**
+ * A node is acting only while the manager calls it. While the manager has a node do something, the game's record of the node says
+ * since when, and everything the node starts from inside that call goes by that moment. Once the call returns the record says so,
+ * and what reaches the node afterwards goes by the moment it arrives.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ANodeIsActingOnlyWhileItIsCalled,
+	"SimpleQuest.NodeCall.ANodeIsActingOnlyWhileTheManagerCallsIt", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ANodeIsActingOnlyWhileItIsCalled::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.FollowByName({ TAG_StepGate_Gated });
+	F.Register();
+	TestEqual(TEXT("the moment Gated is acting since, before anything activated it"), FAccess::ActingSince(F.Manager, F.Gated), INDEX_NONE);
+
+	int32 WhileStarting = INDEX_NONE;
+	F.Listener->Answers.Add(TEXT("Gated Started"), [&]() { WhileStarting = FAccess::ActingSince(F.Manager, F.Gated); });
+	if (!F.StartLive(*this, F.Gated)) return false;
+	TestNotEqual(TEXT("the moment Gated is acting since, read from inside its STARTED"), WhileStarting, static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("the moment Gated is acting since, once the call that started it returned"), FAccess::ActingSince(F.Manager, F.Gated), INDEX_NONE);
 	return true;
 }
 

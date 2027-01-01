@@ -483,11 +483,6 @@ void UQuestManagerSubsystem::RegisterQuestlineGraph(UQuestlineGraph* Graph)
             // through merged LoadedNodeInstances keys. Util_ keys remain per-context by design.
             const bool bIsUtilityKey = IsUtilityNodeKey(Pair.Key);
 
-            // Compiled node instances live on the UQuestlineGraph asset and persist across PIE sessions. Wipe any
-            // state the prior session left on them - deferred contextual tags, activation scratch, completion
-            // snapshots - so this session starts clean.
-            Instance->ResetTransientState();
-
             if (!bIsUtilityKey)
             {
                 Instance->ResolveContextualTag(Pair.Key);
@@ -1646,9 +1641,9 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         FQuestObjectiveRuntimeContext Deferred;
         if (NodeGuid.IsValid() && PendingDeferredActivations.RemoveAndCopyValue(NodeGuid, Deferred))
         {
-            Node->PendingActivationContext = Deferred;
             {
                 FQuestToDoNodeState& Record = RecordOf(*Node);
+                Record.Pending = Deferred;
                 Record.LastIncomingEventID = Deferred.IncomingParams.OriginatingEventID;
                 if (Node->IsA<UQuest>())
                 {
@@ -1689,7 +1684,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
             StateSubsystem->UpdateQuestPrereqStatus(NodeTag, PrereqStatus);
             const bool bEnabled = FQuestLifecycleQuery::IsEnabled(WorldState, StateSubsystem, NodeTag);
             WatchAgain(Saved, PrereqStatus.bSatisfied, bEnabled);
-            if (!Saved.Arrivals.IsEmpty()) Node->PendingActivationContext = Saved.Arrivals.Last();
+            if (!Saved.Arrivals.IsEmpty()) RecordOf(*Node).Pending = Saved.Arrivals.Last();
             UE_LOG(LogSimpleQuestActivation, Log, TEXT("RestoreQuestlineGraph: '%s' - '%s' is still waiting for its giver (enabled=%d)"),
                 *Graph->GetName(), *NodeTag.ToString(), bEnabled ? 1 : 0);
         }
@@ -1923,7 +1918,7 @@ TMap<FGuid, FQuestObjectiveRuntimeContext> UQuestManagerSubsystem::CaptureDeferr
 
         const FGuid NodeGuid = Node->GetQuestGuid();
         if (!NodeGuid.IsValid()) continue;   // stable per-placement save key (now set on util nodes too)
-        Out.FindOrAdd(NodeGuid) = Node->PendingActivationContext;
+        Out.FindOrAdd(NodeGuid) = ReadRecord(*Node).Pending;
     }
     Out.Append(PendingDeferredActivations);   // from a load that hasn't been restored yet
     return Out;
@@ -1986,17 +1981,18 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
     // bidirectional adopter pipeline for attribution data.
     if (const UQuestStep* Step = Cast<UQuestStep>(Node))
     {
-        // Two places can hold it. PendingActivationContext has it from the moment something activates the Step until the Step
-        // starts. For an offered Step that is the whole wait for a give, and ACTIVATED, ENABLED, and DISABLED go out during it.
-        // UQuestStep::ActivateInternal then moves it to the record before anything else is published, so every later
-        // event finds it there. PendingActivationContext is protected; the manager has friend access.
-        const FQuestObjectiveRuntimeContext& Pending = Step->PendingActivationContext;
+        // Two places on this game's record of the Step can hold it. Pending has it from the moment something activates the Step until
+        // the Step starts. For an offered Step that is the whole wait for a give, and ACTIVATED, ENABLED, and DISABLED go out during it.
+        // UQuestStep::ActivateInternal then moves it to Received before anything else is published, so every later
+        // event finds it there.
+        const FQuestToDoNodeState& Record = ReadRecord(*Step);
+        const FQuestObjectiveRuntimeContext& Pending = Record.Pending;
         const bool bPendingHasData = Pending.IncomingParams.Instigator.IsValid()
             || Pending.IncomingParams.CustomData.IsValid()
             || Pending.IncomingParams.OriginTag.IsValid()
             || !Pending.IncomingParams.OriginChain.IsEmpty();
 
-        const FQuestObjectiveRuntimeContext& Source = bPendingHasData ? Pending : ReadRecord(*Step).Received;
+        const FQuestObjectiveRuntimeContext& Source = bPendingHasData ? Pending : Record.Received;
 
         Context.Instigator = Source.IncomingParams.Instigator;
         Context.CustomData = Source.IncomingParams.CustomData;
@@ -2067,7 +2063,7 @@ FOriginatingEventID UQuestManagerSubsystem::MintCascadeEventID(const UQuestNodeB
 {
     // Multi-tag-stable AuthoredNodeGuid (same authored Step in two compile contexts shares it) + per-tick-stable timestamp
     // distinguishes cascades from genuinely different gameplay events. Threaded through ChainToNextNodes onto every
-    // destination's PendingActivationContext and into every FireWrapperBoundaryCompletion call.
+    // destination's Pending, on this game's record of it, and into every FireWrapperBoundaryCompletion call.
     FOriginatingEventID EventID;
     EventID.AuthoredNodeGuid = Node->GetAuthoredNodeGuid();
     EventID.ResolutionTimestamp = QuestNow();
@@ -2238,8 +2234,9 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
     }
     else
     {
-        Swap(Item.Arrivals, RecordOf(*Node).Arrivals);
-        QuestNode->PendingActivationContext = FQuestObjectiveRuntimeContext{};
+        FQuestToDoNodeState& Record = RecordOf(*Node);
+        Swap(Item.Arrivals, Record.Arrivals);
+        Record.Pending = FQuestObjectiveRuntimeContext{};
         if (Item.Arrivals.IsEmpty()) Item.Arrivals.AddDefaulted();   // a direct Activate call queues nothing, and Any-Outcome entries still fire
     }
 
@@ -2311,11 +2308,12 @@ void UQuestManagerSubsystem::HandleOnNodeForwardActivated(UQuestNodeBase* Node)
     // What the utility node was activated with, whether a wire brought it or an Activation Group did. All of it is passed on, so the
     // origin and the OriginatingEventID reach whatever comes next, and a Quest that completes here can tell one gameplay event from two.
     // A copy, because what follows can activate this node again.
-    const FQuestObjectiveRuntimeContext Context = Node->PendingActivationContext;
+    const FQuestObjectiveRuntimeContext Context = ReadRecord(*Node).Pending;
 
     // From when it was activated, not from now: what it did in between can have ended the run, as a subscriber to REWARD GRANTED can.
     // ChainToNextNodes says what still happens then.
-    const int32 Since = Node->ActingSince != INDEX_NONE ? Node->ActingSince : StartsAndEndingsSoFar;
+    const int32 ActingSince = ReadRecord(*Node).ActingSince;
+    const int32 Since = ActingSince != INDEX_NONE ? ActingSince : StartsAndEndingsSoFar;
 
     // Exits come first, as they do for a completion, so a Quest that completes here has its facts written before the prerequisites of
     // whatever starts next are checked.
@@ -2661,7 +2659,8 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
     {
         // Ending a run drops everything a hold was keeping back in it. What only gets here once the run is over, or while it is being
         // ended, is dropped as well, so releasing the hold afterwards does nothing either way.
-        const int32 Since = Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : StartsAndEndingsSoFar;
+        const int32 ActingSince = ReadRecord(*Instance).ActingSince;
+        const int32 Since = ActingSince != INDEX_NONE ? ActingSince : StartsAndEndingsSoFar;
         if (EndingNodes.Contains(Instance) || RunEndedSince(Since, Instance))
         {
             UE_LOG(LogSimpleQuestActivation, Log,
@@ -2672,7 +2671,7 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
         // It keeps its own copy of what it came with, because another activation can reach the node before this one is replayed.
         FQuestToDo& Parked = ParkedActivations.Add_GetRef(MakeFollowWire(NodeTagName, nullptr, Since, Provenance));
         Parked.bStamps = true;
-        Parked.Context = Instance->PendingActivationContext;
+        Parked.Context = ReadRecord(*Instance).Pending;
         Parked.Context.Provenance = Provenance;
         Parked.Context.IncomingOutcomeTag = IncomingOutcomeTag;
         Parked.SourceTagName = IncomingSourceTag;
@@ -2700,10 +2699,11 @@ void UQuestManagerSubsystem::ActivateNodeByTag(FName NodeTagName, EQuestActivati
         return;
     }
 
-    FQuestToDo Item(EQuestToDoKind::Activate, Instance, Instance->ActingSince != INDEX_NONE ? Instance->ActingSince : StartsAndEndingsSoFar);
+    const FQuestToDoNodeState& Reached = ReadRecord(*Instance);
+    FQuestToDo Item(EQuestToDoKind::Activate, Instance, Reached.ActingSince != INDEX_NONE ? Reached.ActingSince : StartsAndEndingsSoFar);
     Item.NodeTagName = NodeTagName;
     Item.Tag = NodeTag;
-    Item.Context = Instance->PendingActivationContext;
+    Item.Context = Reached.Pending;
     Item.Context.Provenance = Provenance;
     Item.Completion.OutcomeTag = IncomingOutcomeTag;
     Item.SourceTagName = IncomingSourceTag;
@@ -2840,7 +2840,7 @@ void UQuestManagerSubsystem::ActOnActivation(const FQuestToDo& Item)
         // of the node's tags.
         FQuestToDo Offer(EQuestToDoKind::Offer, Node, Item.Since);
         Offer.Tag = ResolveToCanonicalTag(Item.Tag);
-        Offer.Context = Node->PendingActivationContext;
+        Offer.Context = ReadRecord(*Node).Pending;
         Offer.Payload = AssembleEventContext(Node, FQuestObjectiveTriggerContext());
         DoNext({ Offer });
         return;
@@ -2880,29 +2880,31 @@ void UQuestManagerSubsystem::ActOnActivation(const FQuestToDo& Item)
     // ChainToNextNodes isn't stomped with a double-append.
     if (Item.SourceTagName != NAME_None)
     {
-        if (Node->PendingActivationContext.IncomingParams.OriginChain.Num() == 0)
+        FQuestObjectiveActivationParams& Incoming = RecordOf(*Node).Pending.IncomingParams;
+        if (Incoming.OriginChain.Num() == 0)
         {
             const FGameplayTag SourceTag = UGameplayTagsManager::Get().RequestGameplayTag(Item.SourceTagName, false);
             if (SourceTag.IsValid())
             {
-                Node->PendingActivationContext.IncomingParams.OriginTag = SourceTag;
-                Node->PendingActivationContext.IncomingParams.OriginChain.Add(SourceTag);
+                Incoming.OriginTag = SourceTag;
+                Incoming.OriginChain.Add(SourceTag);
             }
         }
     }
 
-    // Stash the incoming outcome on the instance so HandleOnNodeStarted's UQuest branch can route inner entries
+    // Stash the incoming outcome on this game's record of the node so HandleOnNodeStarted's UQuest branch can route inner entries
     // post-prereq-gate. UQuest's inner-entry activation used to run inline below this Activate call (pre-fix),
     // bypassing UQuestNodeBase::Activate's deferred-prereq path. Routing it through HandleOnNodeStarted ensures
     // inner entries activate only after ActivateInternal actually fires - synchronously when prereqs are satisfied
     // immediately, or later via TryActivateDeferred when a leaf fact arrives.
-    Node->PendingActivationContext.IncomingOutcomeTag = IncomingOutcomeTag;
+    FQuestToDoNodeState& Reached = RecordOf(*Node);
+    Reached.Pending.IncomingOutcomeTag = IncomingOutcomeTag;
 
     // For UQuest containers, snapshot this cascade's params into the queue on this game's record of the Quest. HandleOnNodeStarted
     // takes the queue and fires entry routes for each cascade - necessary so fan-in convergence patterns (multiple upstream
     // outcomes converging at a single deferred Quest) all route correctly when the prereq satisfies. Without this
     // snapshot, only the most-recently-stamped IncomingOutcomeTag would survive, dropping earlier cascades.
-    if (Node->IsA<UQuest>()) RecordOf(*Node).Arrivals.Add(Node->PendingActivationContext);
+    if (Node->IsA<UQuest>()) Reached.Arrivals.Add(Reached.Pending);
 
     UE_LOG(LogSimpleQuestActivation, Log, TEXT("ActOnActivation: '%s' activating (source '%s', outcome '%s')"),
         *NodeTagName.ToString(),
@@ -3305,7 +3307,7 @@ void UQuestManagerSubsystem::HandleGiveQuestEvent(FGameplayTag Channel, const FQ
         Item.Giver = Event.Params.Instigator.Get();
 
         // What the giver passed goes to a Step, where it is merged with the Step's own settings.
-        Item.Context = Instance->PendingActivationContext;
+        Item.Context = ReadRecord(*Instance).Pending;
         if (Instance->IsStepNode()) Item.Context.IncomingParams = Event.Params;
     }
 
@@ -3560,7 +3562,7 @@ void UQuestManagerSubsystem::ActivateAndComplete(const FGameplayTag QuestTag, co
     FQuestObjectiveRuntimeContext Activation;
     Activation.IncomingParams = Completion.CallerParams;
     Activation.Provenance = EQuestActivationProvenance::ExternalAPI;
-    Node->PendingActivationContext = Activation;
+    RecordOf(*Node).Pending = Activation;
     if (Node->IsA<UQuest>()) RecordOf(*Node).Arrivals.Add(Activation);
 
     // Not through ActivateNodeByTag, where its Giver, its prerequisites, or a hold would stop it. An earlier activation may still be waiting
@@ -3621,15 +3623,16 @@ void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, co
     if (Node && FQuestLifecycleQuery::IsPendingGiver(WorldState, QuestTag))
     {
         // An offered quest never started, so its history doesn't say yet that it was activated.
-        Item.Arrivals.Add(Node->PendingActivationContext);
+        Item.Arrivals.Add(ReadRecord(*Node).Pending);
         RecordArrival(*Node, Item.Arrivals[0], Item.Time);
 
         // What activated an offered Step is still waiting for a start that isn't coming. Take it in here. The completion passes its
         // origin chain on, and the Step's next activation must not find it.
         if (Step)
         {
-            RecordOf(*Step).Received = Step->PendingActivationContext;
-            Step->PendingActivationContext = FQuestObjectiveRuntimeContext{};
+            FQuestToDoNodeState& StepRecord = RecordOf(*Step);
+            StepRecord.Received = StepRecord.Pending;
+            StepRecord.Pending = FQuestObjectiveRuntimeContext{};
         }
     }
     if (Step) Item.Context = ReadRecord(*Step).Received;

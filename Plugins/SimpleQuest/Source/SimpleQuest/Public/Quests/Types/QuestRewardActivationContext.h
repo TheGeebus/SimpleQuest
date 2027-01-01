@@ -13,7 +13,7 @@
  * What a reward reads when its node activates - "how the flow reached me." Inherits the lineage (Instigator,
  * CustomData, OriginTag, OriginChain, OriginatingEventID) from FQuestContextBase and adds the activation envelope
  * (Provenance + the outcome route that drove this activation). Distinct from FQuestObjectiveRuntimeContext, which
- * nests an objective Config a reward has no use for; the reward node builds this by slicing its PendingActivationContext.
+ * nests an objective Config a reward has no use for; the reward node builds this by slicing what it was activated with.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestRewardActivationContext : public FQuestContextBase

@@ -29,10 +29,15 @@ void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualT
 
 void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-	// The caller's input, with what the manager stamped on it, goes onto this game's record of the Step. Taken before the start is
-	// reported, because the manager's start record reads it, and because a subscriber to the Step's events can activate this Step again.
-	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).Received = PendingActivationContext;
-	PendingActivationContext = FQuestObjectiveRuntimeContext{};
+	// What the manager stamped for this activation becomes what the Step was started with, on this game's record of the Step. Taken before
+	// the start is reported, because the manager's start record reads it, and because a subscriber to the Step's events can activate this
+	// Step again.
+	if (UQuestManagerSubsystem* Manager = Call.GetManager())
+	{
+		FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+		Record.Received = Record.Pending;
+		Record.Pending = FQuestObjectiveRuntimeContext{};
+	}
 
 	// The manager starts the objective, once it has written the Step's state and published ACTIVATED and STARTED. A subscriber to either can
 	// end the Step, or call Resolve Quest on it, and then this start gets no objective.

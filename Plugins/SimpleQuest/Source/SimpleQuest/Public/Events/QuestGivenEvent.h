@@ -21,7 +21,7 @@ struct FQuestGivenEvent : public FQuestEventBase
 	FQuestGivenEvent(const FGameplayTag InQuestTag, const FQuestObjectiveActivationParams& InParams)
 		: FQuestEventBase(InQuestTag), Params(InParams) {}
 
-	/** Giver-authored activation payload. Stamped onto the target step's PendingActivationContext by
+	/** Giver-authored activation payload. Stamped onto what the target step is activated with by
 		UQuestManagerSubsystem::HandleGiveQuestEvent and merged with the step's authored defaults in
 		UQuestStep::ActivateInternal (additive — sets union, counts sum, CustomData + Instigator overwrite). */
 	UPROPERTY(BlueprintReadWrite)

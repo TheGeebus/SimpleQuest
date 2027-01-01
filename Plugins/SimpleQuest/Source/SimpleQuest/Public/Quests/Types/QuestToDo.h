@@ -309,6 +309,22 @@ struct SIMPLEQUEST_API FQuestToDoNodeState
 	int32 TimesInterrupted = 0;
 
 	/**
+	 * What the node was last activated with: the caller's input, with what the manager stamped on it before the node's Activate ran. A
+	 * node that waits keeps it for as long as it waits, whether on its prerequisites or on its giver. A Step takes it as
+	 * Received when it starts, and a utility node passes it on with its activation. Not saved as it is: a save writes what a waiting
+	 * node has, and a load puts it back here.
+	 */
+	UPROPERTY()
+	FQuestObjectiveRuntimeContext Pending;
+
+	/**
+	 * UQuestManagerSubsystem::StartsAndEndingsSoFar from when what the node is doing now began: the completion that activated it, for a
+	 * utility node, or its own DEACTIVATED. The node passes it on, so everything one completion leads to goes by the same moment.
+	 * INDEX_NONE while the node is doing nothing. The manager sets it for the length of each call into the node.
+	 */
+	int32 ActingSince = INDEX_NONE;
+
+	/**
 	 * The manager offered this placement through a giver. Prerequisites then gate activation as well: the give checks them. Without
 	 * it a Step activates at once. Either way, a running Step's prerequisites keep gating it as EPrerequisiteGateMode says - the give
 	 * adds an earlier check, it doesn't replace the later ones.

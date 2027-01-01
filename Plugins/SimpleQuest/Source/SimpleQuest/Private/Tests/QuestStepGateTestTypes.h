@@ -165,8 +165,9 @@ protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override
 	{
 		++TimesActivated;
-		LastOriginChain = PendingActivationContext.IncomingParams.OriginChain;
-		LastCustomTag = PendingActivationContext.IncomingParams.CustomTag;
+		const FQuestObjectiveRuntimeContext Pending = GetPendingActivationContext(Call);
+		LastOriginChain = Pending.IncomingParams.OriginChain;
+		LastCustomTag = Pending.IncomingParams.CustomTag;
 		if (Work) { Work(); }
 		ForwardActivation(Call);
 	}

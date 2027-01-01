@@ -13,9 +13,14 @@
 void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites)
 {
     // The completion this activation came from goes on this game's record of the node, where a subclass that passes one completion on
-    // once (UPrereqGateNode) reads it in ActivateInternal. The manager put it in PendingActivationContext before it called this.
+    // once (UPrereqGateNode) reads it in ActivateInternal. The manager put what the node is activated with on the record before it
+    // called this.
     UQuestManagerSubsystem* Manager = Call.GetManager();
-    if (Manager) Manager->RecordOf(*this).LastIncomingEventID = PendingActivationContext.IncomingParams.OriginatingEventID;
+    if (Manager)
+    {
+        FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+        Record.LastIncomingEventID = Record.Pending.IncomingParams.OriginatingEventID;
+    }
     
     // Prerequisite bypass - a caller asked to activate ignoring prereqs (a deliberate jump / unlock / replay press). Cancel any
     // deferral this game is still holding for the node from an earlier activation. Without the cancel, that lingering subscription
@@ -81,15 +86,24 @@ void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pie
         return;
     }
 
-    FQuestToDo Item(EQuestToDoKind::UtilityWork, this, ActingSince != INDEX_NONE ? ActingSince : Manager->StartsAndEndingsSoFar);
+    // What it was activated with and the moment it goes by are on this game's record of the node. Both are copied into the item.
+    const FQuestToDoNodeState& Record = Manager->ReadRecord(*this);
+    FQuestToDo Item(EQuestToDoKind::UtilityWork, this, Record.ActingSince != INDEX_NONE ? Record.ActingSince : Manager->StartsAndEndingsSoFar);
     Item.Count = Pieces;
-    Item.Context = PendingActivationContext;
+    Item.Context = Record.Pending;
     Manager->WorkThrough({ Item });
 }
 
-void UQuestNodeBase::ResetTransientState()
+FQuestObjectiveRuntimeContext UQuestNodeBase::GetPendingActivationContext(const FQuestNodeCall& Call) const
 {
-    PendingActivationContext = FQuestObjectiveRuntimeContext{};
+    const UQuestManagerSubsystem* Manager = Call.GetManager();
+    return Manager ? Manager->ReadRecord(*this).Pending : FQuestObjectiveRuntimeContext();
+}
+
+int32 UQuestNodeBase::GetActingSince(const FQuestNodeCall& Call) const
+{
+    const UQuestManagerSubsystem* Manager = Call.GetManager();
+    return Manager ? Manager->ReadRecord(*this).ActingSince : INDEX_NONE;
 }
 
 bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
@@ -119,12 +133,12 @@ void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
         Record.LastIncomingEventID = FOriginatingEventID{};
         Record.Arrivals.Reset();
         Record.HandledEvents.Reset();
-    }
 
-    // A utility node can end its own run: a subscriber to REWARD GRANTED resolves the Quest, say. It still passes its activation on after
-    // that, so it keeps the context until something activates it again.
-    const bool bIsUtilityStillActing = ActingSince != INDEX_NONE && !IsStepNode() && !IsContainerNode();
-    if (!bIsUtilityStillActing) PendingActivationContext = FQuestObjectiveRuntimeContext{};
+        // A utility node can end its own run: a subscriber to REWARD GRANTED resolves the Quest, say. It still passes its activation on
+        // after that, so it keeps what it was activated with until something activates it again.
+        const bool bIsUtilityStillActing = Record.ActingSince != INDEX_NONE && !IsStepNode() && !IsContainerNode();
+        if (!bIsUtilityStillActing) Record.Pending = FQuestObjectiveRuntimeContext{};
+    }
 }
 
 void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag)

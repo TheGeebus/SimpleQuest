@@ -21,7 +21,7 @@ class SIMPLEQUEST_API UQuestPrereqRuleNode : public UQuestNodeBase
 	friend class FQuestStepGateTestAccess;
 
 public:
-	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
 
 	/**
 	 * A rule's expression lives in its own Expression field, not in the base's PrerequisiteExpression - a rule is not
@@ -32,10 +32,10 @@ public:
 	virtual FQuestPrereqStatus GetPrerequisiteStatus(const UWorldStateSubsystem* WorldState, const UQuestStateSubsystem* QuestState) const override;
 
 protected:
-	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) override;
+	virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) const override;
 
 	/** A rule is a standing claim about the present; a snapshot just replaced the present wholesale, so re-check it. */
-	virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) override { TryPublishRule(Call); }
+	virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) const override { TryPublishRule(Call); }
 
 private:
 	/** The fact written to WorldState when Expression evaluates true. */
@@ -49,5 +49,5 @@ private:
 	 * registered this rule calls it when the questline is registered, and again whenever something Expression reads changes in
 	 * that game.
 	 */
-	void TryPublishRule(const FQuestNodeCall& Call);
+	void TryPublishRule(const FQuestNodeCall& Call) const;
 };

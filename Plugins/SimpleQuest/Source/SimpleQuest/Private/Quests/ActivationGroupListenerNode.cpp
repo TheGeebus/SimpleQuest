@@ -6,7 +6,7 @@
 #include "Subsystems/QuestManagerSubsystem.h"
 
 
-void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. A group listener's work is done by
 	// the quest manager, which listens for the group from OnRegisteredWithManager on (see
@@ -14,7 +14,7 @@ void UActivationGroupListenerNode::ActivateInternal(const FQuestNodeCall& Call, 
 	// start report in case any path ever calls Activate on a Listener instance.
 }
 
-void UActivationGroupListenerNode::OnRegisteredWithManager(const FQuestNodeCall& Call)
+void UActivationGroupListenerNode::OnRegisteredWithManager(const FQuestNodeCall& Call) const
 {
 	// The call's quest manager listens for the group on its own bus on this node's behalf, and passes each activation on in
 	// its own game.

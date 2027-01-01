@@ -478,6 +478,20 @@ event pins had fired since 0.8.1.
   needs the new `bool bBypassPrerequisites` parameter, or that called
   `GetLastIncomingEventID`.**
 
+- **Every function a game calls on a quest node is `const`.** A compiled node
+  is one object that every game in the process shares, and what each game
+  knows about a node is kept by that game's quest manager. The node classes
+  now say so: `Activate`, `ActivateInternal`, `DeactivateInternal`,
+  `ForwardActivation`, `WorkThenForward`, `DoWork`, `EndRun`,
+  `OnRegisteredWithManager`, and `OnQuestStateReplaced` are `const`, and the
+  quest manager holds the nodes it registered as `const`. Breaking for a C++
+  node class of your own: add `const` to each of these that you override.
+  An override that writes one of the node's own members no longer compiles.
+  Keep what the node needs for one game where that game owns it, such as a
+  fact in World State. `UQuestRewardNode::ResolveAdvertisedFromManifest`
+  is a template now and takes either map of nodes, a questline asset's or
+  the quest manager's.
+
 - **A quest node no longer holds what it was activated with, and
   `ResetTransientState` is removed.** The protected members
   `UQuestNodeBase::PendingActivationContext` and `ActingSince` are gone. A

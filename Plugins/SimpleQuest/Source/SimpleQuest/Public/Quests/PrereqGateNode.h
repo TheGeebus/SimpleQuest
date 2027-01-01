@@ -33,6 +33,6 @@ protected:
 	 * passed on (FQuestToDoNodeState::HandledEvents), and the gate does nothing for that one again. An activation that no completion
 	 * led to is always passed on.
 	 */
-	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
 	virtual bool UseSymmetricPrereqSubscription() const override { return true; }
 };

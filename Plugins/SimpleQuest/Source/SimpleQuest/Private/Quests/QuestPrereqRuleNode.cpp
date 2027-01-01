@@ -9,7 +9,7 @@
 #include "Subsystems/WorldStateSubsystem.h"
 
 
-void UQuestPrereqRuleNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestPrereqRuleNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// Intentionally skips Super - utility nodes do not publish FQuestStartedEvent. Rule monitors do their work
 	// from OnRegisteredWithManager on, for as long as the manager that registered them lives; this override exists
@@ -21,7 +21,7 @@ FQuestPrereqStatus UQuestPrereqRuleNode::GetPrerequisiteStatus(const UWorldState
 	return Expression.EvaluateWithLeafStatus(WorldState, QuestState);
 }
 
-void UQuestPrereqRuleNode::OnRegisteredWithManager(const FQuestNodeCall& Call)
+void UQuestPrereqRuleNode::OnRegisteredWithManager(const FQuestNodeCall& Call) const
 {
 	if (!Call.GetGame()) return;
 
@@ -37,7 +37,7 @@ void UQuestPrereqRuleNode::OnRegisteredWithManager(const FQuestNodeCall& Call)
 	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenForRule(this, Expression);
 }
 
-void UQuestPrereqRuleNode::TryPublishRule(const FQuestNodeCall& Call)
+void UQuestPrereqRuleNode::TryPublishRule(const FQuestNodeCall& Call) const
 {
 	if (!Call.GetGame()) return;
 

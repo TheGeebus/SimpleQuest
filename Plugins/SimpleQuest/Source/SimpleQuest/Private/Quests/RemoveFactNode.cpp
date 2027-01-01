@@ -6,7 +6,7 @@
 #include "SimpleQuestLog.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
-void URemoveFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void URemoveFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's RemoveFact for each tag in Facts. WorldState handles the multi-perspective fact dispatch +
@@ -14,7 +14,7 @@ void URemoveFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag 
 	WorkThenForward(Call, 1);
 }
 
-void URemoveFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
+void URemoveFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index) const
 {
 	UWorldStateSubsystem* WorldState = Call.GetWorldState();
 	if (!WorldState) return;

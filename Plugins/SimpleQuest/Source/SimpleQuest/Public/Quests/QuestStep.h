@@ -28,7 +28,7 @@ class SIMPLEQUEST_API UQuestStep : public UQuestNodeBase
 	friend class FQuestStepGateTestAccess;
 
 public:
-	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites) override;
+	virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites) const override;
 
 	virtual bool IsStepNode() const override { return true; }
 	
@@ -40,30 +40,30 @@ public:
 	 * restored WorldState marks Live. IncomingParams is the caller's saved runtime input (FQuestEntryArrival::
 	 * ActivationParamsSnapshot); the Step's authored config re-derives here from its own UPROPERTYs.
 	 */
-	void RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag);
+	void RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag) const;
 
 	/**
 	 * Stops a running objective before it has finished: tells it Interrupted, then lets go of it. Does nothing when there is none,
 	 * or when it has already completed. The Step itself stays as it is; whoever calls this decides what happens to it.
 	 */
-	void InterruptObjective(const FQuestNodeCall& Call);
+	void InterruptObjective(const FQuestNodeCall& Call) const;
 
 	/** Creates this Step's objective and activates it. The last thing a start does. */
-	void StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+	void StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag) const;
 
 	/** Completes this Step as if its objective had just finished this way, for a save that was made while that was happening. */
-	void FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity);
+	void FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, FGameplayTag OutcomeTag, FName PathIdentity) const;
 
 	/**
 	 * This Step's objective has just completed, in the call's game. Runs the objective's cleanup, keeps what it completed with, and
 	 * tells the manager the Step is done. The quest manager calls this when the objective it listens to reports its completion.
 	 */
-	void OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity);
+	void OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity) const;
 
 protected:
-	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void EndRun(const FQuestNodeCall& Call) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
+	virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
+	virtual void EndRun(const FQuestNodeCall& Call) const override;
 	
 	/** The objective that defines how this step is completed. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
@@ -110,21 +110,21 @@ private:
 	 * with no lifecycle side effects - shared by the normal ActivateInternal path and the save-restore RestoreObjective path. A Step
 	 * that no game's quest manager runs has no record, and gets no objective.
 	 */
-	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
+	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag) const;
 
 	/**
 	 * Has the call's quest manager stop listening to the objective its record of this Step holds, marks the objective released, and
 	 * clears it from the record. The single place a game lets go of a Step's objective: at the end of the frame a completion happened
 	 * in, immediately on interruption, and defensively if a new activation arrives while an old objective is still held.
 	 */
-	void ReleaseLiveObjective(const FQuestNodeCall& Call);
+	void ReleaseLiveObjective(const FQuestNodeCall& Call) const;
 
 	/**
 	 * Queues ReleaseLiveObjective for the next tick, so the completing frame's execution chain - the Blueprint work
 	 * placed after a Complete Objective node, and the manager's whole resolution cascade - runs with this Step still
 	 * listening. Releases immediately when there is no world to schedule against.
 	 */
-	void ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call);
+	void ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call) const;
 	
 public:
 	FORCEINLINE TSoftClassPtr<UQuestObjective> GetQuestObjective() const { return QuestObjective; }

@@ -7,14 +7,14 @@
 #include "Events/QuestActivationGroupTriggeredEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UActivationGroupSetterNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UActivationGroupSetterNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
     // Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent.
 
     WorkThenForward(Call, GroupTag.IsValid() ? 1 : 0);
 }
 
-void UActivationGroupSetterNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
+void UActivationGroupSetterNode::DoWork(const FQuestNodeCall& Call, const int32 Index) const
 {
     UGameInstance* GI = Call.GetGame();
     if (!GI) return;

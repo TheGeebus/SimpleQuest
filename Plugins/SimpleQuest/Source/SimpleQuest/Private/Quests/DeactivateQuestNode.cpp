@@ -7,7 +7,7 @@
 #include "Events/QuestDeactivateRequestEvent.h"
 #include "Subsystems/SignalSubsystem.h"
 
-void UDeactivateQuestNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UDeactivateQuestNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// Intentionally skips Super - utility nodes do not write Active or publish FQuestStartedEvent. All teardown work
 	// (lifecycle checks, fact removal, FQuestDeactivatedEvent multi-publish, the deactivation cascade) routes through
@@ -15,7 +15,7 @@ void UDeactivateQuestNode::ActivateInternal(const FQuestNodeCall& Call, FGamepla
 	WorkThenForward(Call, TargetQuestTags.Num());
 }
 
-void UDeactivateQuestNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
+void UDeactivateQuestNode::DoWork(const FQuestNodeCall& Call, const int32 Index) const
 {
 	USignalSubsystem* Signals = Call.GetSignals();
 	if (!Signals) return;

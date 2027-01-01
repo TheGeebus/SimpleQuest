@@ -6,7 +6,7 @@
 #include "SimpleQuestLog.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
-void UClearFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UClearFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// Intentionally skips Super - utility node, no Live or FQuestStartedEvent. Routes through the WorldState
 	// subsystem's ClearFact, which hard-removes the entry regardless of ref-count and broadcasts the boundary
@@ -14,7 +14,7 @@ void UClearFactNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag I
 	WorkThenForward(Call, 1);
 }
 
-void UClearFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
+void UClearFactNode::DoWork(const FQuestNodeCall& Call, const int32 Index) const
 {
 	UWorldStateSubsystem* WorldState = Call.GetWorldState();
 	if (!WorldState) return;

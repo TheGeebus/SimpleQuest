@@ -10,7 +10,7 @@ This section is for when those genuinely aren't enough - when you need the frame
 
 Add a new quest node type by subclassing the relevant editor base class and overriding classification virtuals (`IsExitNode`, `IsContentNode`, `IsPassThroughNode`, etc.). Traversal, schema validation, and compilation all read these virtuals - no registration required. Matches Unreal's native pattern for extending `UK2Node` or `UEdGraphNode`.
 
-If your node does something at runtime and then passes activation on, call `WorkThenForward` from `ActivateInternal` and do the work in `DoWork`. A game that is saved partway through then carries on with the rest after a load. Work done in `ActivateInternal` itself isn't carried on. `ActivateInternal` and `DoWork` are each handed an `FQuestNodeCall`: ask it for the world, the quest manager, and the other subsystems of the game your node is working for, and pass it on to `WorkThenForward`.
+If your node does something at runtime and then passes activation on, call `WorkThenForward` from `ActivateInternal` and do the work in `DoWork`. A game that is saved partway through then carries on with the rest after a load. Work done in `ActivateInternal` itself isn't carried on. `ActivateInternal` and `DoWork` are each handed an `FQuestNodeCall`: ask it for the world, the quest manager, and the other subsystems of the game your node is working for, and pass it on to `WorkThenForward`. Both functions are `const`, as every function a game calls on a node is: one compiled node serves every game in the process, so it keeps nothing of its own from one call to the next. Keep what your node needs for one game where that game owns it, such as a fact in World State.
 
 ## Tier 2 — Registered seams (subclass + register)
 

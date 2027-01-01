@@ -157,6 +157,11 @@ struct FQuestReachableRewards
     TArray<FName> RewardNodeKeys;
 };
 
+/**
+ * The base of every node a questline compiles to. One compiled node serves every game in the process that runs its questline, so a
+ * node keeps nothing about any one game. Every function a game calls on a node is const, and what a game knows about a node is kept by
+ * that game's quest manager.
+ */
 UCLASS(Abstract)
 class SIMPLEQUEST_API UQuestNodeBase : public UObject
 {
@@ -191,7 +196,7 @@ public:
      * game's manager lives, not just while it is Live: UActivationGroupListenerNode and UQuestPrereqRuleNode ask the call's manager
      * to listen on their behalf. A node keeps nothing from the call: it is shared with every other game that loads the questline.
      */
-    virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) {}
+    virtual void OnRegisteredWithManager(const FQuestNodeCall& Call) const {}
     
     /**
      * Entry point for node activation. Base implementation evaluates PrerequisiteExpression against WorldState; activates immediately
@@ -201,7 +206,7 @@ public:
      * bBypassPrerequisites starts the node whatever its prerequisites say. It also stops the node waiting, if an earlier activation
      * left it waiting in the call's game.
      */
-    virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites);
+    virtual void Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, bool bBypassPrerequisites) const;
     
     /** Resolve a raw, editor-time FName tag created by the graph compiler into the registered runtime FGameplayTag */
     void ResolveContextualTag(FName TagName);
@@ -220,14 +225,14 @@ protected:
      * Called when prerequisites are confirmed satisfied. Tells the call's quest manager the node has started. Override in subclasses
      * for additional activation behavior; always call Super::ActivateInternal first.
      */
-    virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
+    virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const;
     
     /**
      * Called by the manager when this node is deactivated while in the Live state. Override in subclasses to destroy
      * any running objectives and cancel subscriptions specific to the running lifecycle. The default implementation cancels
      * a wait on its prerequisite. Always call Super::DeactivateInternal.
      */
-    virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
+    virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const;
 
     /**
      * Returns true to opt into symmetric prereq leaf subscription - DeferActivation wires the FactRemovedHandler
@@ -242,17 +247,17 @@ protected:
      * Called by utility nodes instead of the normal activation/completion lifecycle. Default implementation tells the call's quest manager,
      * which activates what the node leads to. Utility nodes call this after completing their utility action.
      */
-    virtual void ForwardActivation(const FQuestNodeCall& Call);
+    virtual void ForwardActivation(const FQuestNodeCall& Call) const;
 
     /**
      * For a utility node: does its work, then activates its Forward output. Work that runs game code more than once, such as granting
      * several rewards, comes in that many pieces, and DoWork is called for each. A game that is saved during one of them carries on with
      * the next piece when it is loaded. Call this from ActivateInternal instead of doing the work there.
      */
-    void WorkThenForward(const FQuestNodeCall& Call, int32 Pieces);
+    void WorkThenForward(const FQuestNodeCall& Call, int32 Pieces) const;
 
     /** One piece of a utility node's work. See WorkThenForward. */
-    virtual void DoWork(const FQuestNodeCall& Call, int32 Index) {}
+    virtual void DoWork(const FQuestNodeCall& Call, int32 Index) const {}
 
     /**
      * What this node was last activated with in the call's game: the caller's input, with what the manager stamped on it. It is kept on
@@ -273,7 +278,7 @@ protected:
      * invalid one, so a tag check leaves it listened for with nothing able to disarm it. Returns true when there was something to
      * cancel.
      */
-    bool CancelDeferredActivation(const FQuestNodeCall& Call);
+    bool CancelDeferredActivation(const FQuestNodeCall& Call) const;
 
     /**
      * Ends this node's part in its questline's current run. Called by UQuestManagerSubsystem when a run is ended (End
@@ -281,14 +286,14 @@ protected:
      * leaves alone anything that lasts the instance's whole registration (an activation group listener's channel, a rule's
      * subscriptions). Override on subclasses that hold per-run state; always call Super.
      */
-    virtual void EndRun(const FQuestNodeCall& Call);
+    virtual void EndRun(const FQuestNodeCall& Call) const;
 
     /**
      * Called by UQuestManagerSubsystem after quest state changed without an event for each change: a load or a new game replaced all of
      * it, or a Quest with Resettable Replay on forgot what led into it last time. A node holding a standing claim about the present
      * re-checks it here. No-op by default.
      */
-    virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) {}
+    virtual void OnQuestStateReplaced(const FQuestNodeCall& Call) const {}
     
     /**
      * Stable per-placement save key. Composed at compile time as CombineGuids(outer-placement-chain, AuthoredNodeGuid),
@@ -481,7 +486,7 @@ protected:
      * Waits for this node's prerequisite in the call's game. That game's quest manager listens on its own bus on this node's behalf,
      * and calls TryActivateDeferred whenever something the prerequisite reads changes there.
      */
-    void DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag);
+    void DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const;
 
     /**
      * Compiled display metadata. DisplayName baked by the compiler from the unsanitized editor node title; ContextualTag resolved at
@@ -520,7 +525,7 @@ private:
      * The call's quest manager calls this when something the prerequisite reads changes in its game, when a hold on one of the
      * prerequisite's sources is released, and when a block on this node is cleared.
      */
-    void TryActivateDeferred(const FQuestNodeCall& Call);
+    void TryActivateDeferred(const FQuestNodeCall& Call) const;
 
 public:
     /**

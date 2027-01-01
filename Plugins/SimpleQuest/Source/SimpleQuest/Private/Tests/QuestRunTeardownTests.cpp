@@ -38,7 +38,7 @@ namespace
 class FQuestRunTeardownTestAccess
 {
 public:
-	static UQuestManagerSubsystem::FQuestRunTeardownTally TearDown(UQuestManagerSubsystem* M, const TArray<UQuestNodeBase*>& Instances, bool bPublish)
+	static UQuestManagerSubsystem::FQuestRunTeardownTally TearDown(UQuestManagerSubsystem* M, const TArray<const UQuestNodeBase*>& Instances, bool bPublish)
 	{
 		return M->TearDownRun(Instances, TArray<FGameplayTag>(), bPublish);
 	}
@@ -118,7 +118,7 @@ bool FQuestRunTeardown_DropsOnlyTheRunsParkedActivations::RunTest(const FString&
 	FQuestRunTeardownTestAccess::Activate(Fixture.Manager, ContainerName, InnerName);
 	if (!TestEqual(TEXT("all three activations parked"), FQuestRunTeardownTestAccess::ParkedCount(Fixture.Manager), 3)) return false;
 
-	const auto Tally = FQuestRunTeardownTestAccess::TearDown(Fixture.Manager, TArray<UQuestNodeBase*>{ InRun }, true);
+	const auto Tally = FQuestRunTeardownTestAccess::TearDown(Fixture.Manager, TArray<const UQuestNodeBase*>{ InRun }, true);
 
 	TestEqual(TEXT("the tally counts one dropped activation"), Tally.DroppedParked, 1);
 	if (!TestEqual(TEXT("two activations still parked"), FQuestRunTeardownTestAccess::ParkedCount(Fixture.Manager), 2)) return false;
@@ -148,7 +148,7 @@ bool FQuestRunTeardown_DropsHoldsOnTheRunsTags::RunTest(const FString& Parameter
 	FQuestRunTeardownTestAccess::Hold(Fixture.Manager, TAG_TeardownFixture_Inner, TEXT("Audio"));
 	FQuestRunTeardownTestAccess::Hold(Fixture.Manager, TAG_TeardownFixture_Other, TEXT("Elsewhere"));
 
-	const auto Tally = FQuestRunTeardownTestAccess::TearDown(Fixture.Manager, TArray<UQuestNodeBase*>{ InRun }, true);
+	const auto Tally = FQuestRunTeardownTestAccess::TearDown(Fixture.Manager, TArray<const UQuestNodeBase*>{ InRun }, true);
 
 	TestEqual(TEXT("the tally counts one dropped hold"), Tally.DroppedHolds, 1);
 	TestFalse(TEXT("the run's hold survives the teardown"), FQuestRunTeardownTestAccess::IsHeld(Fixture.Manager, TAG_TeardownFixture_Inner));

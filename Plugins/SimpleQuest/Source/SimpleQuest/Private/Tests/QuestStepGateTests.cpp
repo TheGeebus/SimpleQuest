@@ -33,6 +33,7 @@
 #include "Quests/QuestStep.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/Types/QuestAdvancementHold.h"
+#include "Quests/Types/QuestOutcomeTags.h"
 #include "Quests/Types/QuestStepEnums.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
@@ -137,6 +138,22 @@ public:
 	/** What an Add Fact node adds, and what a Grant Rewards node grants. */
 	static void AddFact(UQuestStepGateTestAddFact* Node, const FGameplayTag Fact)              { Node->Facts.AddTag(Fact); }
 	static void AddReward(UQuestStepGateTestRewardNode* Node, UQuestRewardBase* Reward)        { Node->Rewards.Add(Reward); }
+
+	/**
+	 * Lists a Grant Rewards node under one of a node's outcomes, or under NAME_None for any outcome, as the compiler does for each one
+	 * that a wire from there reaches.
+	 */
+	template <typename TNode>
+	static void AdvertiseReward(TNode* From, const FName PathIdentity, const FName RewardNodeKey)
+	{
+		From->ReachableRewardsByPath.FindOrAdd(PathIdentity).RewardNodeKeys.Add(RewardNodeKey);
+	}
+
+	/** What a node's outcomes pay in this manager's game, each with the any-outcome rewards added. */
+	static TMap<FGameplayTag, FQuestRewardPreviewList> AdvertisedWithAnyOutcome(const UQuestManagerSubsystem* M, const FGameplayTag Tag)
+	{
+		return M->ResolveAllAdvertisedRewardsByOutcome(Tag, nullptr);
+	}
 
 	/** Everything the manager keeps outside world state and quest history, one line each, for a test that compares two games. */
 	static TArray<FString> DescribeManager(const UQuestManagerSubsystem* M)
@@ -323,6 +340,12 @@ public:
 
 	/** The moment the node is acting since in this manager's game, as its record says. INDEX_NONE unless the manager is calling it. */
 	static int32 ActingSince(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).ActingSince; }
+
+	// Every game in a process shares one copy of each compiled node, so the manager holds the nodes it registered as const and so does
+	// each thing it has queued to do. These stop compiling if either goes back to a pointer that a game could write through.
+	static_assert(std::is_const_v<decltype(UQuestManagerSubsystem::LoadedNodeInstances)::ValueType::ElementType>,
+		"the quest manager holds its registered nodes as const");
+	static_assert(std::is_const_v<decltype(FQuestToDo::Node)::ElementType>, "a queued piece of the manager's work holds its node as const");
 
 	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
 	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
@@ -9389,6 +9412,75 @@ bool FQuestStepGate_AGivenStepKeepsTheOutcomeThatReachedIt::RunTest(const FStrin
 		TestTrue(*(Case + TEXT("Gated's history says Source's Done is the outcome it started by")),
 			F.QuestState->GetLatestEntry(TAG_StepGate_Gated).IncomingOutcomeTag == TAG_StepGate_Done);
 	}
+	return true;
+}
+/**
+ * A Step advertises the rewards each of its outcomes leads to, and the running game and the questline asset give the same answer. For
+ * each outcome, and once for any outcome, the compiler lists the Grant Rewards nodes a wire from there reaches. The running game finds
+ * those nodes among the ones its manager registered, and the asset query finds them among the asset's own.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AStepAdvertisesItsRewards,
+	"SimpleQuest.StepGate.AStepAdvertisesTheRewardsEachOfItsOutcomesLeadsTo", QuestStepGateTest::Flags)
+bool FQuestStepGate_AStepAdvertisesItsRewards::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FSaveFixture F;
+	if (!F.BuildUnwired(*this)) return false;
+	UQuestStepGateTestRewardNode *OnDone, *OnOther, *OnAny;
+	const FName DoneKey  = F.Place(TAG_StepGate_Questline, OnDone);
+	const FName OtherKey = F.Place(TAG_StepGate_Questline, OnOther);
+	const FName AnyKey   = F.Place(TAG_StepGate_Questline, OnAny);
+	FAccess::AddReward(OnDone, F.AddReward({ TAG_StepGate_Coin }));
+	FAccess::AddReward(OnOther, F.AddReward({ TAG_StepGate_Gem, TAG_StepGate_Gem }));
+	FAccess::AddReward(OnAny, F.AddReward({ TAG_StepGate_Key }));
+	FAccess::AdvertiseReward(F.Source, TAG_StepGate_Done.GetTagName(), DoneKey);
+	FAccess::AdvertiseReward(F.Source, TAG_StepGate_Other.GetTagName(), OtherKey);
+	FAccess::AdvertiseReward(F.Source, NAME_None, AnyKey);
+	F.Register();
+
+	// The kinds of reward in a list, in order, by the last part of each kind's tag.
+	const auto Kinds = [](const TArray<FQuestRewardPreview>& Previews)
+	{
+		TArray<FString> Names;
+		for (const FQuestRewardPreview& Preview : Previews)
+		{
+			const FString Name = Preview.RewardType.ToString();
+			Names.Add(Name.RightChop(Name.Find(TEXT("."), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1));
+		}
+		return FString::Join(Names, TEXT(", "));
+	};
+	const auto Under = [&Kinds](const TMap<FGameplayTag, FQuestRewardPreviewList>& ByOutcome, const FGameplayTag Outcome)
+	{
+		const FQuestRewardPreviewList* List = ByOutcome.Find(Outcome);
+		return List ? Kinds(List->Previews) : FString(TEXT("(no entry)"));
+	};
+	const FGameplayTag AnyOutcome = TAG_Outcome_AnyOutcome.GetTag();
+	UWorld* World = F.World.GetTestWorld();
+
+	using FByOutcome = TMap<FGameplayTag, FQuestRewardPreviewList>;
+	const FByOutcome FromAsset = USimpleQuestBlueprintLibrary::GetAdvertisedRewardsFromAsset(F.Graph.Get(), TAG_StepGate_Source, nullptr);
+	TestEqual(TEXT("the asset: what Source's Done pays"), Under(FromAsset, TAG_StepGate_Done), FString(TEXT("Coin")));
+	TestEqual(TEXT("the asset: what Source's other outcome pays"), Under(FromAsset, TAG_StepGate_Other), FString(TEXT("Gem, Gem")));
+	TestEqual(TEXT("the asset: what Source pays on any outcome"), Under(FromAsset, AnyOutcome), FString(TEXT("Key")));
+
+	const FByOutcome FromGame = USimpleQuestBlueprintLibrary::GetAdvertisedRewards(World, TAG_StepGate_Source, nullptr);
+	TestEqual(TEXT("the running game: what Source's Done pays"), Under(FromGame, TAG_StepGate_Done), FString(TEXT("Coin")));
+	TestEqual(TEXT("the running game: what Source's other outcome pays"), Under(FromGame, TAG_StepGate_Other), FString(TEXT("Gem, Gem")));
+	TestEqual(TEXT("the running game: what Source pays on any outcome"), Under(FromGame, AnyOutcome), FString(TEXT("Key")));
+
+	const auto ForDone = [&](const bool bAndAny)
+	{
+		return Kinds(USimpleQuestBlueprintLibrary::GetAdvertisedRewardsForOutcome(World, TAG_StepGate_Source, TAG_StepGate_Done, nullptr, bAndAny));
+	};
+	TestEqual(TEXT("the running game, asked about Done alone"), ForDone(false), FString(TEXT("Coin")));
+	TestEqual(TEXT("the running game, asked about Done and any outcome"), ForDone(true), FString(TEXT("Coin, Key")));
+
+	const FByOutcome WithAny = FAccess::AdvertisedWithAnyOutcome(F.Manager, TAG_StepGate_Source);
+	TestEqual(TEXT("the manager's list for Done, with the any-outcome rewards added"), Under(WithAny, TAG_StepGate_Done), FString(TEXT("Coin, Key")));
+	TestEqual(TEXT("the manager's list for the other outcome, with the any-outcome rewards added"),
+		Under(WithAny, TAG_StepGate_Other), FString(TEXT("Gem, Gem, Key")));
 	return true;
 }
 

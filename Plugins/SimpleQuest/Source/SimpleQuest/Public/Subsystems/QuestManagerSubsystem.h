@@ -311,7 +311,7 @@ protected:
 	 * in place of what a Step's own objective would have passed on.
 	 */
 	virtual void ChainToNextNodes(
-		UQuestNodeBase* CompletedNode,
+		const UQuestNodeBase* CompletedNode,
 		FGameplayTag OutcomeTag,
 		FName PathIdentity,
 		const FOriginatingEventID& OriginatingEventID = FOriginatingEventID(),
@@ -507,7 +507,7 @@ private:
 	 * Returns true if the request may go through. Otherwise publishes FQuestProgressRefusedEvent with the reason, then returns
 	 * false. A refusal is final: nothing is kept to replay, and the next request asks again.
 	 */
-	bool AllowStepProgress(UQuestStep* Step, EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
+	bool AllowStepProgress(const UQuestStep* Step, EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
 
 	/** Returns and clears the stashed active-graph list. RestoreQuestGraphs drives per-graph restore from it. */
 	TArray<FSoftObjectPath> ConsumePendingRestoreGraphs() { return MoveTemp(PendingRestoreGraphs); }
@@ -519,9 +519,12 @@ private:
 	FDelegateHandle PostWorldInitHandle;
 	TWeakObjectPtr<UWorld> ArmedFromWorld;
 	
-	/** Node instances from all loaded questline graph assets, keyed by tag. Populated by ActivateQuestlineGraph. */
+	/**
+	 * Node instances from all loaded questline graph assets, keyed by tag. Populated by ActivateQuestlineGraph. Held as const: every game
+	 * in the process shares these nodes, so nothing a game does writes to one.
+	 */
 	UPROPERTY()
-	TMap<FName, TObjectPtr<UQuestNodeBase>> LoadedNodeInstances;
+	TMap<FName, TObjectPtr<const UQuestNodeBase>> LoadedNodeInstances;
 
 	/**
 	 * What this game knows about each placement that no fact says, by the placement's ID (UQuestNodeBase::GetQuestGuid).
@@ -547,7 +550,7 @@ private:
 	TSet<FGameplayTag> UnfinishedRuns;
 
 	/** What is being ended right now. Nothing here can be started, resolved, or completed through an exit until that is done. */
-	TSet<UQuestNodeBase*> EndingNodes;
+	TSet<const UQuestNodeBase*> EndingNodes;
 	TSet<FGameplayTag> EndingQuestlines;
 
 	/** True while a new game or a load is ending every run. Not even a reward is granted then. */
@@ -742,7 +745,7 @@ private:
 	 *     a broken invariant - ContextualTags are constructed at compile time to be unique per placement, so
 	 *     surfacing the violation is preferable to a silent overwrite.
 	 */
-	void RegisterLoadedNodeInstance(FName Key, UQuestNodeBase* Instance);
+	void RegisterLoadedNodeInstance(FName Key, const UQuestNodeBase* Instance);
 		
 	/**
 	 * Pushes all per-perspective state-subsystem registrations for one node - its canonical tag plus every alias. Per
@@ -864,7 +867,7 @@ private:
 	 * by the normal start path (HandleOnNodeStarted) and save restore (RestoreQuestlineGraph), so a restored objective
 	 * receives trigger fires exactly as a freshly-started one does.
 	 */
-	void WireStepTriggerSubscriptions(UQuestStep* Step);
+	void WireStepTriggerSubscriptions(const UQuestStep* Step);
 	
 	/**
 	 * Undoes WireStepTriggerSubscriptions for one Step: drops its trigger subscription and every target-class filter it
@@ -892,14 +895,14 @@ private:
 	 * (a snapshot is about to replace the facts wholesale) touches no fact and publishes nothing. Both modes release
 	 * objectives (their deactivation hook fires), disarm every armed node, and drop the run's parked activations and holds.
 	 */
-	FQuestRunTeardownTally TearDownRun(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish);
+	FQuestRunTeardownTally TearDownRun(const TArray<const UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish);
 
 	/**
 	 * The part of a teardown that ends things, shared by TearDownRun and Resolve Quest: drops parked activations, ends every active
 	 * lifecycle innermost first, and has each node end its own part. Nothing it is ending can start, or complete the Quest around it,
 	 * until it returns. The facts it leaves behind are the caller's business.
 	 */
-	void EndLifecycles(const TArray<UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish, FQuestRunTeardownTally& Tally);
+	void EndLifecycles(const TArray<const UQuestNodeBase*>& Instances, const TArray<FGameplayTag>& IdentityTags, bool bPublish, FQuestRunTeardownTally& Tally);
 
 	/** Notes on a placement's record that it is starting a run. Returns the new StartsAndEndingsSoFar, which the start keeps as its Since. */
 	int32 NoteStarted(const UQuestNodeBase& Node);
@@ -920,13 +923,13 @@ private:
 	bool FinishesAtOnce(const UQuestNodeBase& Node) const;
 
 	/** A questline's own node instances, leaving out any that another questline registered first. */
-	TArray<UQuestNodeBase*> GatherRegisteredNodes(const UQuestlineGraph* Graph) const;
+	TArray<const UQuestNodeBase*> GatherRegisteredNodes(const UQuestlineGraph* Graph) const;
 
 	/** Every node inside a Quest or a Linked Questline, at any depth, utility nodes included. The Quest itself isn't one of them. */
-	TArray<UQuestNodeBase*> GatherNodesInside(FGameplayTag ContainerTag) const;
+	TArray<const UQuestNodeBase*> GatherNodesInside(FGameplayTag ContainerTag) const;
 
 	/** The same for any tag: a Quest's contents, everything in a questline that was started on its own, or nothing for a Step. */
-	TArray<UQuestNodeBase*> GatherEverythingInside(FGameplayTag QuestTag) const;
+	TArray<const UQuestNodeBase*> GatherEverythingInside(FGameplayTag QuestTag) const;
 
 	/** What a block or an unblock on this tag reaches: the tag itself, then every Step and Quest inside it if bInnerGraphs is set. */
 	TArray<FGameplayTag> GatherBlockTargets(FGameplayTag QuestTag, bool bInnerGraphs) const;
@@ -951,24 +954,24 @@ private:
 	 * This and the other HandleOnNode functions are what a node reports. A node calls them on the quest manager of the game its
 	 * FQuestNodeCall names, so when two games in one process share a questline's compiled nodes, each game hears about its own runs.
 	 */
-	void HandleOnNodeCompleted(UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity);
-	void HandleOnNodeProgress(UQuestStep* Step, FQuestObjectiveTriggerContext ProgressData);
+	void HandleOnNodeCompleted(const UQuestNodeBase* Node, FGameplayTag OutcomeTag, FName PathIdentity);
+	void HandleOnNodeProgress(const UQuestStep* Step, FQuestObjectiveTriggerContext ProgressData);
 
 	/** A Step passes on its live objective's refusal. Publishes FQuestTriggerResponseEvent(Refused) on the Step's tag channel. */
-	void HandleOnNodeRefused(UQuestStep* Step, FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext);
+	void HandleOnNodeRefused(const UQuestStep* Step, FGameplayTag RefusalReason, FQuestObjectiveTriggerContext TriggerContext);
 
 	/**
 	 * A Step passes on its live objective's manual trigger deactivation. Publishes FQuestTriggerDeactivatedEvent(Manual). The Completed
 	 * and Interrupted ones are published next to FQuestEndedEvent and FQuestDeactivatedEvent, not here.
 	 */
-	void HandleOnNodeTriggerDeactivation(UQuestStep* Step, FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext);
+	void HandleOnNodeTriggerDeactivation(const UQuestStep* Step, FGameplayTag OutcomeTag, FQuestObjectiveTriggerContext FinalContext);
 
 	/**
 	 * A Step passes on its live objective's per-actor satisfaction signal. Publishes FQuestTriggerSatisfiedEvent on the Step's tag
 	 * channel for Trigger Components to filter and react to.
 	 */
-	void HandleOnNodeTriggerSatisfied(UQuestStep* Step, FQuestObjectiveTriggerContext Context);
-	void HandleOnNodeStarted(UQuestNodeBase* Node, FGameplayTag InContextualTag);
+	void HandleOnNodeTriggerSatisfied(const UQuestStep* Step, FQuestObjectiveTriggerContext Context);
+	void HandleOnNodeStarted(const UQuestNodeBase* Node, FGameplayTag InContextualTag);
 
 	/**
 	 * A node calls this every time an activation attempt reaches it and does not advance it - on the first arrival when a
@@ -978,7 +981,7 @@ private:
 	 * The attempt leaves no other trace, because the node's own state is unchanged - which is what being refused means.
 	 * Without this, a surface asking "did something just try to advance this and fail?" has nothing to read.
 	 */
-	void HandleOnNodeActivationRefused(UQuestNodeBase* Node, FGameplayTag InContextualTag);
+	void HandleOnNodeActivationRefused(const UQuestNodeBase* Node, FGameplayTag InContextualTag);
 	
 	/**
 	 * Records a published progress refusal into the state subsystem's refusal history. Subscribed rather than called at
@@ -994,7 +997,7 @@ private:
 	void HandleGiveBlockedForRecord(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event);
 	
 	/** A utility node calls this when its work is done. Activates what the node leads to; the node itself gets no lifecycle facts. */
-	void HandleOnNodeForwardActivated(UQuestNodeBase* Node);
+	void HandleOnNodeForwardActivated(const UQuestNodeBase* Node);
 	
 	void HandleGiveQuestEvent(FGameplayTag Channel, const FQuestGivenEvent& Event);
 	void HandleGiverRegisteredEvent(FGameplayTag Channel, const FQuestGiverRegisteredEvent& Event);
@@ -1063,10 +1066,10 @@ private:
 	 * without alias-prefix fan-out. IsContainerTag bounds the walk to known wrappers - non-container
 	 * prefix segments (asset roots, namespace prefixes) are skipped.
 	 */
-	void DeriveAllAncestorContainersForStep(UQuestStep* Step);
+	void DeriveAllAncestorContainersForStep(const UQuestStep* Step);
 	
 	/** The facts of a completion: Completed, everything it replaces, and the path fact of a quest with Resettable Replay on. */
-	void WriteCompleted(FGameplayTag QuestTag, UQuestNodeBase* Node, FName PathIdentity, const FOriginatingEventID& OriginatingEventID);
+	void WriteCompleted(FGameplayTag QuestTag, const UQuestNodeBase* Node, FName PathIdentity, const FOriginatingEventID& OriginatingEventID);
 
 	void SetQuestPendingGiver(FGameplayTag QuestTag);
 	void ClearQuestPendingGiver(FGameplayTag QuestTag);
@@ -1167,10 +1170,10 @@ private:
 	 *----------------------------------------------------------------------------------------------------------------*/
 
 	/** What this game listens to for each node that waits on its prerequisite before it starts. A node waits while it is in here. */
-	TMap<UQuestNodeBase*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteWaitHandles;
+	TMap<const UQuestNodeBase*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteWaitHandles;
 
 	/** What this game listens to for each Prerequisite Rule, from the time the rule's questline is registered. */
-	TMap<UQuestPrereqRuleNode*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteRuleHandles;
+	TMap<const UQuestPrereqRuleNode*, TMap<FGameplayTag, FPrereqLeafSubscription::FPrereqLeafHandles>> PrerequisiteRuleHandles;
 
 	struct FActivationGroupListening
 	{
@@ -1179,17 +1182,17 @@ private:
 	};
 
 	/** This game's subscription to the group of each Activation Group listener, from the time its questline is registered. */
-	TMap<UActivationGroupListenerNode*, FActivationGroupListening> ActivationGroupListening;
+	TMap<const UActivationGroupListenerNode*, FActivationGroupListening> ActivationGroupListening;
 
 	/**
 	 * Listens for everything Node's prerequisite reads, in place of whatever it was listening to for Node, and calls Node's
 	 * TryActivateDeferred when any of it changes. It hears a fact being removed only if bAlsoWhenAFactIsRemoved, which is what meets
 	 * NOT(fact). UQuestNodeBase::DeferActivation asks for this.
 	 */
-	void ListenForPrerequisite(UQuestNodeBase* Node, bool bAlsoWhenAFactIsRemoved);
+	void ListenForPrerequisite(const UQuestNodeBase* Node, bool bAlsoWhenAFactIsRemoved);
 
 	/** Stops listening for Node's prerequisite. Returns how many channels it was listening on: zero if this game wasn't waiting on Node. */
-	int32 StopListeningForPrerequisite(UQuestNodeBase* Node);
+	int32 StopListeningForPrerequisite(const UQuestNodeBase* Node);
 
 	/**
 	 * True while this game waits on Node's prerequisite before it starts Node. Reliable for content AND utility nodes: a Prerequisite
@@ -1197,27 +1200,27 @@ private:
 	 */
 	bool IsAwaitingPrerequisite(const UQuestNodeBase* Node) const;
 
-	void OnAwaitedFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestNodeBase* Node);
-	void OnAwaitedFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestNodeBase* Node);
-	void OnAwaitedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestNodeBase* Node);
-	void OnAwaitedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestNodeBase* Node);
+	void OnAwaitedFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, const UQuestNodeBase* Node);
+	void OnAwaitedFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, const UQuestNodeBase* Node);
+	void OnAwaitedResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, const UQuestNodeBase* Node);
+	void OnAwaitedEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, const UQuestNodeBase* Node);
 
 	/**
 	 * Listens for everything Checks reads, for as long as this manager lives, and has Rule check again in this game when any of it
 	 * changes. It hears a fact being removed as well as added. UQuestPrereqRuleNode::OnRegisteredWithManager asks for this.
 	 */
-	void ListenForRule(UQuestPrereqRuleNode* Rule, const FPrerequisiteExpression& Checks);
-	void OnRuleFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, UQuestPrereqRuleNode* Rule);
-	void OnRuleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, UQuestPrereqRuleNode* Rule);
-	void OnRuleResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, UQuestPrereqRuleNode* Rule);
-	void OnRuleEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, UQuestPrereqRuleNode* Rule);
+	void ListenForRule(const UQuestPrereqRuleNode* Rule, const FPrerequisiteExpression& Checks);
+	void OnRuleFactAdded(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, const UQuestPrereqRuleNode* Rule);
+	void OnRuleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, const UQuestPrereqRuleNode* Rule);
+	void OnRuleResolutionRecorded(FGameplayTag Channel, const FQuestResolutionRecordedEvent& Event, const UQuestPrereqRuleNode* Rule);
+	void OnRuleEntryRecorded(FGameplayTag Channel, const FQuestEntryRecordedEvent& Event, const UQuestPrereqRuleNode* Rule);
 
 	/**
 	 * Listens for GroupTag being triggered in this game, for as long as this manager lives, and passes each activation on to what
 	 * Listener leads to. UActivationGroupListenerNode::OnRegisteredWithManager asks for this.
 	 */
-	void ListenForActivationGroup(UActivationGroupListenerNode* Listener, FGameplayTag GroupTag);
-	void OnActivationGroupTriggered(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event, UActivationGroupListenerNode* Listener);
+	void ListenForActivationGroup(const UActivationGroupListenerNode* Listener, FGameplayTag GroupTag);
+	void OnActivationGroupTriggered(FGameplayTag Channel, const FQuestActivationGroupTriggeredEvent& Event, const UActivationGroupListenerNode* Listener);
 
 	/**
 	 * Listens to what Objective reports, which Step has just created in this game. Its completion goes to Step with this game's call.
@@ -1225,7 +1228,7 @@ private:
 	 * manager also answers the objective's progress gate. Nothing is stored for it: each binding lapses with this manager or with
 	 * Step. UQuestStep::InstantiateLiveObjective asks for this.
 	 */
-	void ListenToObjective(UQuestStep* Step, UQuestObjective* Objective);
+	void ListenToObjective(const UQuestStep* Step, UQuestObjective* Objective);
 
 	/** Stops listening to what Objective reports. Still answers its progress gate. UQuestStep::ReleaseLiveObjective asks for this. */
 	void StopListeningToObjective(UQuestObjective* Objective);
@@ -1302,7 +1305,7 @@ private:
 	void ActivateAndComplete(FGameplayTag QuestTag, const FQuestDeferredCompletion& Completion);
 
 	/** Completes a quest that just became active with the outcome stored for it, now or once nothing holds that back. */
-	void UseStoredOutcome(UQuestNodeBase* Node);
+	void UseStoredOutcome(const UQuestNodeBase* Node);
 
 	/** Puts one activation of a quest in its history. ENTRY RECORDED is the caller's to publish. */
 	void RecordArrival(const UQuestNodeBase& Node, const FQuestObjectiveRuntimeContext& Arrival, double EntryTime);
@@ -1360,7 +1363,7 @@ private:
 	 *
 	 * OriginatingEventID is the completion that led to the exit. A Quest that it reaches by two routes completes once.
 	 */
-	void FireWrapperBoundaryCompletion(UQuestNodeBase* WrapperNode, FGameplayTag WrapperTag, FGameplayTag OutcomeTag, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward);
+	void FireWrapperBoundaryCompletion(const UQuestNodeBase* WrapperNode, FGameplayTag WrapperTag, FGameplayTag OutcomeTag, const FOriginatingEventID& OriginatingEventID, const FQuestObjectiveActivationParams& InheritedForward);
 
 	/**
 	 * Completes a questline: adds to its history, writes its Completed fact, and grants its rewards. OutcomeTag is what the questline
@@ -1407,7 +1410,7 @@ private:
 	FQuestToDoNodeState DescribeNode(const UQuestNodeBase* Node) const;
 
 	/** Takes back what a save says about a node, and returns it. */
-	FQuestToDoNodeState TakeSavedState(UQuestNodeBase* Node);
+	FQuestToDoNodeState TakeSavedState(const UQuestNodeBase* Node);
 
 	/** Carries on with PendingToDo if nothing it needs is still to be restored. */
 	void CarryOnIfRestored();
@@ -1415,8 +1418,8 @@ private:
 	/** Finds the nodes that a saved item names. False if one of them isn't in the game any more. */
 	bool FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FName>& KeysByGuid) const;
 
-	void WakeRestored(UQuestNodeBase* Node, int32 Since);
-	void UseRestoredOutcome(UQuestNodeBase* Node, FGameplayTag QuestTag);
+	void WakeRestored(const UQuestNodeBase* Node, int32 Since);
+	void UseRestoredOutcome(const UQuestNodeBase* Node, FGameplayTag QuestTag);
 
 	/** Puts these on the list and does them, in order, before it returns. */
 	void WorkThrough(const TArray<FQuestToDo>& Items);
@@ -1463,11 +1466,11 @@ private:
 	 * Since is from when whatever the wire comes from began. If the run has ended since, only a node that FinishesAtOnce is activated.
 	 */
 	void FollowWire(const FQuestToDo& Item);
-	FQuestToDo MakeFollowWire(FName DestTagName, UQuestNodeBase* From, int32 Since, EQuestActivationProvenance Provenance) const;
+	FQuestToDo MakeFollowWire(FName DestTagName, const UQuestNodeBase* From, int32 Since, EQuestActivationProvenance Provenance) const;
 
 	/** Deactivates what a wire leads to, unless the run it belongs to has ended, which ended that too. */
 	void FollowDeactivation(const FQuestToDo& Item);
-	void MakeDeactivations(const TArray<FName>& TagNames, UQuestNodeBase* From, FGameplayTag FromTag, EDeactivationSource Source, int32 Since, TArray<FQuestToDo>& Out) const;
+	void MakeDeactivations(const TArray<FName>& TagNames, const UQuestNodeBase* From, FGameplayTag FromTag, EDeactivationSource Source, int32 Since, TArray<FQuestToDo>& Out) const;
 
 	/**
 	 * Completes every questline and every Quest whose exit one of a node's outputs is wired to, the questlines first. Completing Steps and
@@ -1476,7 +1479,7 @@ private:
 	 */
 	void ReachQuestlineExit(const FQuestToDo& Item);
 	void ReachQuestExit(const FQuestToDo& Item);
-	void MakeExits(UQuestNodeBase* From, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& EventID, const FQuestObjectiveActivationParams& Forward, TArray<FQuestToDo>& Out) const;
+	void MakeExits(const UQuestNodeBase* From, int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& EventID, const FQuestObjectiveActivationParams& Forward, TArray<FQuestToDo>& Out) const;
 
 	/** What a completion, a deactivation, or a Quest's start leads to. */
 	TArray<FQuestToDo> MakeCompletionFollowers(const FQuestToDo& Item) const;
@@ -1486,7 +1489,7 @@ private:
 	/** What an activation comes to: turned away, offered through a giver, or on to the node. */
 	EQuestActivationGuardDecision DecideActivation(const UQuestNodeBase& Node, FGameplayTag NodeTag, FGameplayTag IncomingOutcomeTag, bool bBypassGiverGate) const;
 	void ActOnActivation(const FQuestToDo& Item);
-	void RefuseActivation(UQuestNodeBase& Node, FGameplayTag NodeTag, FName NodeTagName, EQuestActivationBlocker Reason);
+	void RefuseActivation(const UQuestNodeBase& Node, FGameplayTag NodeTag, FName NodeTagName, EQuestActivationBlocker Reason);
 
 	/** For a quest with Resettable Replay on that has finished before: clears what its last run left, and everything inside it left. */
 	void ResetForReplay(const UQuestNodeBase& Node, FGameplayTag NodeTag, bool bBypassPrerequisites);

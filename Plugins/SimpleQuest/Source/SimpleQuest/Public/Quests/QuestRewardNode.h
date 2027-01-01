@@ -49,14 +49,44 @@ public:
 	 * the node map to resolve keys against, gathers the requested path's reward-node keys (plus the any-outcome bucket
 	 * when merging), resolves each to a UQuestRewardNode, and aggregates DescribeReward. Pure: no grant, no event.
 	 * PathIdentity NAME_None queries the any-outcome bucket; bIncludeAnyOutcome merges it into a named path.
+	 *
+	 * NodeMap is either of the two maps from node key to node: a questline asset's compiled nodes, or the manager's registered ones,
+	 * which it holds as const. They are different types, so this takes the map's type as a template parameter.
 	 */
+	template <typename TNodeMap>
 	static TArray<FQuestRewardPreview> ResolveAdvertisedFromManifest(
 		const TMap<FName, FQuestReachableRewards>& Manifest,
-		const TMap<FName, TObjectPtr<UQuestNodeBase>>& NodeMap,
+		const TNodeMap& NodeMap,
 		FName PathIdentity,
 		AActor* Viewer,
 		bool bIncludeAnyOutcome,
-		FGameplayTag ResolvingQuestTag);
+		FGameplayTag ResolvingQuestTag)
+	{
+		// The requested path's reward keys, plus the any-outcome (NAME_None) bucket when merging. AddUnique dedupes a key
+		// that sits in both buckets (a reward on Any Outcome AND the named path).
+		TArray<FName> RewardKeys;
+		if (const FQuestReachableRewards* PathBucket = Manifest.Find(PathIdentity))
+		{
+			RewardKeys = PathBucket->RewardNodeKeys;
+		}
+		if (!PathIdentity.IsNone() && bIncludeAnyOutcome)
+		{
+			if (const FQuestReachableRewards* AnyBucket = Manifest.Find(NAME_None))
+			{
+				for (const FName& Key : AnyBucket->RewardNodeKeys) RewardKeys.AddUnique(Key);
+			}
+		}
+
+		TArray<FQuestRewardPreview> Previews;
+		for (const FName& Key : RewardKeys)
+		{
+			if (const UQuestRewardNode* RewardNode = Cast<UQuestRewardNode>(NodeMap.FindRef(Key)))
+			{
+				Previews.Append(RewardNode->DescribeRewards(Viewer, ResolvingQuestTag));
+			}
+		}
+		return Previews;
+	}
 
 	/**
 	 * What one reward grants: asks it, applies its modifiers, and stamps where each grant came from (Instigator / Origin*, with the
@@ -69,6 +99,6 @@ protected:
 	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UQuestRewardBase>> Rewards;
 
-	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void DoWork(const FQuestNodeCall& Call, int32 Index) override;
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
+	virtual void DoWork(const FQuestNodeCall& Call, int32 Index) const override;
 };

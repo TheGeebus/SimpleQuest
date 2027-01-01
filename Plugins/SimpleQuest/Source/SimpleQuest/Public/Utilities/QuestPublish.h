@@ -91,9 +91,9 @@ namespace FQuestPublish
 
         if (FallbackTag.IsValid())
         {
-            if (const TObjectPtr<UQuestNodeBase>* InstancePtr = LoadedNodeInstances.Find(FallbackTag.GetTagName()))
+            if (const TObjectPtr<const UQuestNodeBase>* InstancePtr = LoadedNodeInstances.Find(FallbackTag.GetTagName()))
             {
-                if (UQuestNodeBase* Node = *InstancePtr)
+                if (const UQuestNodeBase* Node = *InstancePtr)
                 {
                     OnAllNodeTags(Signals, Node, Event);
                     return;

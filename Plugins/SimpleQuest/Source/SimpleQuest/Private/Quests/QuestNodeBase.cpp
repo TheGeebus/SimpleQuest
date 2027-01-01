@@ -10,7 +10,7 @@
 #include "Utilities/QuestLifecycleQuery.h"
 
 
-void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites)
+void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites) const
 {
     // The completion this activation came from goes on this game's record of the node, where a subclass that passes one completion on
     // once (UPrereqGateNode) reads it in ActivateInternal. The manager put what the node is activated with on the record before it
@@ -60,23 +60,23 @@ void UQuestNodeBase::Activate(const FQuestNodeCall& Call, FGameplayTag InContext
     if (!bSatisfied && Manager) Manager->HandleOnNodeActivationRefused(this, InContextualTag);
 }
 
-void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestNodeBase::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
     if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeStarted(this, InContextualTag);
 }
 
-void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestNodeBase::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
     // If it was still waiting on its prerequisite, it stops waiting.
     CancelDeferredActivation(Call);
 }
 
-void UQuestNodeBase::ForwardActivation(const FQuestNodeCall& Call)
+void UQuestNodeBase::ForwardActivation(const FQuestNodeCall& Call) const
 {
     if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeForwardActivated(this);
 }
 
-void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pieces)
+void UQuestNodeBase::WorkThenForward(const FQuestNodeCall& Call, const int32 Pieces) const
 {
     UQuestManagerSubsystem* Manager = Call.GetManager();
     if (!Manager)
@@ -106,7 +106,7 @@ int32 UQuestNodeBase::GetActingSince(const FQuestNodeCall& Call) const
     return Manager ? Manager->ReadRecord(*this).ActingSince : INDEX_NONE;
 }
 
-bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
+bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call) const
 {
     // Zero channels means the call's game wasn't waiting on this node.
     UQuestManagerSubsystem* Manager = Call.GetManager();
@@ -120,7 +120,7 @@ bool UQuestNodeBase::CancelDeferredActivation(const FQuestNodeCall& Call)
     return true;
 }
 
-void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
+void UQuestNodeBase::EndRun(const FQuestNodeCall& Call) const
 {
     CancelDeferredActivation(Call);
 
@@ -141,7 +141,7 @@ void UQuestNodeBase::EndRun(const FQuestNodeCall& Call)
     }
 }
 
-void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
     UQuestManagerSubsystem* Manager = Call.GetManager();
     if (!Manager) return;
@@ -156,7 +156,7 @@ void UQuestNodeBase::DeferActivation(const FQuestNodeCall& Call, FGameplayTag In
     Manager->ListenForPrerequisite(this, UseSymmetricPrereqSubscription());
 }
 
-void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call)
+void UQuestNodeBase::TryActivateDeferred(const FQuestNodeCall& Call) const
 {
     UWorldStateSubsystem* WorldState = Call.GetWorldState();
     UQuestStateSubsystem* StateSubsystem = Call.GetQuestState();

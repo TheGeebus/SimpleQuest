@@ -150,19 +150,20 @@ class UQuestStepGateTestUtility : public UQuestNodeBase
 public:
 	TFunction<void()> Work;
 
-	int32 TimesActivated = 0;
+	// What the tests read back is written from a const function, as every node function is.
+	mutable int32 TimesActivated = 0;
 
 	/** The quests its last activation came through, outermost first. Grant Rewards passes these on with every reward. */
-	TArray<FGameplayTag> LastOriginChain;
+	mutable TArray<FGameplayTag> LastOriginChain;
 
 	/** The custom tag that came with it, which a Step's objective can complete with. */
-	FGameplayTag LastCustomTag;
+	mutable FGameplayTag LastCustomTag;
 
 	/** Passes its activation on without being activated, as an Activation Group does when it opens. A test gets the call from the manager. */
-	void Open(const FQuestNodeCall& Call) { ForwardActivation(Call); }
+	void Open(const FQuestNodeCall& Call) const { ForwardActivation(Call); }
 
 protected:
-	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override
+	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override
 	{
 		++TimesActivated;
 		const FQuestObjectiveRuntimeContext Pending = GetPendingActivationContext(Call);
@@ -245,6 +246,14 @@ public:
 	TArray<FGameplayTag> HandsOut;
 
 protected:
+	/** Advertises what it hands out, one preview for each. */
+	virtual TArray<FQuestRewardPreview> DescribeReward_Implementation(AActor* Viewer) const override
+	{
+		TArray<FQuestRewardPreview> Previews;
+		for (const FGameplayTag& Kind : HandsOut) { Previews.AddDefaulted_GetRef().RewardType = Kind; }
+		return Previews;
+	}
+
 	virtual void TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming) override
 	{
 		++TimesGranted;

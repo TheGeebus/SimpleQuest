@@ -12,7 +12,7 @@
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 
-void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites)
+void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualTag, const bool bBypassPrerequisites) const
 {
 	// Whether this game offered the Step through a giver is on this game's record of it.
 	const UQuestManagerSubsystem* Manager = Call.GetManager();
@@ -27,7 +27,7 @@ void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualT
 	ActivateInternal(Call, InContextualTag);
 }
 
-void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	// What the manager stamped for this activation becomes what the Step was started with, on this game's record of the Step. Taken before
 	// the start is reported, because the manager's start record reads it, and because a subscriber to the Step's events can activate this
@@ -44,7 +44,7 @@ void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InCon
 	Super::ActivateInternal(Call, InContextualTag);
 }
 
-void UQuestStep::StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, const FGameplayTag InContextualTag)
+void UQuestStep::StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, const FGameplayTag InContextualTag) const
 {
 	// The authored half comes from this Step, and the caller's half goes in as it is. The objective composes the two however it wants (see
 	// UQuestObjective::OnObjectiveActivated), and can tell which values are authored and which the caller supplied.
@@ -62,7 +62,7 @@ FQuestObjectiveAuthoredConfig UQuestStep::BuildAuthoredConfig() const
 	return Authored;
 }
 
-void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag)
+void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag) const
 {
 	// The objective is kept on the record that the call's game has of this Step, so a Step that no game's quest manager runs gets none.
 	UQuestManagerSubsystem* Manager = Call.GetManager();
@@ -100,7 +100,7 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 	Objective->DispatchOnObjectiveActivated(Authored, Runtime, InContextualTag);
 }
 
-void UQuestStep::RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag)
+void UQuestStep::RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag) const
 {
 	// Rebuild the runtime context from the saved snapshot: the caller's incoming half, plus a Restored provenance stamp
 	// so the objective can suppress first-activation side effects. The authored half re-derives from this Step.
@@ -116,7 +116,7 @@ void UQuestStep::RestoreObjective(const FQuestNodeCall& Call, const FQuestObject
 	InstantiateLiveObjective(Call, BuildAuthoredConfig(), Runtime, InContextualTag);
 }
 
-void UQuestStep::InterruptObjective(const FQuestNodeCall& Call)
+void UQuestStep::InterruptObjective(const FQuestNodeCall& Call) const
 {
 	// The count and the objective are on the record that the call's game has of this Step.
 	UQuestManagerSubsystem* Manager = Call.GetManager();
@@ -145,7 +145,7 @@ void UQuestStep::InterruptObjective(const FQuestNodeCall& Call)
 	if (Manager->ReadRecord(*this).Objective == Objective) ReleaseLiveObjective(Call);
 }
 
-void UQuestStep::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestStep::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	InterruptObjective(Call);
 	if (UQuestManagerSubsystem* Manager = Call.GetManager())
@@ -157,7 +157,7 @@ void UQuestStep::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InC
 	Super::DeactivateInternal(Call, InContextualTag);
 }
 
-void UQuestStep::EndRun(const FQuestNodeCall& Call)
+void UQuestStep::EndRun(const FQuestNodeCall& Call) const
 {
 	// An objective this game still holds for the Step belongs to the run that is ending. A running one is interrupted, so an adapter
 	// that subscribed to game systems unsubscribes now, while those systems still exist. A completed one is only waiting for its
@@ -174,7 +174,7 @@ void UQuestStep::EndRun(const FQuestNodeCall& Call)
 	Super::EndRun(Call);
 }
 
-void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity)
+void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity) const
 {
 	// Which objective completed, what the Step was started with, and how many times it has been interrupted are all on the record that
 	// the call's game has of this Step. The record is read afresh after each hook: game code runs there, and can add records.
@@ -228,7 +228,7 @@ void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag Ou
 	Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
-void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, const FGameplayTag OutcomeTag, const FName PathIdentity)
+void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, const FGameplayTag OutcomeTag, const FName PathIdentity) const
 {
 	UQuestManagerSubsystem* Manager = Call.GetManager();
 	if (!Manager) return;
@@ -239,7 +239,7 @@ void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRunti
 	Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
-void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call)
+void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call) const
 {
 	UQuestManagerSubsystem* Manager = Call.GetManager();
 	UQuestObjective* Objective = Manager ? Manager->ReadRecord(*this).Objective.Get() : nullptr;
@@ -254,7 +254,7 @@ void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call)
 	Manager->RecordOf(*this).Objective = nullptr;
 }
 
-void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
+void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call) const
 {
 	const UQuestManagerSubsystem* Manager = Call.GetManager();
 	UQuestObjective* Objective = Manager ? Manager->ReadRecord(*this).Objective.Get() : nullptr;
@@ -275,11 +275,11 @@ void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
 	// guarantee. The timer is world-owned, so PIE teardown drops it for free; a paused game defers to the unpause.
 	//
 	// The timer takes the call along: it belongs to the call's world, so it never outlives the game the call names.
-	TWeakObjectPtr<UQuestStep> WeakStep(this);
+	TWeakObjectPtr<const UQuestStep> WeakStep(this);
 	TWeakObjectPtr<UQuestObjective> WeakObjective(Objective);
 	World->GetTimerManager().SetTimerForNextTick([WeakStep, WeakObjective, Call]()
 	{
-		UQuestStep* Step = WeakStep.Get();
+		const UQuestStep* Step = WeakStep.Get();
 		const UQuestManagerSubsystem* Manager = Call.GetManager();
 
 		// Release ONLY the objective that completed. A re-activation inside the same frame installs a replacement,

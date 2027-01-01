@@ -18,39 +18,6 @@ TArray<FQuestRewardPreview> UQuestRewardNode::DescribeRewards(AActor* Viewer, FG
 	return Previews;
 }
 
-TArray<FQuestRewardPreview> UQuestRewardNode::ResolveAdvertisedFromManifest(
-	const TMap<FName, FQuestReachableRewards>& Manifest,
-	const TMap<FName, TObjectPtr<UQuestNodeBase>>& NodeMap,
-	FName PathIdentity,
-	AActor* Viewer,
-	bool bIncludeAnyOutcome, FGameplayTag ResolvingQuestTag)
-{
-	// The requested path's reward keys, plus the any-outcome (NAME_None) bucket when merging. AddUnique dedupes a key
-	// that sits in both buckets (a reward on Any Outcome AND the named path).
-	TArray<FName> RewardKeys;
-	if (const FQuestReachableRewards* PathBucket = Manifest.Find(PathIdentity))
-	{
-		RewardKeys = PathBucket->RewardNodeKeys;
-	}
-	if (!PathIdentity.IsNone() && bIncludeAnyOutcome)
-	{
-		if (const FQuestReachableRewards* AnyBucket = Manifest.Find(NAME_None))
-		{
-			for (const FName& Key : AnyBucket->RewardNodeKeys) RewardKeys.AddUnique(Key);
-		}
-	}
-
-	TArray<FQuestRewardPreview> Previews;
-	for (const FName& Key : RewardKeys)
-	{
-		if (const UQuestRewardNode* RewardNode = Cast<UQuestRewardNode>(NodeMap.FindRef(Key)))
-		{
-			Previews.Append(RewardNode->DescribeRewards(Viewer, ResolvingQuestTag));
-		}
-	}
-	return Previews;
-}
-
 TArray<FQuestRewardContext> UQuestRewardNode::TakeGrants(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming)
 {
 	TArray<FQuestRewardContext> Grants;
@@ -82,12 +49,12 @@ TArray<FQuestRewardContext> UQuestRewardNode::TakeGrants(UQuestRewardBase* Rewar
 	return Grants;
 }
 
-void UQuestRewardNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
+void UQuestRewardNode::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const
 {
 	WorkThenForward(Call, Rewards.Num());
 }
 
-void UQuestRewardNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
+void UQuestRewardNode::DoWork(const FQuestNodeCall& Call, const int32 Index) const
 {
 	UQuestManagerSubsystem* Manager = Call.GetManager();
 	if (!Manager) return;

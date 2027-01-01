@@ -66,7 +66,7 @@ struct SIMPLEQUEST_API FQuestToDo
 	GENERATED_BODY()
 
 	FQuestToDo() = default;
-	FQuestToDo(const EQuestToDoKind InKind, UQuestNodeBase* InNode, const int32 InSince) : Kind(InKind), Since(InSince), Node(InNode) {}
+	FQuestToDo(const EQuestToDoKind InKind, const UQuestNodeBase* InNode, const int32 InSince) : Kind(InKind), Since(InSince), Node(InNode) {}
 
 	UPROPERTY(SaveGame)
 	EQuestToDoKind Kind = EQuestToDoKind::None;
@@ -81,14 +81,14 @@ struct SIMPLEQUEST_API FQuestToDo
 
 	/** The node this is about. A save names it by its QuestContentGuid. Null for a questline that was started on its own. */
 	UPROPERTY(Transient)
-	TObjectPtr<UQuestNodeBase> Node;
+	TObjectPtr<const UQuestNodeBase> Node;
 
 	UPROPERTY(SaveGame)
 	FGuid NodeGuid;
 
 	/** For what a wire or an exit leads to: the node it comes from. */
 	UPROPERTY(Transient)
-	TObjectPtr<UQuestNodeBase> From;
+	TObjectPtr<const UQuestNodeBase> From;
 
 	UPROPERTY(SaveGame)
 	FGuid FromGuid;

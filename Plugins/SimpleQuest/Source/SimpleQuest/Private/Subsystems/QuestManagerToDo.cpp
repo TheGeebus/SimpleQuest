@@ -167,7 +167,7 @@ bool UQuestManagerSubsystem::DoStage(const FQuestToDo& Item)
 		}
 		break;
 	case EQuestToDoKind::FinishObjective:
-		if (UQuestStep* Step = Cast<UQuestStep>(Item.Node))
+		if (const UQuestStep* Step = Cast<UQuestStep>(Item.Node))
 		{
 			Step->FinishAs(MakeNodeCall(), Item.Context, Item.Payload.CompletionTrigger, Item.Completion.CallerParams, Item.Completion.OutcomeTag, Item.Completion.PathIdentity);
 		}
@@ -184,7 +184,7 @@ bool UQuestManagerSubsystem::DoStage(const FQuestToDo& Item)
  * What wires and exits lead to
  *----------------------------------------------------------------------------------------------------------------*/
 
-FQuestToDo UQuestManagerSubsystem::MakeFollowWire(const FName DestTagName, UQuestNodeBase* From, const int32 Since, const EQuestActivationProvenance Provenance) const
+FQuestToDo UQuestManagerSubsystem::MakeFollowWire(const FName DestTagName, const UQuestNodeBase* From, const int32 Since, const EQuestActivationProvenance Provenance) const
 {
 	FQuestToDo Item(EQuestToDoKind::FollowWire, LoadedNodeInstances.FindRef(DestTagName), Since);
 	Item.NodeTagName = DestTagName;
@@ -195,7 +195,7 @@ FQuestToDo UQuestManagerSubsystem::MakeFollowWire(const FName DestTagName, UQues
 
 void UQuestManagerSubsystem::FollowWire(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Dest = Item.Node;
+	const UQuestNodeBase* Dest = Item.Node;
 	const FName DestTagName = Item.NodeTagName;
 	const FQuestObjectiveRuntimeContext& Context = Item.Context;
 	if (!Dest)
@@ -223,7 +223,7 @@ void UQuestManagerSubsystem::FollowWire(const FQuestToDo& Item)
 	ActivateNodeByTag(DestTagName, Context.Provenance, Context.IncomingOutcomeTag, Item.SourceTagName, Item.bBypassGiverGate, Item.bBypassPrerequisites);
 }
 
-void UQuestManagerSubsystem::MakeDeactivations(const TArray<FName>& TagNames, UQuestNodeBase* From, const FGameplayTag FromTag, const EDeactivationSource Source, const int32 Since, TArray<FQuestToDo>& Out) const
+void UQuestManagerSubsystem::MakeDeactivations(const TArray<FName>& TagNames, const UQuestNodeBase* From, const FGameplayTag FromTag, const EDeactivationSource Source, const int32 Since, TArray<FQuestToDo>& Out) const
 {
 	for (const FName& TagName : TagNames)
 	{
@@ -252,7 +252,7 @@ void UQuestManagerSubsystem::FollowDeactivation(const FQuestToDo& Item)
 	SetQuestDeactivated(Item.Tag, Item.DeactivationSource);
 }
 
-void UQuestManagerSubsystem::MakeExits(UQuestNodeBase* From, const int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& EventID, const FQuestObjectiveActivationParams& Forward, TArray<FQuestToDo>& Out) const
+void UQuestManagerSubsystem::MakeExits(const UQuestNodeBase* From, const int32 Since, const TArray<FQuestGraphResolution>& Questlines, const TArray<FQuestBoundaryCompletion>& Quests, const FOriginatingEventID& EventID, const FQuestObjectiveActivationParams& Forward, TArray<FQuestToDo>& Out) const
 {
 	for (const FQuestGraphResolution& Exit : Questlines)
 	{
@@ -265,7 +265,7 @@ void UQuestManagerSubsystem::MakeExits(UQuestNodeBase* From, const int32 Since, 
 		// The Linked Questline that places it, which completes with it.
 		for (const FQuestBoundaryCompletion& Quest : Quests)
 		{
-			UQuestNodeBase* QuestNode = LoadedNodeInstances.FindRef(Quest.WrapperTagName);
+			const UQuestNodeBase* QuestNode = LoadedNodeInstances.FindRef(Quest.WrapperTagName);
 			if (QuestNode && QuestNode->GetLinkedInnerIdentityTag() == Exit.GraphTag) Item.Node = QuestNode;
 		}
 	}
@@ -304,7 +304,7 @@ void UQuestManagerSubsystem::ReachQuestExit(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoComplete(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;   // null when nothing with this tag is loaded
+	const UQuestNodeBase* Node = Item.Node;   // null when nothing with this tag is loaded
 	const FQuestDeferredCompletion& Completion = Item.Completion;
 	const FQuestObjectiveTriggerContext& Trigger = Item.Payload.CompletionTrigger;
 	if (!Node && Item.Stage > 2) return false;   // the rest is about the node
@@ -368,7 +368,7 @@ bool UQuestManagerSubsystem::DoComplete(const FQuestToDo& Item)
 
 TArray<FQuestToDo> UQuestManagerSubsystem::MakeCompletionFollowers(const FQuestToDo& Item) const
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 	const FQuestObjectiveActivationParams& Forward = Item.Completion.CallerParams;
 	TArray<FQuestToDo> Followers;
 
@@ -519,7 +519,7 @@ bool UQuestManagerSubsystem::DoCompleteQuestline(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoCompleteNow(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 	const FQuestDeferredCompletion& Completion = Item.Completion;
 
 	switch (Item.Stage)
@@ -546,8 +546,8 @@ bool UQuestManagerSubsystem::DoCompleteNow(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoCompleteFromOutside(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
-	UQuestStep* Step = Cast<UQuestStep>(Node);
+	const UQuestNodeBase* Node = Item.Node;
+	const UQuestStep* Step = Cast<UQuestStep>(Node);
 
 	switch (Item.Stage)
 	{
@@ -648,7 +648,7 @@ bool UQuestManagerSubsystem::DoTellGranted(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoUtilityWork(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 	if (!Node || Item.Stage > Item.Count) return false;
 
 	// Something a piece of its work leads to can activate the node again, so each piece gets what this activation came with.
@@ -665,7 +665,7 @@ bool UQuestManagerSubsystem::DoUtilityWork(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 	const FScopedQuestNodeActing Acting(*this, *Node, Item.Since);
 
 	switch (Item.Stage)
@@ -695,7 +695,7 @@ bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoOffer(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 
 	switch (Item.Stage)
 	{
@@ -775,8 +775,8 @@ bool UQuestManagerSubsystem::CompletesAtOnce(const FGameplayTag QuestTag) const
 
 bool UQuestManagerSubsystem::DoStart(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
-	UQuestStep* Step = Cast<UQuestStep>(Node);
+	const UQuestNodeBase* Node = Item.Node;
+	const UQuestStep* Step = Cast<UQuestStep>(Node);
 
 	// *** A START CAN BE CALLED OFF. *** Each event below runs its subscribers on the spot, and one of them can end this node, or end it and
 	// start it again. This start goes no further then: STARTED doesn't go out, and a Step gets no objective. It is in the quest's history
@@ -1042,7 +1042,7 @@ bool UQuestManagerSubsystem::DoStartQuestline(const FQuestToDo& Item)
 
 bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 {
-	UQuestNodeBase* Node = Item.Node;
+	const UQuestNodeBase* Node = Item.Node;
 	const bool bIsRunEnding = Item.DeactivationSource == EDeactivationSource::RunEnded;
 
 	switch (Item.Stage)
@@ -1069,7 +1069,7 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 		// just as a running one does.
 		DropDeferredCompletion(Item.Tag);
 		StoredOutcomes.Remove(Item.Tag);   // its activation was about to use this
-		if (UQuestStep* Step = Cast<UQuestStep>(Node)) DeriveAllAncestorContainersForStep(Step);
+		if (const UQuestStep* Step = Cast<UQuestStep>(Node)) DeriveAllAncestorContainersForStep(Step);
 
 		if (!Item.bSaysNothing) AddStateFactAcrossPerspectives(Item.Tag, EQuestStateLeaf::Deactivated);
 		UnfinishedRuns.Remove(Item.Tag);
@@ -1107,7 +1107,7 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 
 TArray<FQuestToDo> UQuestManagerSubsystem::MakeDeactivationFollowers(const FGameplayTag QuestTag, const EDeactivationSource Source, const int32 Since, const bool bWasActive) const
 {
-	UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+	const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
 
 	// A questline that was started on its own has no node. What its Start node's Deactivated output is wired to is on the asset.
 	const UQuestlineGraph* Graph = Node ? nullptr : LiveGraphsByIdentity.FindRef(QuestTag).Get();
@@ -1215,7 +1215,7 @@ bool UQuestManagerSubsystem::DoUnblock(const FQuestToDo& Item)
 			return true;
 		}
 		// A Quest whose prerequisites were met while it was Blocked starts now.
-		UQuestNodeBase* Node = LoadedNodeInstances.FindRef(Target.GetTagName());
+		const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(Target.GetTagName());
 		if (Node && IsAwaitingPrerequisite(Node)) Node->TryActivateDeferred(MakeNodeCall());
 		return true;
 	}
@@ -1343,7 +1343,7 @@ void UQuestManagerSubsystem::CaptureToDo(FQuestToDoList& Out) const
 	for (const FSoftObjectPath& Path : PendingToDo.Graphs) Out.Graphs.AddUnique(Path);
 
 	TSet<const UQuestNodeBase*> Seen;
-	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : LoadedNodeInstances)
+	for (const TPair<FName, TObjectPtr<const UQuestNodeBase>>& Pair : LoadedNodeInstances)
 	{
 		const UQuestNodeBase* Node = Pair.Value;
 		bool bSeen = false;
@@ -1419,7 +1419,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	return State;
 }
 
-FQuestToDoNodeState UQuestManagerSubsystem::TakeSavedState(UQuestNodeBase* Node)
+FQuestToDoNodeState UQuestManagerSubsystem::TakeSavedState(const UQuestNodeBase* Node)
 {
 	FQuestToDoNodeState State;
 	if (!PendingToDo.Nodes.RemoveAndCopyValue(Node->GetQuestGuid(), State)) return State;
@@ -1442,7 +1442,7 @@ void UQuestManagerSubsystem::CarryOnIfRestored()
 	if (!GraphsBeingRestored.IsEmpty() || (!PendingRestoreGraphs.IsEmpty() && !PendingToDo.Graphs.IsEmpty())) return;
 
 	TMap<FGuid, FName> KeysByGuid;
-	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : LoadedNodeInstances)
+	for (const TPair<FName, TObjectPtr<const UQuestNodeBase>>& Pair : LoadedNodeInstances)
 	{
 		if (!Pair.Value) continue;
 		const FGameplayTag Tag = Pair.Value->GetContextualTag();
@@ -1467,7 +1467,7 @@ void UQuestManagerSubsystem::CarryOnIfRestored()
 
 bool UQuestManagerSubsystem::FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FName>& KeysByGuid) const
 {
-	const auto Find = [&](const FGuid& Guid, TObjectPtr<UQuestNodeBase>& Node) -> FName
+	const auto Find = [&](const FGuid& Guid, TObjectPtr<const UQuestNodeBase>& Node) -> FName
 	{
 		const FName Key = Guid.IsValid() ? KeysByGuid.FindRef(Guid) : FName();
 		if (!Node && !Key.IsNone()) Node = LoadedNodeInstances.FindRef(Key);
@@ -1484,7 +1484,7 @@ bool UQuestManagerSubsystem::FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FNa
 	return true;
 }
 
-void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Since)
+void UQuestManagerSubsystem::WakeRestored(const UQuestNodeBase* Node, const int32 Since)
 {
 	const FGameplayTag Tag = Node->GetContextualTag();
 	if (!IsAwaitingPrerequisite(Node))
@@ -1506,7 +1506,7 @@ void UQuestManagerSubsystem::WakeRestored(UQuestNodeBase* Node, const int32 Sinc
 	if (!bUnblockedLater) Node->TryActivateDeferred(MakeNodeCall());
 }
 
-void UQuestManagerSubsystem::UseRestoredOutcome(UQuestNodeBase* Node, const FGameplayTag QuestTag)
+void UQuestManagerSubsystem::UseRestoredOutcome(const UQuestNodeBase* Node, const FGameplayTag QuestTag)
 {
 	FQuestDeferredCompletion Completion;
 	if (!StoredOutcomes.RemoveAndCopyValue(QuestTag, Completion)) return;
@@ -1520,6 +1520,6 @@ void UQuestManagerSubsystem::UseRestoredOutcome(UQuestNodeBase* Node, const FGam
 	}
 
 	DeferChainToNextNodes(QuestTag, Completion);
-	if (UQuestStep* Step = Cast<UQuestStep>(Node)) Step->InterruptObjective(MakeNodeCall());   // an older save doesn't say that the objective had finished
+	if (const UQuestStep* Step = Cast<UQuestStep>(Node)) Step->InterruptObjective(MakeNodeCall());   // an older save doesn't say that the objective had finished
 	if (!bUnblockedLater) TryFireDeferredCompletion(QuestTag);
 }

@@ -752,7 +752,10 @@ bool UQuestManagerSubsystem::DoGive(const FQuestToDo& Item)
 	case 1:
 		RecordOf(*Item.Node).Pending = Item.Context;
 		if (AActor* Giver = Item.Giver.Get()) RecentGiverActors.Add(Item.Node->GetContextualTag(), Giver);
-		ActivateNodeByTag(Item.Tag.GetTagName(), EQuestActivationProvenance::GiverGate, FGameplayTag(), NAME_None, true);
+
+		// The give starts the node by the outcome that reached it when it was offered. A Quest starts the entry wired to that outcome,
+		// and the node's history says which outcome it started by, as they would with no giver.
+		ActivateNodeByTag(Item.Tag.GetTagName(), EQuestActivationProvenance::GiverGate, Item.Context.IncomingOutcomeTag, NAME_None, true);
 		return true;
 
 	default:

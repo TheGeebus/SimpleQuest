@@ -1048,6 +1048,16 @@ event pins had fired since 0.8.1.
   the Quest did not complete and the gate did not pass its activation on.
   Each game keeps its own now.
 
+- **A Quest that waits for its giver starts the entry wired to the outcome
+  that reached it.** A Quest's Entry node has an output for each outcome
+  that can reach the Quest, and a Quest with a giver is offered first and
+  starts when it is given. The give started it with no outcome. So an entry
+  wired to one outcome never started, only an entry wired for any outcome
+  did, and the Quest's history said that no outcome had reached it. A Step
+  that waits for its giver lost the outcome the same way in its history.
+  The give now starts the node by the outcome it was offered with, also
+  when a save is loaded between the offer and the give.
+
 - **When two games in one process run the same questline, a node that waits
   in both keeps what each game activated it with.** A node that waits on its
   prerequisites or on its giver keeps what activated it until it starts.

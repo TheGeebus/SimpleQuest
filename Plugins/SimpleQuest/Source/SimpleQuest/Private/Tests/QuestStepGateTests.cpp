@@ -9276,5 +9276,121 @@ bool FQuestNodeCall_ANodeIsActingOnlyWhileItIsCalled::RunTest(const FString& Par
 	return true;
 }
 
+/**
+ * A Quest that is given starts the entry wired to the outcome that reached it, as one with no giver does. A Quest's Entry node has an
+ * output for each outcome that can reach the Quest, and a Quest with a giver waits to be given before it starts anything. The give
+ * used to start the Quest with no outcome, so an entry wired to one outcome never started.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AGivenQuestStartsTheEntryForItsOutcome,
+	"SimpleQuest.StepGate.AQuestThatIsGivenStartsTheEntryWiredToTheOutcomeThatReachedIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_AGivenQuestStartsTheEntryForItsOutcome::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const bool bDone : { true, false })
+	{
+		for (const bool bHasGiver : { false, true })
+		{
+			const FString Case = FString(bDone ? TEXT("Source completes with Done, ") : TEXT("Source completes with its other outcome, "))
+				+ (bHasGiver ? TEXT("Chapter has a giver: ") : TEXT("Chapter has no giver: "));
+			FChapterFixture F;
+			if (!F.Build(*this)) return false;
+			const FGameplayTag Outcome = bDone ? TAG_StepGate_Done : TAG_StepGate_Other;   // the fixture's tags exist once it is built
+			FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+			FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+			FAccess::WireOutcome(F.Source, TAG_StepGate_Other, TAG_StepGate_Chapter);
+			FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Source, TAG_StepGate_Done, TAG_StepGate_Inner);
+			FAccess::AddEntryFrom(F.Chapter, TAG_StepGate_Source, TAG_StepGate_Other, TAG_StepGate_Deep);
+			F.Register();
+			if (bHasGiver) F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Chapter));
+			if (!F.StartLive(*this, F.Source)) return false;
+			UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Source);
+			if (!TestNotNull(*(Case + TEXT("the objective Source runs")), Objective)) return false;
+			Objective->CompleteNow(Outcome);
+			if (bHasGiver)
+			{
+				if (!TestTrue(*(Case + TEXT("Chapter waits for its giver")), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+				TestFalse(*(Case + TEXT("a Step in Chapter is Live while Chapter waits for its giver")),
+					F.IsLive(TAG_StepGate_Inner) || F.IsLive(TAG_StepGate_Deep));
+				F.Give(TAG_StepGate_Chapter);
+			}
+			if (!TestTrue(*(Case + TEXT("Chapter started")), F.IsStarted(TAG_StepGate_Chapter))) return false;
+			TestEqual(*(Case + TEXT("Inner, wired to Chapter's entry for Source's Done, is Live")), F.IsLive(TAG_StepGate_Inner), bDone);
+			TestEqual(*(Case + TEXT("Deep, wired to Chapter's entry for Source's other outcome, is Live")), F.IsLive(TAG_StepGate_Deep), !bDone);
+			TestTrue(*(Case + TEXT("Chapter's history says which of Source's outcomes it started by")),
+				F.QuestState->GetLatestEntry(TAG_StepGate_Chapter).IncomingOutcomeTag == Outcome);
+		}
+	}
+	return true;
+}
+
+/**
+ * The same, with a save loaded between the offer and the give. The save keeps what an offered Quest was activated with, the outcome
+ * included, so the give in the game that loaded it starts the same entry.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AQuestGivenAfterALoadStartsTheEntryForItsOutcome,
+	"SimpleQuest.StepGate.AQuestGivenOnceASaveIsLoadedStartsTheEntryWiredToTheOutcomeThatReachedIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_AQuestGivenAfterALoadStartsTheEntryForItsOutcome::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture Saving;
+	FChapterFixture Loading;
+	if (!Saving.Build(*this) || !Loading.Build(*this)) return false;
+	FAccess::SetAuthoredId(Saving.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+	FAccess::WireOutcome(Saving.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	FAccess::AddEntryFrom(Saving.Chapter, TAG_StepGate_Source, TAG_StepGate_Done, TAG_StepGate_Inner);
+	Loading.Graph = Saving.Graph;
+	Saving.Register();
+	Saving.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Chapter));
+	if (!Saving.StartLive(*this, Saving.Source) || !Saving.CompleteObjective(*this, Saving.Source)) return false;
+	if (!TestTrue(TEXT("Chapter waits for its giver in the game that makes the save"), Saving.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+
+	const FSimpleQuestSaveSnapshot Save = USimpleQuestBlueprintLibrary::CaptureQuestState(Saving.World.GetTestWorld());
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(Loading.World.GetTestWorld(), Save, false);
+	Loading.Restore();
+	if (!TestTrue(TEXT("Chapter waits for its giver in the game that loaded the save"), Loading.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+
+	Loading.Give(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter started in the game that loaded the save, once it was given"), Loading.IsStarted(TAG_StepGate_Chapter))) return false;
+	TestTrue(TEXT("Inner, wired to Chapter's entry for Source's Done, is Live in the game that loaded the save"), Loading.IsLive(TAG_StepGate_Inner));
+	return true;
+}
+
+/**
+ * A Step that is given has in its history the outcome that reached it, as one with no giver does. The give used to start the Step with
+ * no outcome, so its history and its objective were told that no outcome had reached it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AGivenStepKeepsTheOutcomeThatReachedIt,
+	"SimpleQuest.StepGate.AStepThatIsGivenHasInItsHistoryTheOutcomeThatReachedIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_AGivenStepKeepsTheOutcomeThatReachedIt::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const bool bHasGiver : { false, true })
+	{
+		const FString Case = bHasGiver ? TEXT("Gated has a giver: ") : TEXT("Gated has no giver: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());   // a completion with no authored Step behind it has no identity
+		FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Gated);
+		F.Register();
+		if (bHasGiver) F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+		if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
+		if (bHasGiver)
+		{
+			if (!TestTrue(*(Case + TEXT("Gated waits for its giver")), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+			F.Give(TAG_StepGate_Gated);
+		}
+		if (!TestTrue(*(Case + TEXT("Gated is Live")), F.IsLive(TAG_StepGate_Gated))) return false;
+		TestTrue(*(Case + TEXT("Gated's history says Source's Done is the outcome it started by")),
+			F.QuestState->GetLatestEntry(TAG_StepGate_Gated).IncomingOutcomeTag == TAG_StepGate_Done);
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

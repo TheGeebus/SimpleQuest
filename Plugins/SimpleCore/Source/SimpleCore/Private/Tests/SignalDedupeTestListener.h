@@ -82,6 +82,28 @@ public:
 	/** For SubscribeToFactRemoved. */
 	void HandleFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event) { RecordRemoved(Event.StateTag); }
 
+	/**
+	 * For the forms that take a bound value. The listener stands for an object that watches facts for many rows it keeps as
+	 * data. A row here is a number.
+	 */
+	void HandleRowFact(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, int32 Row)
+	{
+		RowsTold.Add(Row);
+		RowFacts.Add(Event.StateTag);
+		RowChannels.Add(Channel);
+		if (Event.bCatchUp) { ++RowCatchUps; }
+		if (OnRowTold) { OnRowTold(Row, Event.StateTag); }
+	}
+
+	/** By const reference, the other way a handler may take its bound value. */
+	void HandleGuidFact(FGameplayTag Channel, const FWorldStateFactAddedEvent& Event, const FGuid& Row) { GuidsTold.Add(Row); }
+
+	void HandleRowFactRemoved(FGameplayTag Channel, const FWorldStateFactRemovedEvent& Event, int32 Row)
+	{
+		RowsToldRemoved.Add(Row);
+		RowFactsRemoved.Add(Event.StateTag);
+	}
+
 	/** For the Observer component's On Fact Added, and for Blueprint's Subscribe To Fact Added, which binds by name. */
 	UFUNCTION()
 	void HandleObservedFact(FGameplayTag FactTag, bool bCatchUp) { Record(FactTag, bCatchUp); }
@@ -95,10 +117,34 @@ public:
 		return Told.FilterByPredicate([&FactTag](const FGameplayTag& Tag) { return Tag == FactTag; }).Num();
 	}
 
+	/** How many times HandleRowFact was called for Row about FactTag. */
+	int32 TimesRowTold(const int32 Row, const FGameplayTag& FactTag) const { return CountPairs(RowsTold, RowFacts, Row, FactTag); }
+
+	/** How many times HandleRowFactRemoved was called for Row about FactTag. */
+	int32 TimesRowToldRemoved(const int32 Row, const FGameplayTag& FactTag) const
+	{
+		return CountPairs(RowsToldRemoved, RowFactsRemoved, Row, FactTag);
+	}
+
 	TArray<FGameplayTag> Told;
 	TArray<FGameplayTag> ToldRemoved;
 	int32 CatchUps = 0;
 	int32 CallsToo = 0;
+
+	/** Every call to HandleRowFact, in order: the row, the fact, and the tag the handler was handed. */
+	TArray<int32> RowsTold;
+	TArray<FGameplayTag> RowFacts;
+	TArray<FGameplayTag> RowChannels;
+	int32 RowCatchUps = 0;
+
+	/** Every call to HandleRowFactRemoved, in order: the row and the fact. */
+	TArray<int32> RowsToldRemoved;
+	TArray<FGameplayTag> RowFactsRemoved;
+
+	TArray<FGuid> GuidsTold;
+
+	/** Runs inside HandleRowFact, for a row that ends its own subscription while it is being caught up. */
+	TFunction<void(int32, FGameplayTag)> OnRowTold;
 
 	/** Runs inside each delivery, for a handler that changes something while it is being caught up. */
 	TFunction<void(FGameplayTag)> OnTold;
@@ -107,6 +153,16 @@ public:
 	TFunction<void(FGameplayTag)> OnToldRemoved;
 
 private:
+	static int32 CountPairs(const TArray<int32>& Rows, const TArray<FGameplayTag>& Facts, const int32 Row, const FGameplayTag& FactTag)
+	{
+		int32 Count = 0;
+		for (int32 Index = 0; Index < Rows.Num(); ++Index)
+		{
+			if (Rows[Index] == Row && Facts[Index] == FactTag) { ++Count; }
+		}
+		return Count;
+	}
+
 	void Record(const FGameplayTag& FactTag, const bool bCatchUp)
 	{
 		Told.Add(FactTag);

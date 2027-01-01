@@ -200,6 +200,28 @@ public:
         FDelegateHandle* OutHandle = nullptr);
     
     /**
+     * SubscribeToFactAdded with a bound value: one extra value, given here, that is handed back to Function as its third
+     * argument on every delivery, catch-up and live alike. It is for an object that watches facts on behalf of many things it
+     * keeps as data, such as rows in a table or records in a store. Subscribe once per thing and bind the thing's key, and each
+     * delivery says which thing it is for.
+     *
+     * *** EACH BOUND VALUE IS ITS OWN HANDLER, AND IS CAUGHT UP ON ITS OWN. *** Subscribing a second value tells that value
+     * every matching fact that is already true, whatever the first was told. Several subscriptions with the same value are
+     * still told once about each fact.
+     *
+     * The kinds of value that can be bound, and what is done with one, are as for the form of USignalSubsystem::SubscribeMessage
+     * that takes a bound value. Everything else is as for SubscribeToFactAdded without one.
+     */
+    template<typename ListenerType, typename BoundType>
+    FDelegateHandle SubscribeToFactAdded(
+        FGameplayTag Channel,
+        ListenerType* Listener,
+        void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&, BoundType),
+        TIdentity_T<BoundType> BoundValue,
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe,
+        FDelegateHandle* OutHandle = nullptr);
+
+    /**
      * SubscribeToFactAdded for a Blueprint event, with the same catch-up. The event is handed the fact's tag and whether
      * this is a catch-up. Blueprint reaches this via USimpleCoreBlueprintLibrary::SubscribeToFactAdded. Prefer the
      * templated form in C++.
@@ -233,6 +255,19 @@ public:
         FGameplayTag Channel,
         ListenerType* Listener,
         void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactRemovedEvent&),
+        ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
+
+    /**
+     * SubscribeToFactRemoved with a bound value, which is handed back to Function as its third argument on every delivery.
+     * Each bound value is its own handler, as in the form of SubscribeToFactAdded that takes one, and there is no catch-up
+     * here either.
+     */
+    template<typename ListenerType, typename BoundType>
+    FDelegateHandle SubscribeToFactRemoved(
+        FGameplayTag Channel,
+        ListenerType* Listener,
+        void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactRemovedEvent&, BoundType),
+        TIdentity_T<BoundType> BoundValue,
         ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe);
 
     /**
@@ -427,5 +462,46 @@ FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemoved(
     // With no replay this is a plain subscribe, and it exists anyway: without it, anyone who found the Added
     // variant first would read the gap as "removal is not observable" and go looking in the bus instead.
     return Signals->SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Listener, Function, Routing);
+}
+
+template<typename ListenerType, typename BoundType>
+FDelegateHandle UWorldStateSubsystem::SubscribeToFactAdded(
+    const FGameplayTag Channel,
+    ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactAddedEvent&, BoundType),
+    TIdentity_T<BoundType> BoundValue,
+    const ESignalRoutingMode Routing,
+    FDelegateHandle* OutHandle)
+{
+    if (!Listener || !Function) return FDelegateHandle();
+
+    // One copy, for the catch-up below. The bus takes its own for the live subscription. The handler's identity counts the
+    // value in, which is what has each bound value caught up on its own.
+    const std::decay_t<BoundType> KeptValue = BoundValue;
+
+    return SubscribeWithCatchUp(Channel, Routing, Listener, USignalSubsystem::MakeBoundHandlerKey(Listener, Function, KeptValue),
+        [&](USignalSubsystem& Signals)
+        {
+            return Signals.SubscribeMessage<FWorldStateFactAddedEvent>(Channel, Listener, Function, KeptValue, Routing);
+        },
+        [&](const FGameplayTag FactTag)
+        {
+            (Listener->*Function)(FactTag, FWorldStateFactAddedEvent(FactTag, true), KeptValue);
+        },
+        OutHandle);
+}
+
+template<typename ListenerType, typename BoundType>
+FDelegateHandle UWorldStateSubsystem::SubscribeToFactRemoved(
+    const FGameplayTag Channel,
+    ListenerType* Listener,
+    void(ListenerType::* Function)(FGameplayTag, const FWorldStateFactRemovedEvent&, BoundType),
+    TIdentity_T<BoundType> BoundValue,
+    const ESignalRoutingMode Routing)
+{
+    USignalSubsystem* Signals = GetSignalSubsystem();
+    if (!Signals || !Listener || !Channel.IsValid() || !Function) return FDelegateHandle();
+
+    return Signals->SubscribeMessage<FWorldStateFactRemovedEvent>(Channel, Listener, Function, BoundValue, Routing);
 }
 

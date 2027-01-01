@@ -169,7 +169,7 @@ Each bound value is its own handler. A signal calls the function once for each v
 - **The routing mode still goes last,** after the bound value.
 - **To stop listening for one row,** keep the handles its subscriptions returned and pass each to `UnsubscribeMessage`. **Unsubscribe Listener** and **Unsubscribe From Channel** go by the object, so they remove every row's subscriptions.
 
-`SubscribeRawMessage` and the Blueprint nodes have no such form.
+`SubscribeToFactAdded` and `SubscribeToFactRemoved` take a bound value the same way, and each bound value is [caught up](WorldState.md#catching-up) on its own. `SubscribeRawMessage` and the Blueprint nodes have no such form.
 
 ---
 

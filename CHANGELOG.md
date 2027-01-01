@@ -203,8 +203,10 @@ event pins had fired since 0.8.1.
   reaches. A function subscribed without one is still called once per publish,
   however many of its subscriptions the publish reaches. The value can be a
   pointer, an integer, an enum, an `FGuid`, an `FName`, or an `FGameplayTag`,
-  and anything else fails to compile. `SubscribeRawMessage` and the fact
-  subscriptions have no such form. C++ only.
+  and anything else fails to compile. `SubscribeToFactAdded` and
+  `SubscribeToFactRemoved` have the same form, and each bound value is caught
+  up on its own on the facts that are already true. `SubscribeRawMessage` has
+  no such form. C++ only.
 
 ### Changed
 

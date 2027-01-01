@@ -1330,5 +1330,251 @@ bool FSimpleCoreNodes_SayWhenThereIsNoGame::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+// -------------------------------------------------------------------------------------------------
+// The forms of SubscribeToFactAdded and SubscribeToFactRemoved that take a bound value. One object watches
+// facts for many rows it keeps as data, subscribes once per row, and each delivery says which row it is for.
+// A row is its own handler: it is caught up on its own, told once however many of its subscriptions match,
+// and ended on its own.
+// -------------------------------------------------------------------------------------------------
+namespace
+{
+	using FRowFactAddedHandler = void(UFactCatchUpTestListener::*)(FGameplayTag, const FWorldStateFactAddedEvent&, int32);
+	using FRowFactRemovedHandler = void(UFactCatchUpTestListener::*)(FGameplayTag, const FWorldStateFactRemovedEvent&, int32);
+
+	/** Subscribes the fixture's listener to a fact becoming true, for one row. */
+	FDelegateHandle WatchRow(const FLiveCatchUpFixture& Fixture, const FGameplayTag Tag, const int32 Row,
+		const ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe, FDelegateHandle* OutHandle = nullptr)
+	{
+		UFactCatchUpTestListener* Listener = Fixture.Listener.Get();
+		return Fixture.WorldState->SubscribeToFactAdded(Tag, Listener, &UFactCatchUpTestListener::HandleRowFact, Row, Routing, OutHandle);
+	}
+
+	/** Subscribes the fixture's listener to a fact becoming false, for one row. */
+	FDelegateHandle WatchRowRemoved(const FLiveCatchUpFixture& Fixture, const FGameplayTag Tag, const int32 Row,
+		const ESignalRoutingMode Routing = FSignalRoutingDefaults::HierarchicalSubscribe)
+	{
+		UFactCatchUpTestListener* Listener = Fixture.Listener.Get();
+		return Fixture.WorldState->SubscribeToFactRemoved(Tag, Listener, &UFactCatchUpTestListener::HandleRowFactRemoved, Row, Routing);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_EachRowIsCaughtUpOnAFactThatIsAlreadyTrue,
+	"SimpleCore.WorldState.BoundValue.EachRowIsCaughtUpOnAFactThatIsAlreadyTrue", CatchUpTestFlags)
+bool FWorldStateBoundValue_EachRowIsCaughtUpOnAFactThatIsAlreadyTrue::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	// Both rows through one function on one object, which without a bound value would be one handler, told once.
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 1);
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 2);
+
+	TestEqual(TEXT("times the first row was told of the fact"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("times the second row was told of the fact"), Fixture.Listener->TimesRowTold(2, TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("calls in all"), Fixture.Listener->RowsTold.Num(), 2);
+	TestEqual(TEXT("calls flagged as a catch-up"), Fixture.Listener->RowCatchUps, 2);
+	for (const FGameplayTag& Handed : Fixture.Listener->RowChannels)
+	{
+		TestTrue(TEXT("the tag the handler is handed is the fact's own"), Handed == TAG_CatchUpFixture_Alpha);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_OverlappingSubscriptionsForOneRowCatchUpOnce,
+	"SimpleCore.WorldState.BoundValue.OverlappingSubscriptionsForOneRowCatchUpOnce", CatchUpTestFlags)
+bool FWorldStateBoundValue_OverlappingSubscriptionsForOneRowCatchUpOnce::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+
+	// Wide first, then narrow: the row's second subscription has nothing new to say.
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 1);
+	WatchRow(Fixture, TAG_CatchUpFixture_Bravo, 1);
+	TestEqual(TEXT("wide then narrow: times told about the fact both match"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("wide then narrow: times told about the fact one matches"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Alpha), 1);
+
+	// Narrow first, then wide: the second still has to bring the fact the first couldn't match.
+	WatchRow(Fixture, TAG_CatchUpFixture_Bravo, 2);
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 2);
+	TestEqual(TEXT("narrow then wide: times told about the fact both match"), Fixture.Listener->TimesRowTold(2, TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("narrow then wide: times told about the fact one matches"), Fixture.Listener->TimesRowTold(2, TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_EachRowIsToldOnceWhenAFactBecomesTrue,
+	"SimpleCore.WorldState.BoundValue.EachRowIsToldOnceWhenAFactBecomesTrue", CatchUpTestFlags)
+bool FWorldStateBoundValue_EachRowIsToldOnceWhenAFactBecomesTrue::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 1);
+	WatchRow(Fixture, TAG_CatchUpFixture_Bravo, 1);   // the first row again, on a tag nearer the fact
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 2);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+
+	TestEqual(TEXT("times the row with two subscriptions was told"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("times the row with one subscription was told"), Fixture.Listener->TimesRowTold(2, TAG_CatchUpFixture_Deep), 1);
+	TestEqual(TEXT("calls flagged as a catch-up"), Fixture.Listener->RowCatchUps, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_AHandlerCanTakeItsValueByConstReference,
+	"SimpleCore.WorldState.BoundValue.AHandlerCanTakeItsValueByConstReference", CatchUpTestFlags)
+bool FWorldStateBoundValue_AHandlerCanTakeItsValueByConstReference::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	const FGuid First = FGuid::NewGuid();
+	const FGuid Second = FGuid::NewGuid();
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	{
+		// The value given lives only as long as this block, so what the handler is handed later is the subscription's own copy.
+		const FGuid Given = First;
+		Fixture.WorldState->SubscribeToFactAdded(TAG_CatchUpFixture_Root, Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleGuidFact, Given);
+	}
+	Fixture.WorldState->SubscribeToFactAdded(TAG_CatchUpFixture_Root, Fixture.Listener.Get(), &UFactCatchUpTestListener::HandleGuidFact, Second);
+	if (TestEqual(TEXT("catch-up calls"), Fixture.Listener->GuidsTold.Num(), 2))
+	{
+		TestTrue(TEXT("the first catch-up was handed the first value"), Fixture.Listener->GuidsTold[0] == First);
+		TestTrue(TEXT("the second catch-up was handed the second value"), Fixture.Listener->GuidsTold[1] == Second);
+	}
+
+	Fixture.Listener->GuidsTold.Reset();
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+	TestEqual(TEXT("live calls"), Fixture.Listener->GuidsTold.Num(), 2);
+	TestTrue(TEXT("a live call was handed the first value"), Fixture.Listener->GuidsTold.Contains(First));
+	TestTrue(TEXT("a live call was handed the second value"), Fixture.Listener->GuidsTold.Contains(Second));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_OneRowsHandleEndsOnlyThatRow,
+	"SimpleCore.WorldState.BoundValue.OneRowsHandleEndsOnlyThatRow", CatchUpTestFlags)
+bool FWorldStateBoundValue_OneRowsHandleEndsOnlyThatRow::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	const FDelegateHandle First = WatchRow(Fixture, TAG_CatchUpFixture_Root, 1);
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 2);
+	TestTrue(TEXT("subscribing a row returns a handle"), First.IsValid());
+
+	Fixture.Signals->UnsubscribeMessage(TAG_CatchUpFixture_Root, First);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("times the row that was ended was told"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Alpha), 0);
+	TestEqual(TEXT("times the other row was told"), Fixture.Listener->TimesRowTold(2, TAG_CatchUpFixture_Alpha), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_ARowCanEndItsSubscriptionWhileItIsCaughtUp,
+	"SimpleCore.WorldState.BoundValue.ARowCanEndItsSubscriptionWhileItIsCaughtUp", CatchUpTestFlags)
+bool FWorldStateBoundValue_ARowCanEndItsSubscriptionWhileItIsCaughtUp::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Bravo);
+
+	// The handle is needed inside the first delivery, before the call that returns it has returned.
+	FDelegateHandle Mine;
+	bool bHadTheHandleInTime = false;
+	Fixture.Listener->OnRowTold = [&Fixture, &Mine, &bHadTheHandleInTime](const int32, const FGameplayTag)
+	{
+		bHadTheHandleInTime = Mine.IsValid();
+		Fixture.Signals->UnsubscribeMessage(TAG_CatchUpFixture_Root, Mine);
+	};
+	const FDelegateHandle Returned = WatchRow(Fixture, TAG_CatchUpFixture_Root, 1, FSignalRoutingDefaults::HierarchicalSubscribe, &Mine);
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+
+	TestTrue(TEXT("the handle was set before the first delivery"), bHadTheHandleInTime);
+	TestTrue(TEXT("the handle set is the one returned"), Returned == Mine);
+	TestEqual(TEXT("calls, of two facts already true and one added after"), Fixture.Listener->RowsTold.Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_ARowWatchingExactlyOneTagHearsOnlyThatTag,
+	"SimpleCore.WorldState.BoundValue.ARowWatchingExactlyOneTagHearsOnlyThatTag", CatchUpTestFlags)
+bool FWorldStateBoundValue_ARowWatchingExactlyOneTagHearsOnlyThatTag::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	WatchRow(Fixture, TAG_CatchUpFixture_Root, 1, ESignalRoutingMode::ExactMatch);
+	TestEqual(TEXT("catch-up calls about a fact under the tag"), Fixture.Listener->RowsTold.Num(), 0);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Deep);
+	TestEqual(TEXT("live calls about a fact under the tag"), Fixture.Listener->RowsTold.Num(), 0);
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Root);
+	TestEqual(TEXT("live calls about the tag itself"), Fixture.Listener->TimesRowTold(1, TAG_CatchUpFixture_Root), 1);
+
+	WatchRowRemoved(Fixture, TAG_CatchUpFixture_Root, 1, ESignalRoutingMode::ExactMatch);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("calls about a fact under the tag becoming false"), Fixture.Listener->RowsToldRemoved.Num(), 0);
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Root);
+	TestEqual(TEXT("calls about the tag itself becoming false"), Fixture.Listener->TimesRowToldRemoved(1, TAG_CatchUpFixture_Root), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_EachRowIsToldOnceWhenAFactStopsBeingTrue,
+	"SimpleCore.WorldState.BoundValue.EachRowIsToldOnceWhenAFactStopsBeingTrue", CatchUpTestFlags)
+bool FWorldStateBoundValue_EachRowIsToldOnceWhenAFactStopsBeingTrue::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	Fixture.WorldState->AddFact(TAG_CatchUpFixture_Alpha);
+	WatchRowRemoved(Fixture, TAG_CatchUpFixture_Root, 1);
+	WatchRowRemoved(Fixture, TAG_CatchUpFixture_Alpha, 1);   // the first row again, on the fact's own tag
+	const FDelegateHandle Second = WatchRowRemoved(Fixture, TAG_CatchUpFixture_Root, 2);
+	TestTrue(TEXT("subscribing a row returns a handle"), Second.IsValid());
+	Fixture.WorldState->RemoveFact(TAG_CatchUpFixture_Alpha);
+
+	TestEqual(TEXT("times the row with two subscriptions was told"), Fixture.Listener->TimesRowToldRemoved(1, TAG_CatchUpFixture_Alpha), 1);
+	TestEqual(TEXT("times the row with one subscription was told"), Fixture.Listener->TimesRowToldRemoved(2, TAG_CatchUpFixture_Alpha), 1);
+
+	// No catch-up: a row that arrives after the fact stopped being true hears nothing about it.
+	WatchRowRemoved(Fixture, TAG_CatchUpFixture_Root, 3);
+	TestEqual(TEXT("times a row subscribed afterwards was told"), Fixture.Listener->TimesRowToldRemoved(3, TAG_CatchUpFixture_Alpha), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldStateBoundValue_ASubscriptionWithNothingToCallReturnsNoHandle,
+	"SimpleCore.WorldState.BoundValue.ASubscriptionWithNothingToCallReturnsNoHandle", CatchUpTestFlags)
+bool FWorldStateBoundValue_ASubscriptionWithNothingToCallReturnsNoHandle::RunTest(const FString& Parameters)
+{
+	FLiveCatchUpFixture Fixture;
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+
+	UFactCatchUpTestListener* const NoListener = nullptr;
+	const FRowFactAddedHandler NoAddedHandler = nullptr;
+	const FRowFactRemovedHandler NoRemovedHandler = nullptr;
+	UWorldStateSubsystem* Facts = Fixture.WorldState;
+	UFactCatchUpTestListener* Listener = Fixture.Listener.Get();
+	Facts->AddFact(TAG_CatchUpFixture_Alpha);
+
+	const FRowFactAddedHandler OnAdded = &UFactCatchUpTestListener::HandleRowFact;
+	const FRowFactRemovedHandler OnRemoved = &UFactCatchUpTestListener::HandleRowFactRemoved;
+	TestFalse(TEXT("Added, no listener"), Facts->SubscribeToFactAdded(TAG_CatchUpFixture_Root, NoListener, OnAdded, 1).IsValid());
+	TestFalse(TEXT("Added, no function"), Facts->SubscribeToFactAdded(TAG_CatchUpFixture_Root, Listener, NoAddedHandler, 1).IsValid());
+	TestFalse(TEXT("Added, no tag"), Facts->SubscribeToFactAdded(FGameplayTag(), Listener, OnAdded, 1).IsValid());
+	TestFalse(TEXT("Removed, no listener"), Facts->SubscribeToFactRemoved(TAG_CatchUpFixture_Root, NoListener, OnRemoved, 1).IsValid());
+	TestFalse(TEXT("Removed, no function"), Facts->SubscribeToFactRemoved(TAG_CatchUpFixture_Root, Listener, NoRemovedHandler, 1).IsValid());
+	TestFalse(TEXT("Removed, no tag"), Facts->SubscribeToFactRemoved(FGameplayTag(), Listener, OnRemoved, 1).IsValid());
+
+	Facts->RemoveFact(TAG_CatchUpFixture_Alpha);
+	TestEqual(TEXT("calls about a fact already true"), Listener->RowsTold.Num(), 0);
+	TestEqual(TEXT("calls about a fact becoming false"), Listener->RowsToldRemoved.Num(), 0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

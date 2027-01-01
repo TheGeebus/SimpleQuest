@@ -76,7 +76,7 @@ Add **Simple Core Observer** to an actor from the **Add** button in its Componen
 | `CallWhenStateReady`                                | Runs your own code when the last readiness hold is released          |
 | `UnsubscribeMessage`                                | Removes one subscription by its handle                               |
 | `SubscribeMessage<T>` and `SubscribeRawMessage<T>`  | Subscriptions whose handler takes your payload type directly         |
-| `SubscribeMessage<T>` with a bound value            | Tells one object which of its rows each call is for. See [One object listening for many things](Signals.md#one-object-listening-for-many-things) |
+| A subscription with a bound value                   | Tells one object which of its rows each call is for. `SubscribeMessage<T>`, `SubscribeToFactAdded`, and `SubscribeToFactRemoved` each have the form. See [One object listening for many things](Signals.md#one-object-listening-for-many-things) |
 
 ---
 

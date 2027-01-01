@@ -48,12 +48,6 @@ public:
 	 */
 	void InterruptObjective(const FQuestNodeCall& Call);
 
-	/**
-	 * How many times InterruptObjective has been called: something other than the objective decided how this Step ends. Compared before
-	 * and after game code runs while the Step starts, and while its objective finishes, because either can be when that happens.
-	 */
-	FORCEINLINE int32 GetTimesInterrupted() const { return TimesInterrupted; }
-
 	/** Creates this Step's objective and activates it. The last thing a start does. */
 	void StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
@@ -69,7 +63,6 @@ public:
 protected:
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
 	virtual void DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) override;
-	virtual void ResetTransientState() override;
 	virtual void EndRun(const FQuestNodeCall& Call) override;
 	
 	/** The objective that defines how this step is completed. */
@@ -105,51 +98,24 @@ protected:
 	UPROPERTY(VisibleDefaultsOnly, BlueprintReadOnly)
 	TArray<FGameplayTag> AncestorContainerTags;
 
-	
-public:
-	/**
-	 * The runtime half of the activation context handed to the objective - the caller's IncomingParams plus the
-	 * framework-stamped Provenance and IncomingOutcomeTag. Set in ActivateInternal before the start is reported, so
-	 * HandleOnNodeStarted's RecordEntry captures a populated snapshot for the registry's start record. Also drives
-	 * chain propagation: ChainToNextNodes reads IncomingParams.OriginChain to extend the forwarded chain for
-	 * downstream steps. Cleared in DeactivateInternal.
-	 */
-	UPROPERTY(Transient)
-	FQuestObjectiveRuntimeContext ReceivedRuntimeContext;
-
-	/**
-	 * Populated from the objective's forward-params at completion. Read by ChainToNextNodes to pre-stamp
-	 * downstream PendingActivationContext before activation. Transient across step activations.
-	 */
-	UPROPERTY(Transient)
-	FQuestObjectiveActivationParams CompletionForwardParams;
-	
 private:
-	UPROPERTY()
-	TObjectPtr<UQuestObjective> LiveObjective;
-
-	/** See GetTimesInterrupted. */
-	int32 TimesInterrupted = 0;
-
-	/** Completion payload captured from the objective before teardown. Read by the manager during context assembly. */
-	FQuestObjectiveTriggerContext CompletionContext;
-
 	static void UnregisterObjectiveFromQuestStateSubsystem(UQuestObjective* Objective, const UWorld* World);
 	
 	/** Packs this Step's authored UPROPERTYs into the objective's authored-config half. Identical for fresh activation and save restore. */
 	FQuestObjectiveAuthoredConfig BuildAuthoredConfig() const;
 
 	/**
-	 * Instantiates LiveObjective, has the call's quest manager listen to it, registers it with the state subsystem, and
-	 * dispatches OnObjectiveActivated. The instantiation half of activation with no lifecycle side effects - shared by the
-	 * normal ActivateInternal path and the save-restore RestoreObjective path.
+	 * Creates the objective for this Step in the call's game, keeps it on that game's record of the Step, has the game's quest manager
+	 * listen to it, registers it with the state subsystem, and dispatches OnObjectiveActivated. The instantiation half of activation
+	 * with no lifecycle side effects - shared by the normal ActivateInternal path and the save-restore RestoreObjective path. A Step
+	 * that no game's quest manager runs has no record, and gets no objective.
 	 */
 	void InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag);
 
 	/**
-	 * Has the call's quest manager stop listening to LiveObjective, marks the objective released, and drops the reference.
-	 * The single place the Step lets go of an objective: at the end of the frame a completion happened in, immediately on
-	 * interruption, and defensively if a new activation arrives while an old objective is still held.
+	 * Has the call's quest manager stop listening to the objective its record of this Step holds, marks the objective released, and
+	 * clears it from the record. The single place a game lets go of a Step's objective: at the end of the frame a completion happened
+	 * in, immediately on interruption, and defensively if a new activation arrives while an old objective is still held.
 	 */
 	void ReleaseLiveObjective(const FQuestNodeCall& Call);
 
@@ -166,10 +132,6 @@ public:
 	FORCEINLINE const TSet<TSoftClassPtr<AActor>>& GetTargetClasses() const { return TargetClasses; }
 	FORCEINLINE int32 GetNumberOfElements() const { return NumberOfElements; }
 	FORCEINLINE TSoftObjectPtr<UQuestObjectiveConfig> GetConfigAsset() const { return ConfigAsset; }
-	FORCEINLINE UQuestObjective* GetLiveObjective() const { return LiveObjective; }
 	FORCEINLINE EPrerequisiteGateMode GetPrerequisiteGateMode() const { return PrerequisiteGateMode; }
-	FORCEINLINE const FQuestObjectiveTriggerContext& GetCompletionContext() const { return CompletionContext; }
-	FORCEINLINE const FQuestObjectiveRuntimeContext& GetReceivedRuntimeContext() const { return ReceivedRuntimeContext; }
-	FORCEINLINE const FQuestObjectiveActivationParams& GetCompletionForwardParams() const { return CompletionForwardParams; }
 	FORCEINLINE const TArray<FGameplayTag>& GetAncestorContainerTags() const { return AncestorContainerTags; }
 };

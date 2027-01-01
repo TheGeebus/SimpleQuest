@@ -53,9 +53,10 @@ class UQuestStepGateTestObjective : public UQuestObjective
 	GENERATED_BODY()
 
 public:
-	void CompleteNow(const FGameplayTag OutcomeTag, const FQuestObjectiveTriggerContext& Context = FQuestObjectiveTriggerContext())
+	void CompleteNow(const FGameplayTag OutcomeTag, const FQuestObjectiveTriggerContext& Context = FQuestObjectiveTriggerContext(),
+		const FQuestObjectiveActivationParams& PassedOn = FQuestObjectiveActivationParams())
 	{
-		CompleteObjectiveWithOutcome(OutcomeTag, NAME_None, Context);
+		CompleteObjectiveWithOutcome(OutcomeTag, NAME_None, Context, PassedOn);
 	}
 	void ReportNow()  { ReportProgress(FQuestObjectiveTriggerContext()); }
 	bool RequestNow() { return RequestProgress(FQuestObjectiveTriggerContext()); }

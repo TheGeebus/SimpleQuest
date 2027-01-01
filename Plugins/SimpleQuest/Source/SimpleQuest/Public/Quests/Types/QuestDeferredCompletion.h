@@ -34,7 +34,7 @@ struct SIMPLEQUEST_API FQuestDeferredCompletion
 	UPROPERTY(SaveGame)
 	bool bForced = false;
 
-	/** What the caller of Resolve Quest passed. Empty for an objective's completion, whose details stay on the Step. */
+	/** What the caller of Resolve Quest passed. Empty for an objective's completion, whose details stay on the game's record of the Step. */
 	UPROPERTY(SaveGame)
 	FQuestObjectiveActivationParams CallerParams;
 };

@@ -192,8 +192,8 @@ public:
 	 * its reference to the objective. Gives subclasses a symmetric hook to OnObjectiveActivated for unsubscribing from
 	 * external event sources, releasing UI handles, stopping timers, etc.
 	 *
-	 * Does NOT fire on PIE-end / ResetTransientState, the objective is already GC'd at that point.
-	 * Subclasses subscribing to non-UE systems should defend against PIE end via TWeakObjectPtr or
+	 * Does NOT fire when the game ends (PIE end): the objective goes with its game's quest manager, and nothing calls it first.
+	 * Subclasses subscribing to non-UE systems should defend against that via TWeakObjectPtr or
 	 * equivalent standard UE patterns.
 	 * 	 
 	 * Reason is stored on the objective for the duration of the call and readable via GetDeactivationReason(), so an

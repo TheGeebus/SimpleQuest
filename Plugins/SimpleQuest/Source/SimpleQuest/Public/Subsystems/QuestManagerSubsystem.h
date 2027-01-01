@@ -213,7 +213,7 @@ protected:
 
 	/**
 	 * Looks up the instance for NodeTagName in LoadedNodeInstances and activates it. Stamps Provenance onto the
-	 * destination's PendingActivationContext so it rides through ActivateInternal's merge into ReceivedRuntimeContext;
+	 * destination's PendingActivationContext so it rides through ActivateInternal onto the game's record of the Step;
 	 * HandleOnNodeStarted then captures it on the FQuestEntryArrival snapshot the state subsystem persists, giving
 	 * catch-up subscribers and save/load reconstitution access to "how was this activation initiated?"
 	 *

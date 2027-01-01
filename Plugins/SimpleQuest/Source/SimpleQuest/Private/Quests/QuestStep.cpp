@@ -29,22 +29,21 @@ void UQuestStep::Activate(const FQuestNodeCall& Call, FGameplayTag InContextualT
 
 void UQuestStep::ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
-	// The caller's input, with what the manager stamped on it. Taken before the start is reported, because the manager's start record reads it, and
-	// because a subscriber to the Step's events can activate this Step again.
-	ReceivedRuntimeContext = PendingActivationContext;
+	// The caller's input, with what the manager stamped on it, goes onto this game's record of the Step. Taken before the start is
+	// reported, because the manager's start record reads it, and because a subscriber to the Step's events can activate this Step again.
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).Received = PendingActivationContext;
 	PendingActivationContext = FQuestObjectiveRuntimeContext{};
 
 	// The manager starts the objective, once it has written the Step's state and published ACTIVATED and STARTED. A subscriber to either can
 	// end the Step, or call Resolve Quest on it, and then this start gets no objective.
-	if (Call.GetManager()) Super::ActivateInternal(Call, InContextualTag);
-	else                   StartObjective(Call, ReceivedRuntimeContext, InContextualTag);
+	Super::ActivateInternal(Call, InContextualTag);
 }
 
 void UQuestStep::StartObjective(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Runtime, const FGameplayTag InContextualTag)
 {
 	// The authored half comes from this Step, and the caller's half goes in as it is. The objective composes the two however it wants (see
 	// UQuestObjective::OnObjectiveActivated), and can tell which values are authored and which the caller supplied.
-	ReceivedRuntimeContext = Runtime;
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).Received = Runtime;
 	InstantiateLiveObjective(Call, BuildAuthoredConfig(), Runtime, InContextualTag);
 }
 
@@ -60,7 +59,9 @@ FQuestObjectiveAuthoredConfig UQuestStep::BuildAuthoredConfig() const
 
 void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQuestObjectiveAuthoredConfig& Authored, const FQuestObjectiveRuntimeContext& Runtime, FGameplayTag InContextualTag)
 {
-	UClass* ObjClass = QuestObjective.LoadSynchronous();
+	// The objective is kept on the record that the call's game has of this Step, so a Step that no game's quest manager runs gets none.
+	UQuestManagerSubsystem* Manager = Call.GetManager();
+	UClass* ObjClass = Manager ? QuestObjective.LoadSynchronous() : nullptr;
 	if (!ObjClass) return;
 
 	// A prior objective can still be here: a completion releases at the end of its frame, and a chain that loops back
@@ -68,12 +69,14 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 	// holding our bindings with nothing left to release it.
 	ReleaseLiveObjective(Call);
 
-	LiveObjective = NewObject<UQuestObjective>(this, ObjClass);
-	LiveObjective->SetOwningGame(Call.GetGame());   // this Step is shared between games, so the objective is what knows its world
+	// The objective belongs to the game that starts it. This Step is shared by every game that runs the questline, so that game's quest
+	// manager is the objective's outer, that game's record of the Step holds it, and the objective is what knows its world.
+	UQuestObjective* Objective = NewObject<UQuestObjective>(Manager, ObjClass);
+	Objective->SetOwningGame(Call.GetGame());
+	Manager->RecordOf(*this).Objective = Objective;
 
-	// What the objective reports goes to the game that is starting it, so that game's manager is the one that listens. A Step no
-	// manager runs has an objective nobody listens to, and its progress gate lets everything through.
-	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->ListenToObjective(this, LiveObjective);
+	// What the objective reports goes to the game that is starting it, so that game's manager is the one that listens.
+	Manager->ListenToObjective(this, Objective);
 
 	if (const UGameInstance* GI = Call.GetGame())
 	{
@@ -85,11 +88,11 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 			{
 				if (Alias.IsValid()) ObjectiveKeys.AddUnique(Alias);
 			}
-			StateSubsystem->RegisterActiveObjective(LiveObjective, ObjectiveKeys);
+			StateSubsystem->RegisterActiveObjective(Objective, ObjectiveKeys);
 		}
 	}
 
-	LiveObjective->DispatchOnObjectiveActivated(Authored, Runtime, InContextualTag);
+	Objective->DispatchOnObjectiveActivated(Authored, Runtime, InContextualTag);
 }
 
 void UQuestStep::RestoreObjective(const FQuestNodeCall& Call, const FQuestObjectiveActivationParams& IncomingParams, FGameplayTag InContextualTag)
@@ -100,24 +103,28 @@ void UQuestStep::RestoreObjective(const FQuestNodeCall& Call, const FQuestObject
 	Runtime.IncomingParams = IncomingParams;
 	Runtime.Provenance = EQuestActivationProvenance::Restored;
 
-	// Mirror onto the Step so post-restore reads (completion chaining, AssembleEventContext) see the context a live
+	// Kept on this game's record of the Step, so post-restore reads (completion chaining, AssembleEventContext) see the context a live
 	// activation would have left behind. No Super::ActivateInternal here - SetQuestLive / lifecycle events / the entry
 	// record all fired at the original start and were restored in bulk; re-firing them would double-count.
-	ReceivedRuntimeContext = Runtime;
+	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->RecordOf(*this).Received = Runtime;
 
 	InstantiateLiveObjective(Call, BuildAuthoredConfig(), Runtime, InContextualTag);
 }
 
 void UQuestStep::InterruptObjective(const FQuestNodeCall& Call)
 {
-	++TimesInterrupted;   // even with no objective to interrupt: the Step may still be starting, or its objective may be finishing
+	// The count and the objective are on the record that the call's game has of this Step.
+	UQuestManagerSubsystem* Manager = Call.GetManager();
+	if (!Manager) return;
+	FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+	++Record.TimesInterrupted;   // even with no objective to interrupt: the Step may still be starting, or its objective may be finishing
 
 	// *** ONLY AN UNFINISHED OBJECTIVE IS RELEASED HERE. *** A completed objective was already dispatched and unregistered
 	// at completion and is already queued for release at the end of that frame. Deactivation can arrive inside the
 	// same frame - a completion whose cascade tears this step down - and releasing here would undo the very boundary
 	// that makes post-completion work legal. Re-firing the hook would also tell a subclass it was Interrupted
 	// immediately after telling it it Completed.
-	UQuestObjective* Objective = LiveObjective;
+	UQuestObjective* Objective = Record.Objective;   // Record is not used past here: the hook below can make the manager add records
 	if (!Objective || Objective->HasCompleted()) return;
 
 	// Its hook is running further up the stack, and ended this Step from inside. That call does the rest.
@@ -129,60 +136,57 @@ void UQuestStep::InterruptObjective(const FQuestNodeCall& Call)
 	Objective->DispatchOnObjectiveDeactivated(EQuestObjectiveDeactivationReason::Interrupted);
 	UnregisterObjectiveFromQuestStateSubsystem(Objective, Call.GetWorld());
 
-	// The hook can end this Step's run, or start the Step again. Either way the Step no longer holds this objective.
-	if (LiveObjective == Objective) ReleaseLiveObjective(Call);
+	// The hook can end this Step's run, or start the Step again. Either way this game no longer holds this objective for the Step.
+	if (Manager->ReadRecord(*this).Objective == Objective) ReleaseLiveObjective(Call);
 }
 
 void UQuestStep::DeactivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag)
 {
 	InterruptObjective(Call);
-	ReceivedRuntimeContext = FQuestObjectiveRuntimeContext{};
-	CompletionForwardParams = FQuestObjectiveActivationParams{};
+	if (UQuestManagerSubsystem* Manager = Call.GetManager())
+	{
+		FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+		Record.Received = FQuestObjectiveRuntimeContext{};
+		Record.ForwardParams = FQuestObjectiveActivationParams{};
+	}
 	Super::DeactivateInternal(Call, InContextualTag);
-}
-
-void UQuestStep::ResetTransientState()
-{
-	Super::ResetTransientState();
-	
-	// LiveObjective was a weak tie to the prior PIE's world - don't touch it (GC cleaned up the UObject), just
-	// drop the reference. CompletionContext + params are pure value types; reset to empty. QSS unregister:
-	// ActiveObjectivesByTag uses TWeakObjectPtr - stale entries become invalid on dereference and queries skip them.
-	// Explicit cleanup belongs in the manager's PIE-reset path if/when needed.
-	LiveObjective = nullptr;
-	CompletionContext = FQuestObjectiveTriggerContext{};
-	ReceivedRuntimeContext = FQuestObjectiveRuntimeContext{};
-	CompletionForwardParams = FQuestObjectiveActivationParams{};
 }
 
 void UQuestStep::EndRun(const FQuestNodeCall& Call)
 {
-	// An objective still held here belongs to the run that is ending. A running one is interrupted, so an adapter that
-	// subscribed to game systems unsubscribes now, while those systems still exist. A completed one is only waiting for its
+	// An objective this game still holds for the Step belongs to the run that is ending. A running one is interrupted, so an adapter
+	// that subscribed to game systems unsubscribes now, while those systems still exist. A completed one is only waiting for its
 	// end-of-frame release and already heard its Completed hook, so it is released without a second one.
 	InterruptObjective(Call);
 	ReleaseLiveObjective(Call);
-	CompletionContext = FQuestObjectiveTriggerContext{};
-	ReceivedRuntimeContext = FQuestObjectiveRuntimeContext{};
-	CompletionForwardParams = FQuestObjectiveActivationParams{};
+	if (UQuestManagerSubsystem* Manager = Call.GetManager())
+	{
+		FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+		Record.CompletionContext = FQuestObjectiveTriggerContext{};
+		Record.Received = FQuestObjectiveRuntimeContext{};
+		Record.ForwardParams = FQuestObjectiveActivationParams{};
+	}
 	Super::EndRun(Call);
 }
 
 void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag OutcomeTag, FName PathIdentity)
 {
-	if (UQuestObjective* Objective = LiveObjective)
+	// Which objective completed, what the Step was started with, and how many times it has been interrupted are all on the record that
+	// the call's game has of this Step. The record is read afresh after each hook: game code runs there, and can add records.
+	UQuestManagerSubsystem* Manager = Call.GetManager();
+	if (!Manager) return;
+	if (UQuestObjective* Objective = Manager->ReadRecord(*this).Objective)
 	{
 		// Fire the deactivation hook FIRST, before TakeCompletionContext / TakeForwardActivationParams move
 		// data out of the objective, so the subclass override can read CompletionContext / ForwardActivation-
 		// Params if it needs them. The objective is still live (we're inside its OnQuestObjectiveComplete
 		// broadcast).
-		const int32 InterruptionsBefore = TimesInterrupted;
+		const int32 InterruptionsBefore = Manager->ReadRecord(*this).TimesInterrupted;
 		{
 			// Loading a save made from inside that hook completes the Step without the objective, which has finished.
-			UQuestManagerSubsystem* Manager = Call.GetManager();
-			FQuestToDo Rest(EQuestToDoKind::FinishObjective, this, Manager ? Manager->StartsAndEndingsSoFar : 0);
-			Rest.Context = ReceivedRuntimeContext;
-			Rest.TimesInterrupted = TimesInterrupted;
+			FQuestToDo Rest(EQuestToDoKind::FinishObjective, this, Manager->StartsAndEndingsSoFar);
+			Rest.Context = Manager->ReadRecord(*this).Received;
+			Rest.TimesInterrupted = InterruptionsBefore;
 			Rest.Completion.OutcomeTag = OutcomeTag;
 			Rest.Completion.PathIdentity = PathIdentity;
 			Rest.Completion.CallerParams = Objective->GetForwardActivationParams();
@@ -193,18 +197,19 @@ void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag Ou
 		UnregisterObjectiveFromQuestStateSubsystem(Objective, Call.GetWorld());
 
 		// That hook is game code, and it can end this Step or the Quest around it, or call Resolve Quest on the Step. Then that is how
-		// the Step ends, and the objective's own completion has nothing left to do. The Step may not even hold the objective anymore.
-		if (TimesInterrupted != InterruptionsBefore)
+		// the Step ends, and the objective's own completion has nothing left to do. The game may not even hold the objective anymore.
+		if (Manager->ReadRecord(*this).TimesInterrupted != InterruptionsBefore)
 		{
 			UE_LOG(LogSimpleQuestActivation, Log,
 				TEXT("UQuestStep::OnObjectiveComplete : '%s' was ended by its objective's own cleanup, so outcome '%s' doesn't complete it."),
 				*GetContextualTag().ToString(), *OutcomeTag.ToString());
-			if (LiveObjective == Objective) ScheduleCompletedObjectiveRelease(Call);
+			if (Manager->ReadRecord(*this).Objective == Objective) ScheduleCompletedObjectiveRelease(Call);
 			return;
 		}
 
-		CompletionContext = Objective->TakeCompletionContext();
-		CompletionForwardParams = Objective->TakeForwardActivationParams();
+		FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+		Record.CompletionContext = Objective->TakeCompletionContext();
+		Record.ForwardParams = Objective->TakeForwardActivationParams();
 
 		// *** BINDINGS STAY UP FOR THE REST OF THIS FRAME. *** We are inside the objective's own completion
 		// broadcast and the Blueprint chain that called Complete is still running - unbinding here would silently
@@ -215,33 +220,40 @@ void UQuestStep::OnObjectiveComplete(const FQuestNodeCall& Call, FGameplayTag Ou
 		// objective refuses it at the source.
 		ScheduleCompletedObjectiveRelease(Call);
 	}
-	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
+	Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
 void UQuestStep::FinishAs(const FQuestNodeCall& Call, const FQuestObjectiveRuntimeContext& Received, const FQuestObjectiveTriggerContext& Context, const FQuestObjectiveActivationParams& ForwardParams, const FGameplayTag OutcomeTag, const FName PathIdentity)
 {
-	ReceivedRuntimeContext = Received;
-	CompletionContext = Context;
-	CompletionForwardParams = ForwardParams;
-	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
+	UQuestManagerSubsystem* Manager = Call.GetManager();
+	if (!Manager) return;
+	FQuestToDoNodeState& Record = Manager->RecordOf(*this);
+	Record.Received = Received;
+	Record.CompletionContext = Context;
+	Record.ForwardParams = ForwardParams;
+	Manager->HandleOnNodeCompleted(this, OutcomeTag, PathIdentity);
 }
 
 void UQuestStep::ReleaseLiveObjective(const FQuestNodeCall& Call)
 {
-	if (!LiveObjective) return;
+	UQuestManagerSubsystem* Manager = Call.GetManager();
+	UQuestObjective* Objective = Manager ? Manager->ReadRecord(*this).Objective.Get() : nullptr;
+	if (!Objective) return;
 
-	if (UQuestManagerSubsystem* Manager = Call.GetManager()) Manager->StopListeningToObjective(LiveObjective);
-	LiveObjective->MarkReleased();
+	Manager->StopListeningToObjective(Objective);
+	Objective->MarkReleased();
 
 	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UQuestStep::ReleaseLiveObjective : '%s' released '%s'"),
-		*GetContextualTag().ToString(), *LiveObjective->GetName());
+		*GetContextualTag().ToString(), *Objective->GetName());
 
-	LiveObjective = nullptr;
+	Manager->RecordOf(*this).Objective = nullptr;
 }
 
 void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
 {
-	if (!LiveObjective) return;
+	const UQuestManagerSubsystem* Manager = Call.GetManager();
+	UQuestObjective* Objective = Manager ? Manager->ReadRecord(*this).Objective.Get() : nullptr;
+	if (!Objective) return;
 
 	UWorld* World = Call.GetWorld();
 	if (!World)
@@ -259,14 +271,15 @@ void UQuestStep::ScheduleCompletedObjectiveRelease(const FQuestNodeCall& Call)
 	//
 	// The timer takes the call along: it belongs to the call's world, so it never outlives the game the call names.
 	TWeakObjectPtr<UQuestStep> WeakStep(this);
-	TWeakObjectPtr<UQuestObjective> WeakObjective(LiveObjective);
+	TWeakObjectPtr<UQuestObjective> WeakObjective(Objective);
 	World->GetTimerManager().SetTimerForNextTick([WeakStep, WeakObjective, Call]()
 	{
 		UQuestStep* Step = WeakStep.Get();
+		const UQuestManagerSubsystem* Manager = Call.GetManager();
 
 		// Release ONLY the objective that completed. A re-activation inside the same frame installs a replacement,
 		// and releasing that one would unbind a step that has only just started.
-		if (Step && WeakObjective.IsValid() && Step->LiveObjective == WeakObjective.Get())
+		if (Step && Manager && WeakObjective.IsValid() && Manager->ReadRecord(*Step).Objective == WeakObjective.Get())
 		{
 			Step->ReleaseLiveObjective(Call);
 		}

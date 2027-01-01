@@ -140,7 +140,7 @@ bool UQuestManagerSubsystem::DoStage(const FQuestToDo& Item)
 		if (EndedSince(Item.Since, Item.Node, Item.Tag)) break;   // a subscriber to the PROGRESS did, and can have started it again
 		if (const UQuestStep* Step = Cast<UQuestStep>(Item.Node))
 		{
-			if (UCountingQuestObjective* Counter = Cast<UCountingQuestObjective>(Step->GetLiveObjective()))
+			if (UCountingQuestObjective* Counter = Cast<UCountingQuestObjective>(ReadRecord(*Step).Objective.Get()))
 			{
 				Counter->FinishCount(Item.Completion.OutcomeTag, Item.Payload.CompletionTrigger);
 			}
@@ -572,7 +572,7 @@ bool UQuestManagerSubsystem::DoCompleteFromOutside(const FQuestToDo& Item)
 		// The same cleanup can end the run this quest is in. There is nothing left to complete then.
 		if (RunEndedSince(Item.Since, Node, Item.Tag)) return false;
 
-		if (Step) Step->ReceivedRuntimeContext = Item.Context;   // a loaded Step has none, and the completion passes its origin chain on
+		if (Step) RecordOf(*Step).Received = Item.Context;   // a loaded Step has none, and the completion passes its origin chain on
 
 		// Gone before the quest ends, or a completion it was holding would complete it a second time once its prerequisites are met.
 		DropDeferredCompletion(Item.Tag);
@@ -842,7 +842,7 @@ bool UQuestManagerSubsystem::DoStart(const FQuestToDo& Item)
 
 		// A subscriber to one of those events can end the Step, or call Resolve Quest on it and leave the completion waiting on prerequisites.
 		// The Step gets no objective then. It would have nothing left to do, and finishing would complete the Step a second time.
-		if (Item.bWasInterrupted || Step->GetTimesInterrupted() != Item.TimesInterrupted)
+		if (Item.bWasInterrupted || ReadRecord(*Step).TimesInterrupted != Item.TimesInterrupted)
 		{
 			UE_LOG(LogSimpleQuestActivation, Log,
 				TEXT("DoStart: '%s' was ended or resolved while it was starting, so that start gets no objective."), *Item.Tag.ToString());
@@ -1290,7 +1290,7 @@ void UQuestManagerSubsystem::CaptureToDo(FQuestToDoList& Out) const
 
 		// Something ended the Step while its objective was finishing, and decided how it ends.
 		const UQuestStep* Step = Cast<UQuestStep>(Item.Node);
-		const bool bInterrupted = Step && Step->GetTimesInterrupted() != Item.TimesInterrupted;
+		const bool bInterrupted = Step && ReadRecord(*Step).TimesInterrupted != Item.TimesInterrupted;
 		if (bInterrupted && Item.Kind == EQuestToDoKind::FinishObjective) return;
 
 		FQuestToDo& Saved = Out.Items.Add_GetRef(Item);
@@ -1376,7 +1376,7 @@ FQuestToDoNodeState UQuestManagerSubsystem::DescribeNode(const UQuestNodeBase* N
 	const bool bRunning = Step && FQuestLifecycleQuery::IsLive(WorldState, Tag);
 	if (bRunning)
 	{
-		const UQuestObjective* Objective = Step->GetLiveObjective();
+		const UQuestObjective* Objective = ReadRecord(*Step).Objective;
 		State.bNoObjective = !Objective || Objective->HasCompleted() || Objective->GetDeactivationReason() != EQuestObjectiveDeactivationReason::Unspecified;
 	}
 
@@ -1456,7 +1456,7 @@ bool UQuestManagerSubsystem::FindNodesOf(FQuestToDo& Item, const TMap<FGuid, FNa
 
 	if (!Key.IsNone()) Item.NodeTagName = Key;
 	if (Item.SourceTagName != NAME_None && Item.Context.IncomingParams.OriginTag.IsValid()) Item.SourceTagName = Item.Context.IncomingParams.OriginTag.GetTagName();
-	if (const UQuestStep* Step = Cast<UQuestStep>(Item.Node)) Item.TimesInterrupted = Step->GetTimesInterrupted();
+	if (const UQuestStep* Step = Cast<UQuestStep>(Item.Node)) Item.TimesInterrupted = ReadRecord(*Step).TimesInterrupted;
 	if (!Item.TriggeredActor.IsNull()) Item.Payload.CompletionTrigger.TriggeredActor = Item.TriggeredActor.Get();
 	return true;
 }

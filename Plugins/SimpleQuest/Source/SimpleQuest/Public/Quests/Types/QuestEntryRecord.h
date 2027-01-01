@@ -15,11 +15,11 @@
  * every start into this quest - cascade-driven (SourceQuestTag valid), giver-driven (Provenance=GiverGate
  * with ActivationParamsSnapshot.Instigator populated), external-API-driven, or initial-entry-fired.
  *
- * The ActivationParamsSnapshot field is a by-value copy of the caller's runtime input to the activation -
- * UQuestStep::ReceivedRuntimeContext.IncomingParams: instigator, custom data, lineage (origin tag / chain /
+ * The ActivationParamsSnapshot field is a by-value copy of the caller's runtime input to the activation - what the
+ * game's record of the Step keeps as FQuestToDoNodeState::Received: instigator, custom data, lineage (origin tag / chain /
  * event ID), and any config the caller contributed (target classes / actors, required count, config asset). The
  * Step's own authored config is NOT snapshotted - it re-derives from the Step on replay. Preserved by-value so the
- * entry stays valid after the live UQuestStep is deactivated and ReceivedRuntimeContext is cleared. Empty
+ * entry stays valid after the Step is deactivated and the record's copy is cleared. Empty
  * default-constructed for non-Step starts (containers have no objective; nothing to snapshot).
  */
 USTRUCT(BlueprintType)
@@ -56,7 +56,7 @@ struct SIMPLEQUEST_API FQuestEntryArrival
 	EQuestActivationProvenance Provenance = EQuestActivationProvenance::Unknown;
 
 	/**
-	 * By-value snapshot of the caller's runtime input to this start - UQuestStep::ReceivedRuntimeContext.IncomingParams:
+	 * By-value snapshot of the caller's runtime input to this start (FQuestToDoNodeState::Received on the game's record of the Step):
 	 * instigator, custom data, lineage, and any config the caller contributed. The Step's authored config is not captured
 	 * (it re-derives from the Step). Empty default-constructed for non-Step starts. Consumed by save/load to reconstitute
 	 * the runtime half of live questline state.

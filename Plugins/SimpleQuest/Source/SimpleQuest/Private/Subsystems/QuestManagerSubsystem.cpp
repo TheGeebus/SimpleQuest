@@ -343,7 +343,8 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
     if (!NodePtr) return;
 
     UQuestStep* Step = Cast<UQuestStep>(*NodePtr);
-    if (!Step || !Step->GetLiveObjective() || Step->GetLiveObjective()->HasCompleted()) return;
+    UQuestObjective* Objective = Step ? ReadRecord(*Step).Objective.Get() : nullptr;
+    if (!Objective || Objective->HasCompleted()) return;
 
     // Build the trigger context - the gate echoes it on a refusal, and the objective gets it otherwise.
     FQuestObjectiveTriggerContext Context;
@@ -355,7 +356,7 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
 
     if (!AllowStepProgress(Step, EQuestProgressRequest::Input, Context)) return;
 
-    Step->GetLiveObjective()->DispatchTryCompleteObjective(Context);
+    Objective->DispatchTryCompleteObjective(Context);
 }
 
 bool UQuestManagerSubsystem::AllowStepProgress(UQuestStep* Step, const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
@@ -1163,7 +1164,7 @@ void UQuestManagerSubsystem::EndLifecycles(const TArray<UQuestNodeBase*>& Instan
     TArray<FGameplayTag> ActiveDerived;
     for (UQuestNodeBase* Instance : RunInstances)
     {
-        if (const UQuestStep* Step = Cast<UQuestStep>(Instance); Step && Step->GetLiveObjective()) ++Tally.ReleasedObjectives;
+        if (const UQuestStep* Step = Cast<UQuestStep>(Instance); Step && ReadRecord(*Step).Objective) ++Tally.ReleasedObjectives;
 
         // Now, not in step 4 with the rest: a Step ending below can be what meets this node's prerequisite, and it would start.
         if (Instance->CancelDeferredActivation(MakeNodeCall())) ++Tally.DisarmedNodes;
@@ -1700,7 +1701,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         const FGameplayTag LiveFact = FQuestTagComposer::ResolveStateFactTag(NodeTag, EQuestStateLeaf::Live);
         if (!LiveFact.IsValid() || !WorldState || !WorldState->HasFact(LiveFact)) continue;
 
-        if (Step->GetLiveObjective())
+        if (ReadRecord(*Step).Objective)
         {
             UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("RestoreQuestlineGraph: '%s' - Step '%s' already has a live objective; skipping"),
                 *Graph->GetName(), *NodeTag.ToString());
@@ -1727,7 +1728,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         // Its start is still on the list, and creates the objective, or the objective had finished and the Step's completion is on its way.
         if (Saved.bNoObjective)
         {
-            Step->ReceivedRuntimeContext.IncomingParams = IncomingParams;
+            RecordOf(*Step).Received.IncomingParams = IncomingParams;
             WireStepTriggerSubscriptions(Step);
             continue;
         }
@@ -1735,7 +1736,7 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
         // The objective only gets its progress back once it has started, so until then a save takes it from here.
         if (bHasObjectiveState) PendingObjectiveStates.Add(NodeGuid, ObjectiveState);
         Step->RestoreObjective(MakeNodeCall(), IncomingParams, NodeTag);
-        UQuestObjective* Objective = bHasObjectiveState && StateReplacedAt == LoadedAt ? Step->GetLiveObjective() : nullptr;
+        UQuestObjective* Objective = bHasObjectiveState && StateReplacedAt == LoadedAt ? ReadRecord(*Step).Objective.Get() : nullptr;
         if (Objective) Objective->RestoreObjectiveState(ObjectiveState);
         if (StateReplacedAt != LoadedAt) return;
         PendingObjectiveStates.Remove(NodeGuid);
@@ -1944,7 +1945,7 @@ TMap<FGuid, FSimpleQuestObjectiveSaveState> UQuestManagerSubsystem::CaptureObjec
         // A completed objective now outlives its completion so post-completion work can publish, but it has nothing
         // worth persisting - restore only re-instantiates objectives for steps that are Live. Capturing it would
         // grow the snapshot with entries that can never be applied.
-        UQuestObjective* Objective = Step->GetLiveObjective();
+        UQuestObjective* Objective = ReadRecord(*Step).Objective;
         if (!Objective) continue;
         ++WithObjective;
         if (Objective->HasCompleted()) { ++SkippedCompleted; continue; }
@@ -1979,15 +1980,15 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
 
     // Forward the FQuestContextBase fields from the Step's merged activation context - without this, the
     // outbound payload arrives with empty Instigator / CustomData / OriginTag / OriginChain even when
-    // ActivateQuest / GiveQuest / etc. passed populated Params. UQuestStep::ActivateInternal stamps the
-    // merged context into ReceivedRuntimeContext before Super reports the start, so by the time this
+    // ActivateQuest / GiveQuest / etc. passed populated Params. UQuestStep::ActivateInternal puts the
+    // merged context on this game's record of the Step before Super reports the start, so by the time this
     // helper runs on the publish path the data is ready to forward. Closes the read-from half of the
     // bidirectional adopter pipeline for attribution data.
     if (const UQuestStep* Step = Cast<UQuestStep>(Node))
     {
         // Two places can hold it. PendingActivationContext has it from the moment something activates the Step until the Step
         // starts. For an offered Step that is the whole wait for a give, and ACTIVATED, ENABLED, and DISABLED go out during it.
-        // UQuestStep::ActivateInternal then moves it to ReceivedRuntimeContext before anything else is published, so every later
+        // UQuestStep::ActivateInternal then moves it to the record before anything else is published, so every later
         // event finds it there. PendingActivationContext is protected; the manager has friend access.
         const FQuestObjectiveRuntimeContext& Pending = Step->PendingActivationContext;
         const bool bPendingHasData = Pending.IncomingParams.Instigator.IsValid()
@@ -1995,7 +1996,7 @@ FQuestEventPayload UQuestManagerSubsystem::AssembleEventContext(const UQuestNode
             || Pending.IncomingParams.OriginTag.IsValid()
             || !Pending.IncomingParams.OriginChain.IsEmpty();
 
-        const FQuestObjectiveRuntimeContext& Source = bPendingHasData ? Pending : Step->GetReceivedRuntimeContext();
+        const FQuestObjectiveRuntimeContext& Source = bPendingHasData ? Pending : ReadRecord(*Step).Received;
 
         Context.Instigator = Source.IncomingParams.Instigator;
         Context.CustomData = Source.IncomingParams.CustomData;
@@ -2231,8 +2232,9 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(UQuestNodeBase* Node, FGameplay
     // prerequisites, and each arrival fires its own entry routes, so fan-in from several outcomes routes correctly.
     if (Step)
     {
-        Item.Arrivals.Add(Step->GetReceivedRuntimeContext());
-        Item.TimesInterrupted = Step->GetTimesInterrupted();
+        const FQuestToDoNodeState& Record = ReadRecord(*Step);
+        Item.Arrivals.Add(Record.Received);
+        Item.TimesInterrupted = Record.TimesInterrupted;
     }
     else
     {
@@ -3020,16 +3022,17 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
     Item.Completion.Source = Source;
     Item.Completion.bForced = ForcedThroughHolds == NodeTagName && !NodeTagName.IsNone();
 
-    // What it passes on, and what its events carry. Gathered before anything is published, because a run that ends clears both from the
-    // Step. A Step that its own objective completed passes on what the objective did. One completed from outside passes on what that
-    // caller gave, which InheritedForward already holds. The origin chain is the Step's either way.
+    // What it passes on, and what its events carry. Gathered before anything is published, because a run that ends clears both from this
+    // game's record of the Step. A Step that its own objective completed passes on what the objective did. One completed from outside
+    // passes on what that caller gave, which InheritedForward already holds. The origin chain is the Step's either way.
     Item.Completion.CallerParams = InheritedForward;
     FQuestObjectiveTriggerContext Trigger;
     const UQuestStep* CompletingStep = Cast<UQuestStep>(Node);
     if (CompletingStep && Source == EQuestResolutionSource::Graph)
     {
-        Item.Completion.CallerParams = CompletingStep->GetCompletionForwardParams();
-        Trigger = CompletingStep->GetCompletionContext();
+        const FQuestToDoNodeState& Record = ReadRecord(*CompletingStep);
+        Item.Completion.CallerParams = Record.ForwardParams;
+        Trigger = Record.CompletionContext;
     }
     else
     {
@@ -3040,7 +3043,7 @@ void UQuestManagerSubsystem::ChainToNextNodes(UQuestNodeBase* Node, FGameplayTag
         Trigger.CustomData = InheritedForward.CustomData;
         Trigger.CustomTag  = InheritedForward.CustomTag;
     }
-    if (CompletingStep) Item.Chain = CompletingStep->GetReceivedRuntimeContext().IncomingParams.OriginChain;
+    if (CompletingStep) Item.Chain = ReadRecord(*CompletingStep).Received.IncomingParams.OriginChain;
     if (NodeTag.IsValid()) Item.Chain.Add(NodeTag);
 
     // An outside caller's own origin tag and chain show in the event too, when it gave any.
@@ -3625,11 +3628,11 @@ void UQuestManagerSubsystem::CompleteFromOutside(const FGameplayTag QuestTag, co
         // origin chain on, and the Step's next activation must not find it.
         if (Step)
         {
-            Step->ReceivedRuntimeContext = Step->PendingActivationContext;
+            RecordOf(*Step).Received = Step->PendingActivationContext;
             Step->PendingActivationContext = FQuestObjectiveRuntimeContext{};
         }
     }
-    if (Step) Item.Context = Step->ReceivedRuntimeContext;
+    if (Step) Item.Context = ReadRecord(*Step).Received;
     WorkThrough({ Item });
 }
 

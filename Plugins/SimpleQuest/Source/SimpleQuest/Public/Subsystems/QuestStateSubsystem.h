@@ -242,8 +242,8 @@ public:
 
 	/**
 	 * The actor credited with the most-recent start of this quest, whatever its provenance: the giver for a give, the
-	 * completer of the source for a cascade (UQuestStep::ReceivedRuntimeContext.Instigator captured at start time and
-	 * preserved past the live step's deactivation). Null for non-Step starts (containers have no objective; no params
+	 * completer of the source for a cascade (the Instigator the Step was started with, captured at start time and
+	 * preserved past the Step's deactivation). Null for non-Step starts (containers have no objective; no params
 	 * snapshot) and for starts where no Instigator was supplied.
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Quest|State")
@@ -258,7 +258,7 @@ public:
 
 	/**
 	 * By-value snapshot of the merged final FQuestObjectiveActivationParams delivered to the objective at the most-
-	 * recent start (UQuestStep::ReceivedRuntimeContext). Default-constructed for non-Step starts and for quests that
+	 * recent start (FQuestToDoNodeState::Received). Default-constructed for non-Step starts and for quests that
 	 * haven't started this session. Sufficient to reconstitute the live questline's objective state for save/load.
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Quest|State")
@@ -416,8 +416,8 @@ public:
 	TArray<FQuestRoleSourceInfo> GetActiveObserversForTag(FGameplayTag QueryTag) const;
 
 	/** Returns the currently-live UQuestObjective for the Step at QueryTag (alias-walked), or nullptr when no Step
-	 *  is currently active under that tag or no Objective is bound. Steps self-register their LiveObjective on
-	 *  activation and unregister on deactivation/completion. */
+	 *  is currently active under that tag or no Objective is bound. A Step registers the objective it starts, and takes it
+	 *  out when the objective is interrupted or completes. */
 	UFUNCTION(BlueprintCallable, Category = "Quest|Source")
 	UQuestObjective* GetActiveObjectiveForTag(FGameplayTag QueryTag) const;
 
@@ -459,7 +459,7 @@ public:
 	 */
 	void RegisterActiveObjective(UQuestObjective* Objective, const TArray<FGameplayTag>& TagSet);
 
-	/** Removes every entry pointing at Objective. Called from UQuestStep when LiveObjective transitions to null. */
+	/** Removes every entry pointing at Objective. Called from UQuestStep when the objective is interrupted or completes. */
 	void UnregisterActiveObjective(UQuestObjective* Objective);
 
 	// ── Display data queries ─────────────────────────────────────────────────────────────────────────────
@@ -792,9 +792,8 @@ private:
 	TMap<FGameplayTag, TArray<TWeakObjectPtr<UActorComponent>>> ObserverSourcesByTag;
 
 	/**
-	 * Live-objective registry - one entry per (canonical or alias) tag pointing at the Step's bound LiveObjective.
-	 * Steps self-register from ActivateInternal and unregister from DeactivateInternal / OnObjectiveComplete /
-	 * ResetTransientState.
+	 * Live-objective registry - one entry per (canonical or alias) tag pointing at the objective this game runs for the Step.
+	 * A Step registers the objective when it creates it, and takes it out when the objective is interrupted or completes.
 	 */
 	TMap<FGameplayTag, TWeakObjectPtr<UQuestObjective>> ActiveObjectivesByTag;
 

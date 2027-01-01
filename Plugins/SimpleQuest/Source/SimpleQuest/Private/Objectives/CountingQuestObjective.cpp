@@ -29,10 +29,12 @@ bool UCountingQuestObjective::AddProgress(const FQuestObjectiveTriggerContext& I
 
 	const bool bReachedCount = CurrentElements >= MaxElements;
 	{
-		// Loading a save made from inside PROGRESS completes the objective from there, if this was the last unit.
-		UQuestStep* Step = Cast<UQuestStep>(GetOuter());
+		// Loading a save made from inside PROGRESS completes the objective from there, if this was the last unit. The objective belongs to
+		// its game's quest manager, which finds the Step it runs for by the Step's tag.
 		const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-		UQuestManagerSubsystem* Manager = Step && bReachedCount && GameInstance ? GameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+		UQuestManagerSubsystem* Manager = bReachedCount && GameInstance ? GameInstance->GetSubsystem<UQuestManagerSubsystem>() : nullptr;
+		UQuestNodeBase* Step = Manager ? const_cast<UQuestNodeBase*>(Manager->FindNodeInstance(GetOwningStepTag())) : nullptr;
+		if (!Step) Manager = nullptr;
 		FQuestToDo Rest(EQuestToDoKind::FinishCount, Step, Manager ? Manager->StartsAndEndingsSoFar : 0);
 		Rest.Completion.OutcomeTag = OutcomeTag;
 		Rest.Payload.CompletionTrigger = OutContext;

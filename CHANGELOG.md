@@ -478,6 +478,19 @@ event pins had fired since 0.8.1.
   needs the new `bool bBypassPrerequisites` parameter, or that called
   `GetLastIncomingEventID`.**
 
+- **A Step no longer holds its objective, and five getters on `UQuestStep` are
+  removed.** `GetLiveObjective`, `GetReceivedRuntimeContext`,
+  `GetCompletionContext`, `GetCompletionForwardParams`, and
+  `GetTimesInterrupted` are gone, and so are the public fields
+  `ReceivedRuntimeContext` and `CompletionForwardParams`. A compiled Step is
+  shared by every game that runs its questline, so what one game's run of it
+  holds is kept by that game. To get the objective a Step is running, call
+  `UQuestStateSubsystem::GetActiveObjectiveForTag`. To get what it was
+  started with, call `GetLastActivationParamsSnapshot` on the same subsystem.
+  An objective's outer is now its game's quest manager, where it used to be
+  the Step. **This is a breaking change only for your own C++ that called one
+  of these on a Step, or that reached a Step through an objective's outer.**
+
 - **A quest node no longer has a world.** `UQuestNodeBase::GetWorld` returned
   the world of the game that loaded the questline last, which was the wrong
   one whenever two games shared the questline. A compiled node is shared by
@@ -1022,6 +1035,30 @@ event pins had fired since 0.8.1.
   time gave one Step's completion the same identity, so in the second game
   the Quest did not complete and the gate did not pass its activation on.
   Each game keeps its own now.
+
+- **When two games in one process run the same questline, both can run the
+  same Step.** The objective a Step was running was held by the Step itself,
+  and every game shares that Step. So when a second game started the Step,
+  the first game's objective was let go without being told, and the Step
+  could no longer be completed there. Deactivating the Step in one game
+  interrupted whichever game's objective had been started last. Each game
+  holds its own objective now.
+
+- **When two games in one process run the same questline, ending a Step in
+  one no longer calls off its start in the other.** A Step that is ended
+  while it is still starting gets no objective, and the count that tells the
+  quest manager so was kept on the Step. So deactivating the Step in one
+  game, at the moment another game was starting it, left it Live in that
+  other game with no objective to complete it. Each game keeps its own count
+  now.
+
+- **When two games in one process run the same questline, a completion that
+  one of them holds goes through with its own details.** What an objective
+  completed with was kept on the Step until the completion went through, and
+  unmet prerequisites can hold a completion back. If the same Step completed
+  in another game in the meantime, the held completion went through with
+  that game's trigger details, and passed those on. Each game keeps its own
+  now, along with what the Step was started with.
 
 - **A Quest that completes and starts again before it has finished starting
   no longer has its first start carry on into the second run.** A Quest

@@ -52,7 +52,7 @@ struct FQuestTriggerDeactivatedEvent : public FQuestEventBase
 	UPROPERTY(BlueprintReadOnly)
 	FGameplayTag OutcomeTag;
 
-	/** Last trigger context that drove resolution - from the Step's CompletionContext for Completed, from the caller for Resolve Quest and Manual. */
+	/** Last trigger context that drove resolution - what the objective completed with for Completed, the caller's for Resolve Quest and Manual. */
 	UPROPERTY(BlueprintReadOnly)
 	FQuestObjectiveTriggerContext FinalContext;
 };

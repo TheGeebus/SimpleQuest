@@ -51,8 +51,7 @@ void UK2Node_CompleteObjectiveWithOutcome::AllocateDefaultPins()
 		"Completion Context\n"
 		"Quest Objective Context Structure\n\n"
 		"Per-trigger telemetry delivered alongside this completion: actor lists, counts, and any typed payload the objective\n"
-		"wants downstream subscribers to see. Rides the outbound FQuestEndedEvent and is readable via GetCompletionContext on\n"
-		"the completed step. Leave unconnected for an empty context.").ToString();
+		"wants downstream subscribers to see. Rides the outbound FQuestEndedEvent. Leave unconnected for an empty context.").ToString();
 
 	FEdGraphPinType ForwardParamsPinType;
 	ForwardParamsPinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
@@ -214,8 +213,8 @@ FText UK2Node_CompleteObjectiveWithOutcome::GetTooltipText() const
 		"  • Outcome Tag - a gameplay tag representing the named Outcome for this Completion Path. Outcomes are reusable\n"
 		"       broadcast channels independent of Quest event hierarchy. Subscribers may listen for all events of a given\n"
 		"       Outcome type or filter Quest event broadcasts by Outcome as needed.\n"
-		"  • Completion Context - per-trigger telemetry (actors, counts, typed payload) that rides the outbound QuestEndedEvent\n"
-		"		and is readable on the completed step via GetCompletionContext. Leave unconnected for empty.\n"
+		"  • Completion Context - per-trigger telemetry (actors, counts, typed payload) that rides the outbound QuestEndedEvent.\n"
+		"		Leave unconnected for empty.\n"
 		"  • Forward Params - optional activation payload propagated into the next step(s) this completion activates.\n"
 		"       Merges additively with the downstream step's authored defaults. OriginChain is always extended system-side,\n"
 		"       so leaving this unconnected still forwards chain-of-activation info to downstream objectives.\n\n"

@@ -14,6 +14,7 @@
 
 class UQuestlineGraph;
 class UQuestNodeBase;
+class UQuestObjective;
 
 /** The kinds of work that go on the quest manager's to-do list. What each one does, stage by stage, is in QuestManagerToDo.cpp. */
 UENUM()
@@ -156,7 +157,7 @@ struct SIMPLEQUEST_API FQuestToDo
 	UPROPERTY(SaveGame)
 	int32 Count = 0;
 
-	/** UQuestStep::GetTimesInterrupted from when a Step's start began. */
+	/** TimesInterrupted on the game's record of the Step (FQuestToDoNodeState), from when the Step's start began. */
 	UPROPERTY(Transient)
 	int32 TimesInterrupted = 0;
 
@@ -273,6 +274,39 @@ struct SIMPLEQUEST_API FQuestToDoNodeState
 	 */
 	UPROPERTY()
 	FOriginatingEventID LastIncomingEventID;
+
+	/**
+	 * For a Step: the objective this game is running for it, until the Step lets go of it. One that has completed is kept to the end
+	 * of the frame it completed in. The game's quest manager is the objective's outer. Not saved: a load starts a new one.
+	 */
+	UPROPERTY()
+	TObjectPtr<UQuestObjective> Objective;
+
+	/**
+	 * For a Step: what it was last started with - the caller's input, with what the manager stamped on it. The Step's events carry
+	 * it, and its completion passes the origin chain on. Cleared when the Step is deactivated or its run ends. Not saved: a load
+	 * takes it from the Step's latest start in the quest's history.
+	 */
+	UPROPERTY()
+	FQuestObjectiveRuntimeContext Received;
+
+	/**
+	 * For a Step: what its objective last completed with, and what that completion passes on to whatever the Step leads to. Kept
+	 * until the completion goes through, which unmet prerequisites can put off.
+	 */
+	UPROPERTY()
+	FQuestObjectiveTriggerContext CompletionContext;
+
+	UPROPERTY()
+	FQuestObjectiveActivationParams ForwardParams;
+
+	/**
+	 * For a Step: how many times UQuestStep::InterruptObjective has been called in this game - something other than the objective
+	 * decided how the Step ends. Compared before and after game code runs while the Step starts, and while its objective finishes,
+	 * because either can be when that happens. It only goes up.
+	 */
+	UPROPERTY()
+	int32 TimesInterrupted = 0;
 
 	/**
 	 * The manager offered this placement through a giver. Prerequisites then gate activation as well: the give checks them. Without

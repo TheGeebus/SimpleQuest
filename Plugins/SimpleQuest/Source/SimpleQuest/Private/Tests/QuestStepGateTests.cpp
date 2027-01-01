@@ -306,6 +306,15 @@ public:
 	/** The manager's counter when the node's latest run started, as its record of the node says. Zero if it has never started. */
 	static int32 StartedAt(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node) { return M->ReadRecord(*Node).StartedAt; }
 
+	/** The objective this manager's game holds for the Step, as its record of the Step says. Null when it holds none. */
+	static UQuestObjective* LiveObjective(const UQuestManagerSubsystem* M, const UQuestStep* Step) { return M->ReadRecord(*Step).Objective; }
+
+	/** What the Step was last started with in this manager's game, as its record of the Step says. */
+	static const FQuestObjectiveRuntimeContext& Received(const UQuestManagerSubsystem* M, const UQuestStep* Step)
+	{
+		return M->ReadRecord(*Step).Received;
+	}
+
 	/** Gives a Prerequisite Rule the fact it keeps, and hands back what it checks for the test to fill in. */
 	static FPrerequisiteExpression& MakeRule(UQuestPrereqRuleNode* Rule, const FGameplayTag Fact) { Rule->GroupTag = Fact; return Rule->Expression; }
 
@@ -721,13 +730,20 @@ namespace QuestStepGateTest
 		}
 		void Give(const FGameplayTag Tag) { Signals->PublishMessage(Tag_Channel_QuestGiven, FQuestGivenEvent(Tag)); }
 
+		/** The objective this game holds for a Step, and what the Step was last started with in this game. Both are on the game's record. */
+		UQuestObjective* LiveObjective(const UQuestStep* Step) const { return FQuestStepGateTestAccess::LiveObjective(Manager, Step); }
+		const FQuestObjectiveRuntimeContext& Received(const UQuestStep* Step) const
+		{
+			return FQuestStepGateTestAccess::Received(Manager, Step);
+		}
+
 		UQuestStepGateTestObjective* ObjectiveOf(const UQuestStep* Step) const
 		{
-			return Cast<UQuestStepGateTestObjective>(Step->GetLiveObjective());
+			return Cast<UQuestStepGateTestObjective>(LiveObjective(Step));
 		}
 		UQuestStepGateTestCounter* CounterOf(const UQuestStep* Step) const
 		{
-			return Cast<UQuestStepGateTestCounter>(Step->GetLiveObjective());
+			return Cast<UQuestStepGateTestCounter>(LiveObjective(Step));
 		}
 
 		/** Gives Gated a counting objective that needs this many units, registers the questline, and starts Gated. Null if that failed. */
@@ -1433,7 +1449,7 @@ bool FQuestStepGate_GiveStartsOnlyWhatIsOnOffer::RunTest(const FString& Paramete
 		F.RequestActivation(TAG_StepGate_Gated);
 		F.Give(TAG_StepGate_Source);
 		TestTrue(TEXT("the other copy is the original: this copy started"), F.IsLive(TAG_StepGate_Gated));
-		TestNull(TEXT("the other copy is the original: the objective it is running"), F.Source->GetLiveObjective());
+		TestNull(TEXT("the other copy is the original: the objective it is running"), F.LiveObjective(F.Source));
 	}
 	return true;
 }
@@ -2226,7 +2242,7 @@ bool FQuestStepGate_ResolveQuestStopsTheObjective::RunTest(const FString& Parame
 
 	F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
 	TestEqual(TEXT("times Gated's objective was told it was interrupted"), Objective->Interruptions, 1);
-	TestNull(TEXT("Gated's live objective after Gated was resolved"), F.Gated->GetLiveObjective());
+	TestNull(TEXT("Gated's live objective after Gated was resolved"), F.LiveObjective(F.Gated));
 
 	// The objective warns each time it tells a framework that has stopped listening: once for the completion, and once for each
 	// of the four reports below.
@@ -2422,7 +2438,7 @@ bool FQuestStepGate_BlockRefusesResolveQuest::RunTest(const FString& Parameters)
 		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done, bForce);
 		TestEqual(*Label(TEXT("PROGRESS REFUSED events for Gated naming the block")), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 1);
 		if (!TestFalse(*Label(TEXT("Gated completed while Blocked")), F.IsCompleted(TAG_StepGate_Gated))) continue;   // nothing left to ask
-		TestNotNull(*Label(TEXT("Gated's live objective after the refusal")), F.Gated->GetLiveObjective());
+		TestNotNull(*Label(TEXT("Gated's live objective after the refusal")), F.LiveObjective(F.Gated));
 
 		F.ClearBlock(TAG_StepGate_Gated);
 		TestFalse(*Label(TEXT("clearing the block replayed the refused call")), F.IsCompleted(TAG_StepGate_Gated));
@@ -2560,7 +2576,7 @@ bool FQuestStepGate_ResolveQuestPassesItsCallersDetails::RunTest(const FString& 
 		TestTrue(TEXT("first: COMPLETED says it came from outside the graph"),
 			F.Listener->Completions[0].Source == EQuestResolutionSource::External);
 		TestTrue(TEXT("first: Source was started with the caller's custom tag"),
-			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+			F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other);
 	}
 	{
 		FFixture F;
@@ -2582,7 +2598,7 @@ bool FQuestStepGate_ResolveQuestPassesItsCallersDetails::RunTest(const FString& 
 		TestFalse(TEXT("second: COMPLETED carries the earlier completion's custom tag"), F.Listener->Completions[1].Payload.CustomTag.IsValid());
 		TestTrue(TEXT("second: Source went Live again"), F.IsLive(TAG_StepGate_Source));
 		TestFalse(TEXT("second: Source was started with the earlier completion's custom tag"),
-			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag.IsValid());
+			F.Received(F.Source).IncomingParams.CustomTag.IsValid());
 	}
 	return true;
 }
@@ -2628,7 +2644,7 @@ bool FQuestStepGate_ResolveQuestEndsWhatRunsInside::RunTest(const FString& Param
 		TestFalse(TEXT("Chapter is Live after it was resolved"), F.IsLive(TAG_StepGate_Chapter));
 		TestTrue(TEXT("Source, which the outcome is wired to, went Live"), F.IsLive(TAG_StepGate_Source));
 		TestTrue(TEXT("Source was started with the caller's custom tag"),
-			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+			F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other);
 		if (TestEqual(TEXT("COMPLETED events for Chapter"), F.Listener->Completions.Num(), 1))
 		{
 			TestTrue(TEXT("COMPLETED carries the caller's custom tag"), F.Listener->Completions[0].Payload.CustomTag == TAG_StepGate_Other);
@@ -3126,7 +3142,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 			TestEqual(*(Case + TEXT("starts in Source's history when that event went out")), StartsByThen, 1);
 			TestEqual(*(Case + TEXT("the events Source's subscribers heard, in order")), F.Listener->SequenceText(),
 				HeardFirst + TEXT(", Source Ended"));
-			TestNull(*(Case + TEXT("Source's objective")), F.Source->GetLiveObjective());
+			TestNull(*(Case + TEXT("Source's objective")), F.LiveObjective(F.Source));
 			TestFalse(*(Case + TEXT("Source is Live")), F.IsLive(TAG_StepGate_Source));
 			TestEqual(*(Case + TEXT("starts in Source's history")), F.StartsOf(TAG_StepGate_Source), 1);
 			TestEqual(*(Case + TEXT("ENTRY RECORDED events for Source")), F.AnnouncedStartsOf(TAG_StepGate_Source), 1);
@@ -3143,7 +3159,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 			const FString Case = TEXT("deactivated on ") + EventName + TEXT(": ");
 			TestEqual(*(Case + TEXT("the events Source's subscribers heard, in order")), F.Listener->SequenceText(),
 				HeardFirst + TEXT(", Source Deactivated"));
-			TestNull(*(Case + TEXT("Source's objective")), F.Source->GetLiveObjective());
+			TestNull(*(Case + TEXT("Source's objective")), F.LiveObjective(F.Source));
 			TestFalse(*(Case + TEXT("Source is Live")), F.IsLive(TAG_StepGate_Source));
 			TestEqual(*(Case + TEXT("starts in Source's history")), F.StartsOf(TAG_StepGate_Source), 1);
 		}
@@ -3157,7 +3173,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 			{
 				F.Deactivate(TAG_StepGate_Source);
 				F.RequestActivation(TAG_StepGate_Source);
-				SecondObjective = F.Source->GetLiveObjective();
+				SecondObjective = F.LiveObjective(F.Source);
 			});
 
 			F.RequestActivation(TAG_StepGate_Source);
@@ -3166,7 +3182,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 				HeardFirst + TEXT(", Source Deactivated, Source Activated, Source Started"));
 			TestTrue(*(Case + TEXT("Source is Live")), F.IsLive(TAG_StepGate_Source));
 			if (!TestNotNull(*(Case + TEXT("the second start's objective")), SecondObjective)) return false;
-			TestTrue(*(Case + TEXT("Source still has the second start's objective")), F.Source->GetLiveObjective() == SecondObjective);
+			TestTrue(*(Case + TEXT("Source still has the second start's objective")), F.LiveObjective(F.Source) == SecondObjective);
 			TestEqual(*(Case + TEXT("starts in Source's history")), F.StartsOf(TAG_StepGate_Source), 2);
 			F.FireTrigger(TAG_StepGate_Source);
 			TestEqual(*(Case + TEXT("units that reached Source's objective from one trigger fire")), F.ObjectiveOf(F.Source)->FiresReceived, 1);
@@ -3182,7 +3198,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 			F.RequestActivation(TAG_StepGate_Source);
 			const FString Case = TEXT("a new game on ") + EventName + TEXT(": ");
 			TestEqual(*(Case + TEXT("the events Source's subscribers heard, in order")), F.Listener->SequenceText(), HeardFirst);
-			TestNull(*(Case + TEXT("Source's objective")), F.Source->GetLiveObjective());
+			TestNull(*(Case + TEXT("Source's objective")), F.LiveObjective(F.Source));
 			TestFalse(*(Case + TEXT("Source counts as having started")), F.IsStarted(TAG_StepGate_Source));
 			TestEqual(*(Case + TEXT("starts in Source's history")), F.StartsOf(TAG_StepGate_Source), 0);
 			TestEqual(*(Case + TEXT("ENTRY RECORDED events for Source")), F.AnnouncedStartsOf(TAG_StepGate_Source), 0);
@@ -3203,7 +3219,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 		F.RequestActivation(TAG_StepGate_Source);
 		TestEqual(TEXT("resolved once its prerequisite is met: the events Source's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Source Activated, PrereqsMet, Source Ended")));
-		TestNull(TEXT("resolved once its prerequisite is met: Source's objective"), F.Source->GetLiveObjective());
+		TestNull(TEXT("resolved once its prerequisite is met: Source's objective"), F.LiveObjective(F.Source));
 	}
 	{
 		// A Step that has ended reports nothing about its prerequisites, even if they changed while it was starting.
@@ -3237,7 +3253,7 @@ bool FQuestStepGate_EndingAStepWhileItStarts::RunTest(const FString& Parameters)
 
 		F.RequestActivation(TAG_StepGate_Source);
 		TestTrue(TEXT("resolved with its prerequisite unmet: the manager holds the completion"), F.IsHolding(TAG_StepGate_Source));
-		TestNull(TEXT("resolved with its prerequisite unmet: Source's objective"), F.Source->GetLiveObjective());
+		TestNull(TEXT("resolved with its prerequisite unmet: Source's objective"), F.LiveObjective(F.Source));
 		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
 		TestEqual(TEXT("resolved with its prerequisite unmet: the events Source's subscribers had heard once it was met"),
 			F.Listener->SequenceText(), FString(TEXT("Source Activated, Source Started, Source Ended")));
@@ -3349,7 +3365,7 @@ bool FQuestStepGate_EndingAQuestWhileItStarts::RunTest(const FString& Parameters
 		F.RequestActivation(TAG_StepGate_Chapter);
 		TestEqual(TEXT("resolved from inside: the events everyone's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started, Inner Deactivated, Chapter Ended")));
-		TestNull(TEXT("resolved from inside: Inner's objective"), F.Inner->GetLiveObjective());
+		TestNull(TEXT("resolved from inside: Inner's objective"), F.LiveObjective(F.Inner));
 		TestFalse(TEXT("resolved from inside: Chapter is Live"), F.IsLive(TAG_StepGate_Chapter));
 		TestEqual(TEXT("resolved from inside: starts in Chapter's history"), F.StartsOf(TAG_StepGate_Chapter), 1);
 		TestEqual(TEXT("resolved from inside: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 1);
@@ -3371,7 +3387,7 @@ bool FQuestStepGate_EndingAQuestWhileItStarts::RunTest(const FString& Parameters
 		F.RequestActivation(TAG_StepGate_Chapter);
 		TestEqual(TEXT("deactivated from inside: the events everyone's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started, Chapter Deactivated")));
-		TestNotNull(TEXT("deactivated from inside: Inner's objective"), F.Inner->GetLiveObjective());
+		TestNotNull(TEXT("deactivated from inside: Inner's objective"), F.LiveObjective(F.Inner));
 		TestEqual(TEXT("deactivated from inside: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 0);
 	}
 	// Chapter isn't what is resolved this time, but it ends with the questline around it.
@@ -4498,15 +4514,15 @@ bool FQuestStepGate_StoredOutcomeCompletesAStep::RunTest(const FString& Paramete
 	TestTrue(TEXT("Gated completed with the outcome of the later call"), F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
 	TestFalse(TEXT("Gated completed with the outcome of the earlier call"), F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Other));
 	TestFalse(TEXT("Gated is Live after it completed"), F.IsLive(TAG_StepGate_Gated));
-	TestNull(TEXT("an objective for Gated, which never started"), F.Gated->GetLiveObjective());
+	TestNull(TEXT("an objective for Gated, which never started"), F.LiveObjective(F.Gated));
 	TestEqual(TEXT("activations in Gated's history"), F.StartsOf(TAG_StepGate_Gated), 1);
 	TestTrue(TEXT("Source, which the outcome is wired to, went Live"), F.IsLive(TAG_StepGate_Source));
 	TestTrue(TEXT("Source was started with the custom tag that Resolve Quest passed"),
-		F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+		F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other);
 
 	if (!F.StartLive(*this, F.Gated)) return false;
 	TestEqual(TEXT("COMPLETED events for Gated after it was activated a second time"), F.Listener->Completions.Num(), 1);
-	TestNotNull(TEXT("an objective for Gated the second time"), F.Gated->GetLiveObjective());
+	TestNotNull(TEXT("an objective for Gated the second time"), F.LiveObjective(F.Gated));
 	return true;
 }
 
@@ -4547,7 +4563,7 @@ bool FQuestStepGate_StoredOutcomeWaits::RunTest(const FString& Parameters)
 			const FString Case = Who + TEXT("prerequisite unmet: ");
 			TestFalse(*(Case + TEXT("Gated completed before the door was open")), F.IsCompleted(TAG_StepGate_Gated));
 			TestTrue(*(Case + TEXT("Gated's completion waits")), F.IsHolding(TAG_StepGate_Gated));
-			TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.Gated->GetLiveObjective());
+			TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.LiveObjective(F.Gated));
 
 			F.WorldState->AddFact(TAG_StepGate_DoorOpen);
 			TestTrue(*(Case + TEXT("Gated completed once the door was open")), F.IsCompleted(TAG_StepGate_Gated));
@@ -4641,13 +4657,13 @@ bool FQuestStepGate_ForceCompletesAnUntouchedStep::RunTest(const FString& Parame
 		TestEqual(*(Case + TEXT("the events Gated's subscribers heard, in order")), F.Listener->SequenceText(), FString(TEXT("Activated, Ended")));
 		TestTrue(*(Case + TEXT("Gated completed")), F.IsCompleted(TAG_StepGate_Gated));
 		TestFalse(*(Case + TEXT("Gated is Live after it completed")), F.IsLive(TAG_StepGate_Gated));
-		TestNull(*(Case + TEXT("an objective for Gated, which never started")), F.Gated->GetLiveObjective());
+		TestNull(*(Case + TEXT("an objective for Gated, which never started")), F.LiveObjective(F.Gated));
 		TestEqual(*(Case + TEXT("activations in Gated's history")), F.StartsOf(TAG_StepGate_Gated), 1);
 		TestTrue(*(Case + TEXT("Gated's history has the custom tag that Resolve Quest passed")),
 			F.QuestState->GetLatestEntry(TAG_StepGate_Gated).ActivationParamsSnapshot.CustomTag == TAG_StepGate_Other);
 		TestTrue(*(Case + TEXT("Source went Live")), F.IsLive(TAG_StepGate_Source));
 		TestTrue(*(Case + TEXT("Source was started with the custom tag that Resolve Quest passed")),
-			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other);
+			F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other);
 	}
 	{
 		FFixture F;
@@ -4982,14 +4998,14 @@ bool FQuestStepGate_ResolveQuestAcrossASave::RunTest(const FString& Parameters)
 		F.Restore();
 		if (!bActivated) { F.RequestActivation(TAG_StepGate_Gated); }
 		TestFalse(*(Case + TEXT("Gated completed before the door was open")), F.IsCompleted(TAG_StepGate_Gated));
-		TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.Gated->GetLiveObjective());
+		TestNull(*(Case + TEXT("an objective for Gated, whose outcome is already decided")), F.LiveObjective(F.Gated));
 
 		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
 		TestTrue(*(Case + TEXT("Gated completed with the outcome from the save once the door was open")),
 			F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
 		TestTrue(*(Case + TEXT("Source went Live")), F.IsLive(TAG_StepGate_Source));
 		TestEqual(*(Case + TEXT("Source was started with the custom tag that Resolve Quest passed before the save")),
-			F.Source->GetReceivedRuntimeContext().IncomingParams.CustomTag == TAG_StepGate_Other, !bByObjective);
+			F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other, !bByObjective);
 	}
 	for (const bool bRestoredFirst : { true, false })
 	{
@@ -5812,7 +5828,7 @@ namespace QuestStepGateTest
 		/** How a Step's running objective was started, or nothing when it has none. One that has finished doesn't count. */
 		TOptional<EQuestActivationProvenance> RunningSince(const UQuestStep* Step) const
 		{
-			const UQuestObjective* Objective = Step->GetLiveObjective();
+			const UQuestObjective* Objective = LiveObjective(Step);
 			if (!Objective || Objective->HasCompleted()) return {};
 			if (const UQuestStepGateTestCounter* Counter = Cast<UQuestStepGateTestCounter>(Objective)) return Counter->StartedAs;
 			return CastChecked<UQuestStepGateTestObjective>(Objective)->StartedAs;
@@ -6160,7 +6176,8 @@ namespace QuestStepGateTest
 		// Which start this is comes from Inner's history, which a save keeps, so a game that is loaded part way does the same.
 		UQuestStepGateTestObjective::WhenStarted = [&F](UQuestStepGateTestObjective& Objective)
 		{
-			if (Objective.GetOuter() == F.Inner && F.StartsOf(TAG_StepGate_Inner) == 1) { Objective.CompleteNow(TAG_StepGate_Done); }
+			const bool bIsInners = Objective.GetOwningStepTag() == TAG_StepGate_Inner;
+			if (bIsInners && F.StartsOf(TAG_StepGate_Inner) == 1) { Objective.CompleteNow(TAG_StepGate_Done); }
 		};
 		return true;
 	}
@@ -8357,6 +8374,503 @@ bool FQuestNodeCall_AGatePassesOnOnceForTwoWires::RunTest(const FString& Paramet
 	if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
 	if (!TestEqual(TEXT("times the node between Source and the gate was reached"), Through->TimesActivated, 1)) return false;
 	TestEqual(TEXT("times the gate passed Source's completion on"), Counter->TimesActivated, 1);
+	return true;
+}
+
+/**
+ * Two games can run the same Step at the same time. The objective a Step is running is what one game knows about it, and belongs to
+ * that game. The Step used to hold it, and every game that runs the questline shares the Step: a second game that started the Step
+ * took the first game's objective away, and the first game's completion was then worked out from the second game's objective.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_TwoGamesRunOneStep,
+	"SimpleQuest.NodeCall.TwoGamesCanRunTheSameStepAtTheSameTime", QuestStepGateTest::Flags)
+bool FQuestNodeCall_TwoGamesRunOneStep::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	if (!First.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the first game"), FirstObjective)) return false;
+	TestTrue(TEXT("the first game's objective belongs to that game's quest manager, not to the Step both games share"),
+		FirstObjective->GetTypedOuter<UQuestManagerSubsystem>() == First.Manager);
+
+	if (!Second.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* SecondObjective = Second.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the second game"), SecondObjective)) return false;
+	TestTrue(TEXT("each game runs an objective of its own"), FirstObjective != SecondObjective);
+	TestTrue(TEXT("the first game still runs the objective it started, after the second game started Source"),
+		First.ObjectiveOf(First.Source) == FirstObjective);
+
+	FirstObjective->CompleteNow(TAG_StepGate_Done);
+	TestTrue(TEXT("Source completed in the first game, whose objective completed"), First.IsCompleted(TAG_StepGate_Source));
+	TestFalse(TEXT("Source completed in the second game, whose objective is still running"), Second.IsCompleted(TAG_StepGate_Source));
+	TestTrue(TEXT("Source is still Live in the second game"), Second.IsLive(TAG_StepGate_Source));
+	TestTrue(TEXT("the second game's objective has been told nothing about ending"),
+		SecondObjective->GetDeactivationReason() == EQuestObjectiveDeactivationReason::Unspecified);
+	TestTrue(TEXT("the second game still runs the objective it started, after the first game's completed"),
+		Second.ObjectiveOf(First.Source) == SecondObjective);
+
+	SecondObjective->CompleteNow(TAG_StepGate_Done);
+	TestTrue(TEXT("Source completed in the second game once its own objective completed"), Second.IsCompleted(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * Deactivating a Step in one game interrupts that game's objective, and leaves alone the one another game is running for the same
+ * Step. It used to interrupt whichever objective the shared Step held, which was the one started last.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStepDeactivatedInOneGameRunsOnInAnother,
+	"SimpleQuest.NodeCall.AStepDeactivatedInOneGameKeepsItsObjectiveInAnother", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStepDeactivatedInOneGameRunsOnInAnother::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	if (!First.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Source);
+	if (!Second.StartLive(*this, First.Source)) return false;
+	UQuestStepGateTestObjective* SecondObjective = Second.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source runs in the first game"), FirstObjective)
+		|| !TestNotNull(TEXT("the objective Source runs in the second game"), SecondObjective))
+	{
+		return false;
+	}
+
+	First.Deactivate(TAG_StepGate_Source);
+	TestFalse(TEXT("Source is Live in the first game, which deactivated it"), First.IsLive(TAG_StepGate_Source));
+	TestEqual(TEXT("times the first game's objective was interrupted"), FirstObjective->Interruptions, 1);
+	TestNull(TEXT("an objective for Source in the first game after that"), First.ObjectiveOf(First.Source));
+	TestEqual(TEXT("times the second game's objective was interrupted"), SecondObjective->Interruptions, 0);
+	TestTrue(TEXT("Source is still Live in the second game"), Second.IsLive(TAG_StepGate_Source));
+	TestTrue(TEXT("the second game still runs the objective it started"), Second.ObjectiveOf(First.Source) == SecondObjective);
+
+	SecondObjective->CompleteNow(TAG_StepGate_Done);
+	TestTrue(TEXT("Source completed in the second game once its objective completed"), Second.IsCompleted(TAG_StepGate_Source));
+	TestFalse(TEXT("Source completed in the first game, which deactivated it"), First.IsCompleted(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * A Step that is deactivated in one game while it is still starting in another gets its objective in the game where it is starting.
+ * A start that something ends before it has finished gets no objective, and the manager finds that out by counting how many times
+ * the Step was interrupted. That count is one game's. The Step used to keep it, so an interruption in any game called off a start
+ * in every other.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStartIsCalledOffOnlyByItsOwnGame,
+	"SimpleQuest.NodeCall.AStepDeactivatedInOneGameWhileItStartsInAnotherStillGetsItsObjectiveThere", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStartIsCalledOffOnlyByItsOwnGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+	if (!Second.StartLive(*this, First.Source)) return false;
+
+	// The first game's STARTED goes out before its objective is made. A subscriber to it deactivates the Step in the second game.
+	First.FollowByName({ TAG_StepGate_Source });
+	First.Listener->Answers.Add(TEXT("Source Started"), [&Second]() { Second.Deactivate(TAG_StepGate_Source); });
+	if (!First.StartLive(*this, First.Source)) return false;
+
+	TestFalse(TEXT("Source is Live in the second game, which deactivated it"), Second.IsLive(TAG_StepGate_Source));
+	TestNull(TEXT("an objective for Source in the second game after that"), Second.ObjectiveOf(First.Source));
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Source);
+	if (!TestNotNull(TEXT("the objective Source got in the first game, where nothing ended it"), FirstObjective)) return false;
+	FirstObjective->CompleteNow(TAG_StepGate_Done);
+	TestTrue(TEXT("Source completed in the first game once that objective completed"), First.IsCompleted(TAG_StepGate_Source));
+	return true;
+}
+
+/**
+ * A Step's events in one game carry what the Step was started with in that game. What a Step was started with is what one game knows
+ * about it. The Step used to keep it, so starting the Step in a second game replaced what the first game's events went on to carry.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStepsEventsCarryItsOwnGamesStart,
+	"SimpleQuest.NodeCall.AStepsEventsInOneGameCarryWhatItWasStartedWithInThatGame", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStepsEventsCarryItsOwnGamesStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// The first game starts Gated with custom data. The second starts it with none.
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	First.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, Details));
+	if (!TestTrue(TEXT("Gated went Live in the first game"), First.IsLive(TAG_StepGate_Gated))) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs in the first game"), FirstObjective)) return false;
+	if (!Second.StartLive(*this, First.Gated)) return false;
+
+	FirstObjective->CompleteNow(TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the first game"), First.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("the first game's COMPLETED carries the custom data Gated was started with there"),
+		First.Listener->Completions[0].Payload.CustomData.IsValid());
+
+	UQuestStepGateTestObjective* SecondObjective = Second.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs in the second game"), SecondObjective)) return false;
+	SecondObjective->CompleteNow(TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the second game"), Second.Listener->Completions.Num(), 1)) return false;
+	TestFalse(TEXT("the second game's COMPLETED carries custom data, which Gated was started without there"),
+		Second.Listener->Completions[0].Payload.CustomData.IsValid());
+	return true;
+}
+
+/**
+ * A completion that one game is holding goes through with what that game's objective completed with. What an objective completed
+ * with is kept until the completion goes through, and unmet prerequisites can hold a completion for as long as they stay unmet. The
+ * Step used to keep it, so the same Step completing in another game in the meantime replaced it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AHeldCompletionKeepsItsOwnGamesDetails,
+	"SimpleQuest.NodeCall.ACompletionHeldInOneGameGoesThroughWithWhatItsObjectiveCompletedWithThere", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AHeldCompletionKeepsItsOwnGamesDetails::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture First;
+	FFixture Second;
+	if (!First.Build(*this) || !Second.Build(*this)) return false;
+	FAccess::Prerequisites(First.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+	Second.Graph = First.Graph;
+	First.Register();
+	Second.Register();
+
+	// The first game's door is shut, so Gated's completion there is held.
+	if (!First.StartLive(*this, First.Gated)) return false;
+	UQuestStepGateTestObjective* FirstObjective = First.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs in the first game"), FirstObjective)) return false;
+	FQuestObjectiveTriggerContext Details;
+	Details.CustomTag = TAG_StepGate_Other;
+	FirstObjective->CompleteNow(TAG_StepGate_Done, Details);
+	if (!TestTrue(TEXT("the first game is holding Gated's completion"), First.IsHolding(TAG_StepGate_Gated))) return false;
+
+	// The second game's door is open. Gated completes there at once, with no details.
+	Second.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!Second.StartLive(*this, First.Gated)) return false;
+	UQuestStepGateTestObjective* SecondObjective = Second.ObjectiveOf(First.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs in the second game"), SecondObjective)) return false;
+	SecondObjective->CompleteNow(TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the second game"), Second.Listener->Completions.Num(), 1)) return false;
+	TestFalse(TEXT("the second game's COMPLETED carries a custom tag, which its objective completed without"),
+		Second.Listener->Completions[0].Payload.CompletionTrigger.CustomTag.IsValid());
+
+	First.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	if (!TestEqual(TEXT("COMPLETED events for Gated in the first game once its door opened"), First.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("the first game's COMPLETED carries the custom tag its objective completed with"),
+		First.Listener->Completions[0].Payload.CompletionTrigger.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A Step that ends keeps nothing of what it was started with. What a caller starts a Step with is kept while the Step runs, because
+ * the Step's events carry it. Once the Step is deactivated, or its questline's run is ended, an event for that Step must not carry
+ * the details of a start that is over.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AStepThatEndsKeepsNothingOfItsStart,
+	"SimpleQuest.NodeCall.AStepThatEndsKeepsNothingOfWhatItWasStartedWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AStepThatEndsKeepsNothingOfItsStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	const FQuestActivationRequestEvent StartWithDetails(TAG_StepGate_Gated, Details);
+
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, StartWithDetails);
+	if (!TestTrue(TEXT("Gated went Live"), F.IsLive(TAG_StepGate_Gated))) return false;
+	TestTrue(TEXT("Gated keeps the custom data it was started with while it runs"), F.Received(F.Gated).IncomingParams.CustomData.IsValid());
+	F.Deactivate(TAG_StepGate_Gated);
+	TestFalse(TEXT("Gated keeps the custom data it was started with once it is deactivated"),
+		F.Received(F.Gated).IncomingParams.CustomData.IsValid());
+
+	// A Step that completed is not deactivated, so ending the run is what clears it.
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, StartWithDetails);
+	if (!TestTrue(TEXT("Gated went Live again"), F.IsLive(TAG_StepGate_Gated))) return false;
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get());
+	TestFalse(TEXT("Gated keeps the custom data it was started with once its questline's run is ended"),
+		F.Received(F.Gated).IncomingParams.CustomData.IsValid());
+	return true;
+}
+
+/**
+ * An objective that completed is let go at the end of the frame it completed in. Until then the game goes on listening to it, so the
+ * rest of the Blueprint chain that completed it still reaches the framework.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ACompletedObjectiveIsReleasedAtTheEndOfTheFrame,
+	"SimpleQuest.NodeCall.AnObjectiveThatCompletedIsReleasedAtTheEndOfThatFrame", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ACompletedObjectiveIsReleasedAtTheEndOfTheFrame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	if (!F.StartLive(*this, F.Gated)) return false;
+	const TStrongObjectPtr<UQuestStepGateTestObjective> Objective(F.ObjectiveOf(F.Gated));
+	if (!TestTrue(TEXT("the objective Gated runs"), Objective.IsValid())) return false;
+
+	Objective->CompleteNow(TAG_StepGate_Done);
+	TestFalse(TEXT("the objective is released in the frame it completed in"), Objective->IsReleased());
+	F.World.GetTestWorld()->GetTimerManager().Tick(0.1f);
+	TestTrue(TEXT("the objective is released once that frame has ended"), Objective->IsReleased());
+	TestNull(TEXT("an objective the game still holds for Gated"), F.LiveObjective(F.Gated));
+	return true;
+}
+
+/**
+ * A Step that Resolve Quest completes carries what it was started with, and passes on what its start came through. Resolve Quest ends
+ * the Step first, which clears what the Step was started with, and then completes it, so the manager keeps the Step's start aside
+ * across the two.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_AResolvedStepCompletesWithItsStart,
+	"SimpleQuest.NodeCall.AStepThatResolveQuestCompletesCarriesWhatItWasStartedWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_AResolvedStepCompletesWithItsStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+	F.Register();
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	Details.OriginChain.Add(TAG_StepGate_Other);
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, Details));
+	if (!TestTrue(TEXT("Gated went Live"), F.IsLive(TAG_StepGate_Gated))) return false;
+
+	F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+	if (!TestEqual(TEXT("COMPLETED events for Gated"), F.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("COMPLETED carries the custom data Gated was started with"), F.Listener->Completions[0].Payload.CustomData.IsValid());
+	if (!TestTrue(TEXT("Source went Live"), F.IsLive(TAG_StepGate_Source))) return false;
+	TestTrue(TEXT("Source's start lists what Gated's start came through"),
+		F.Received(F.Source).IncomingParams.OriginChain.Contains(TAG_StepGate_Other));
+	return true;
+}
+
+/**
+ * A save made while an objective cleans up after completing is loaded, and its Step completes with everything the objective completed
+ * with. The objective is not saved once it has completed, so the save carries the outcome, what the objective completed with, what it
+ * passed on to the next Step, and what the Step was started with.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ASaveFromAnObjectivesCleanupKeepsItsCompletion,
+	"SimpleQuest.NodeCall.ASaveMadeWhileAnObjectiveCleansUpCompletesItsStepWithWhatTheObjectiveCompletedWith", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ASaveFromAnObjectivesCleanupKeepsItsCompletion::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	const auto SetUp = [this](FFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+		return true;
+	};
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FFixture F;
+		if (!SetUp(F)) return false;
+		F.Register();
+		// A completion event says who completed the Step, and not who started it, so what shows that the Step's start was kept is the
+		// next Step's start: it lists everything the completing Step's start came through.
+		FQuestObjectiveActivationParams StartedWith;
+		StartedWith.OriginChain.Add(TAG_StepGate_Other);
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, StartedWith));
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(TEXT("the objective Gated runs before the save"), Objective)) return false;
+		Objective->WhenCompleted = [&]() { Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()); };
+		FQuestObjectiveTriggerContext CompletedWith;
+		CompletedWith.CustomTag = TAG_StepGate_Other;
+		FQuestObjectiveActivationParams PassedOn;
+		PassedOn.CustomTag = TAG_StepGate_Other;
+		Objective->CompleteNow(TAG_StepGate_Done, CompletedWith, PassedOn);
+	}
+
+	FFixture F;
+	if (!SetUp(F)) return false;
+	F.NameItsQuestline(Save);
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	TestTrue(TEXT("Gated completed with the saved outcome once loaded"), F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
+	if (!TestEqual(TEXT("COMPLETED events for Gated once loaded"), F.Listener->Completions.Num(), 1)) return false;
+	TestTrue(TEXT("COMPLETED carries the custom tag the objective completed with before the save"),
+		F.Listener->Completions[0].Payload.CompletionTrigger.CustomTag == TAG_StepGate_Other);
+	if (!TestTrue(TEXT("Source went Live once loaded"), F.IsLive(TAG_StepGate_Source))) return false;
+	TestTrue(TEXT("Source's start lists what Gated's start came through before the save"),
+		F.Received(F.Source).IncomingParams.OriginChain.Contains(TAG_StepGate_Other));
+	TestTrue(TEXT("Source was started with the custom tag the objective passed on before the save"),
+		F.Received(F.Source).IncomingParams.CustomTag == TAG_StepGate_Other);
+	return true;
+}
+
+/**
+ * A save made while Resolve Quest ends a Step's objective is loaded, and the Step completes and passes on what its start came
+ * through. The objective is gone by then and the completion is still to come, so the save carries what the Step was started with.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ASaveDuringResolveQuestKeepsTheStepsStart,
+	"SimpleQuest.NodeCall.ASaveMadeWhileResolveQuestEndsAStepsObjectiveCompletesTheStepWithWhatItsStartCameThrough", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ASaveDuringResolveQuestKeepsTheStepsStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	const auto SetUp = [this](FFixture& F)
+	{
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Source);
+		return true;
+	};
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FFixture F;
+		if (!SetUp(F)) return false;
+		F.Register();
+		FQuestObjectiveActivationParams StartedWith;
+		StartedWith.OriginChain.Add(TAG_StepGate_Other);
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, StartedWith));
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(TEXT("the objective Gated runs before the save"), Objective)) return false;
+		Objective->WhenInterrupted = [&]() { Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()); };
+		F.Resolve(TAG_StepGate_Gated, TAG_StepGate_Done);
+	}
+
+	FFixture F;
+	if (!SetUp(F)) return false;
+	F.NameItsQuestline(Save);
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	TestTrue(TEXT("Gated completed with the outcome Resolve Quest gave once loaded"),
+		F.QuestState->HasResolvedWith(TAG_StepGate_Gated, TAG_StepGate_Done));
+	if (!TestTrue(TEXT("Source went Live once loaded"), F.IsLive(TAG_StepGate_Source))) return false;
+	TestTrue(TEXT("Source's start lists what Gated's start came through before the save"),
+		F.Received(F.Source).IncomingParams.OriginChain.Contains(TAG_StepGate_Other));
+	return true;
+}
+
+/**
+ * A save made while a Step starts is loaded into a game that had ended that Step before, and the Step gets its objective. A start
+ * is called off when the Step was ended since it began, which the manager tells by counting the times each Step was ended. That
+ * count is not saved, so a start that a load brings back is measured from the count the loading game has.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ALoadedStartIsMeasuredFromTheLoadingGame,
+	"SimpleQuest.NodeCall.ASaveMadeWhileAStepStartsGivesItItsObjectiveInAGameThatEndedThatStepBefore", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ALoadedStartIsMeasuredFromTheLoadingGame::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.FollowByName({ TAG_StepGate_Gated });
+	F.Register();
+	if (!F.StartLive(*this, F.Gated)) return false;
+	F.Deactivate(TAG_StepGate_Gated);
+
+	// Saved from inside STARTED, which the manager publishes before it starts the Step's objective.
+	FSimpleQuestSaveSnapshot Save;
+	F.Listener->Answers.Add(TEXT("Gated Started"), [&]() { Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld()); });
+	FQuestObjectiveActivationParams Details;
+	Details.CustomData = FInstancedStruct::Make<FVector>(FVector::OneVector);
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, Details));
+	if (!TestNotNull(TEXT("the objective Gated runs before the save is loaded"), F.ObjectiveOf(F.Gated))) return false;
+
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs once the save is loaded"), Objective)) return false;
+	const int32 CompletionsBefore = F.Listener->Completions.Num();
+	Objective->CompleteNow(TAG_StepGate_Done);
+	if (!TestTrue(TEXT("Gated completed once the save was loaded"), F.Listener->Completions.Num() > CompletionsBefore)) return false;
+	TestTrue(TEXT("COMPLETED carries the custom data Gated was started with before the save"),
+		F.Listener->Completions.Last().Payload.CustomData.IsValid());
+	return true;
+}
+
+/**
+ * A save made after a Step was ended while it started is loaded, and the Step gets no objective. The start is still on the manager's
+ * list when the save is made, and the count that says the Step was ended since is not saved, so the save says so itself.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ASavedStartThatWasCalledOffStaysCalledOff,
+	"SimpleQuest.NodeCall.ASaveMadeAfterAStepWasEndedWhileItStartedGivesItNoObjectiveWhenLoaded", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ASavedStartThatWasCalledOffStaysCalledOff::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.FollowByName({ TAG_StepGate_Gated });
+		F.Register();
+		F.Listener->Answers.Add(TEXT("Gated Started"), [&]()
+		{
+			F.Deactivate(TAG_StepGate_Gated);
+			Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+		});
+		F.RequestActivation(TAG_StepGate_Gated);
+		if (!TestNull(TEXT("an objective for Gated in the game that made the save"), F.LiveObjective(F.Gated))) return false;
+	}
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.NameItsQuestline(Save);
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	TestNull(TEXT("an objective for Gated once the save is loaded"), F.LiveObjective(F.Gated));
+	TestFalse(TEXT("Gated is Live once the save is loaded"), F.IsLive(TAG_StepGate_Gated));
+	return true;
+}
+
+/**
+ * Restoring a questline a second time leaves a running Step the objective it has. A game can ask for its questlines to be restored
+ * more than once after one load, and the objective the first restore brought back has the saved progress.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestNodeCall_ASecondRestoreKeepsTheObjective,
+	"SimpleQuest.NodeCall.RestoringAQuestlineASecondTimeLeavesARunningStepTheObjectiveItHas", QuestStepGateTest::Flags)
+bool FQuestNodeCall_ASecondRestoreKeepsTheObjective::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FSimpleQuestSaveSnapshot Save;
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		Save = USimpleQuestBlueprintLibrary::CaptureQuestState(F.World.GetTestWorld());
+	}
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.NameItsQuestline(Save);
+	USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(F.World.GetTestWorld(), Save, false);
+	F.Restore();
+	const UQuestObjective* Restored = F.LiveObjective(F.Gated);
+	if (!TestNotNull(TEXT("the objective Gated runs once the save is loaded"), Restored)) return false;
+	F.Restore();
+	TestTrue(TEXT("Gated runs the same objective after its questline is restored a second time"), F.LiveObjective(F.Gated) == Restored);
 	return true;
 }
 

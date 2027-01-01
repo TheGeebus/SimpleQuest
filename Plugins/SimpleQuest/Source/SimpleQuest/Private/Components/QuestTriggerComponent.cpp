@@ -241,8 +241,14 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
         bool bIsLive = false;
         TArray<FQuestActivationBlocker> StructuralBlockers;
 
-        /** Each quest the fire is aimed at, with how many times it had started when the fire happened. */
-        TArray<TPair<FGameplayTag, int32>> StartsWhenFired;
+        /** A quest the fire is aimed at: how many times it had started when the fire happened, and the other tags that name it. */
+        struct FFiredAt
+        {
+            FGameplayTag Step;
+            int32 Starts = 0;
+            TArray<FGameplayTag> Aliases;
+        };
+        TArray<FFiredAt> FiredAt;
     };
     TArray<FStepDispatch> Dispatches;
     Dispatches.Reserve(Registered.Num());
@@ -266,11 +272,11 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
             {
                 Dispatch.bIsLive |= FQuestLifecycleQuery::IsLive(WorldState, Canonical) && !StateSubsystem->IsContainerTag(Canonical);
                 Dispatch.Channels.AddUnique(Canonical);
-                Dispatch.StartsWhenFired.Emplace(Canonical, StateSubsystem->GetEntryCount(Canonical));
-                for (const FGameplayTag& Alias : StateSubsystem->GetAssetScopedAliasTagsForCanonical(Canonical))
-                {
-                    Dispatch.Channels.AddUnique(Alias);
-                }
+                FStepDispatch::FFiredAt& FiredAt = Dispatch.FiredAt.AddDefaulted_GetRef();
+                FiredAt.Step = Canonical;
+                FiredAt.Starts = StateSubsystem->GetEntryCount(Canonical);
+                FiredAt.Aliases = StateSubsystem->GetAssetScopedAliasTagsForCanonical(Canonical);
+                for (const FGameplayTag& Alias : FiredAt.Aliases) Dispatch.Channels.AddUnique(Alias);
             }
         }
         if (Dispatch.Channels.IsEmpty()) Dispatch.Channels.Add(StepTag);
@@ -293,17 +299,36 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
         {
             // *** A FIRE REACHES THE RUN IT WAS FIRED AT. *** Publishing it to one Step can end another Step's run and start a new one,
             // and that run began after the fire. Its objective waits for the next fire, as a Step that first starts during the publish
-            // does. A Step's objective listens on the Step's own tag, so that is the channel left out.
-            for (const TPair<FGameplayTag, int32>& Step : Dispatch.StartsWhenFired)
+            // does. So each Step is asked again just before its turn, and one that has started since is left out, with the other tags
+            // that name it.
+            //
+            // *** ONE PUBLISH FOR EACH STEP. *** One watched tag can name several Steps, as a tag a Linked Questline gives what it
+            // places does. The bus calls a listener once for a publish however many of its channels the listener is on, and the quest
+            // manager listens for every running Step, so one publish for them all would reach one Step's objective and no other. No
+            // tag carries the fire twice: one that several of the Steps share goes with the first of them, and the watched tag itself
+            // is the first entry here.
+            TArray<FGameplayTag> Sent;
+            for (const FStepDispatch::FFiredAt& FiredAt : Dispatch.FiredAt)
             {
-                if (StateSubsystem->GetEntryCount(Step.Key) == Step.Value) continue;
+                if (StateSubsystem->GetEntryCount(FiredAt.Step) != FiredAt.Starts)
+                {
+                    UE_LOG(LogSimpleQuestSubscription, Verbose,
+                        TEXT("UQuestTriggerComponent::SendTriggerEvent : '%s' started a new run while this fire was being delivered, ")
+                        TEXT("so the fire is not sent to it"), *FiredAt.Step.ToString());
+                    continue;
+                }
+                TArray<FGameplayTag> Channels;
+                const auto Send = [&Sent, &Channels](const FGameplayTag& Tag)
+                {
+                    if (Sent.Contains(Tag)) return;
 
-                Dispatch.Channels.Remove(Step.Key);
-                UE_LOG(LogSimpleQuestSubscription, Verbose,
-                    TEXT("UQuestTriggerComponent::SendTriggerEvent : '%s' started a new run while this fire was being delivered, ")
-                    TEXT("so the fire is not sent to it"), *Step.Key.ToString());
+                    Sent.Add(Tag);
+                    Channels.Add(Tag);
+                };
+                Send(FiredAt.Step);
+                for (const FGameplayTag& Alias : FiredAt.Aliases) Send(Alias);
+                SignalSubsystem->PublishMessageOnChannels(MoveTemp(Channels), FQuestTriggerFiredEvent(TriggeredActor, Instigator, Context.CustomData, this, Context.CustomTag));
             }
-            SignalSubsystem->PublishMessageOnChannels(MoveTemp(Dispatch.Channels), FQuestTriggerFiredEvent(TriggeredActor, Instigator, Context.CustomData, this, Context.CustomTag));
             continue;
         }
         if (!Dispatch.StructuralBlockers.IsEmpty())

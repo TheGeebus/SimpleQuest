@@ -9851,5 +9851,94 @@ bool FQuestStepGate_FireReachesOnlyTheRunItWasFiredAt::RunTest(const FString& Pa
 	return true;
 }
 
+/**
+ * The same, for a Step that has a second tag, as everything a Linked Questline places does. A fire that is not sent to a Step is not
+ * sent on that Step's second tag either, unless the tag also names a Step the fire is sent to. And when the Trigger component watches
+ * a tag that two running Steps share, the fire reaches both, and a run of one that begins while it reaches the other does not get it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_FireOnASharedTagReachesOnlyTheRunsItWasFiredAt,
+	"SimpleQuest.StepGate.ATriggerFireOnATagTwoStepsShareReachesOnlyTheRunsItWasFiredAt", QuestStepGateTest::Flags)
+bool FQuestStepGate_FireOnASharedTagReachesOnlyTheRunsItWasFiredAt::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	struct FCase
+	{
+		const TCHAR* Name;
+		bool bGatedSharesTheTag;      // off: only Source has the second tag
+		bool bWatchesGatedToo;        // the Trigger component watches Gated by its own tag, ahead of the other tag it watches
+		bool bSourceRunsAtTheFire;
+		bool bSourceStartsDuringIt;   // Source is stopped if it runs, then started, while the fire reaches Gated
+		int32 UnitsGatedCounts;
+		int32 FiresHeardOnTheSecondTag;   // by the fire, and by the next one as well
+	};
+	const FCase Cases[] = {
+		{ TEXT("both Steps run, the shared tag is watched: "), true, false, true, false, 1, 1 },
+		{ TEXT("Source is stopped and started while the fire reaches Gated: "), true, false, true, true, 1, 1 },
+		{ TEXT("Source first starts while the fire reaches Gated: "), true, false, false, true, 1, 1 },
+		{ TEXT("Source is replaced before the shared tag's turn: "), true, true, true, true, 2, 2 },
+		{ TEXT("only Source has the second tag, and nothing is replaced: "), false, true, true, false, 1, 1 },
+		{ TEXT("only Source has the second tag, and Source is replaced: "), false, true, true, true, 1, 0 },
+	};
+	for (const FCase& Each : Cases)
+	{
+		const FString Case = Each.Name;
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Source, TAG_StepGate_Linked);
+		if (Each.bGatedSharesTheTag) FAccess::ShareTag(F.Graph.Get(), TAG_StepGate_Gated, TAG_StepGate_Linked);
+		UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 9);   // registers the questline and starts Gated
+		if (!Counter) return false;
+		if (Each.bSourceRunsAtTheFire && !F.StartLive(*this, F.Source)) return false;
+		F.ListenToProgress();
+		F.Signals->SubscribeMessage<FQuestTriggerFiredEvent>(TAG_StepGate_Linked, F.Listener.Get(), &UQuestStepGateTestListener::OnTriggerFired);
+
+		UQuestStepGateTestObjective* First = F.ObjectiveOf(F.Source);
+		if (!TestEqual(*(Case + TEXT("Source has an objective before the fire")), First != nullptr, Each.bSourceRunsAtTheFire)) return false;
+		bool bStarted = false;
+		F.Listener->AnswerProgress = [&]()
+		{
+			if (!Each.bSourceStartsDuringIt || bStarted) return;
+			bStarted = true;
+			if (Each.bSourceRunsAtTheFire) F.Deactivate(TAG_StepGate_Source);
+			F.RequestActivation(TAG_StepGate_Source);
+		};
+
+		AActor* Owner = F.World.GetTestWorld()->SpawnActor<AActor>();
+		UQuestTriggerComponent* Trigger = NewObject<UQuestTriggerComponent>(Owner);
+		TArray<FGameplayTag> Watched;
+		if (Each.bWatchesGatedToo) Watched.Add(TAG_StepGate_Gated);
+		Watched.Add(Each.bGatedSharesTheTag ? TAG_StepGate_Linked : TAG_StepGate_Source);
+		Trigger->AddTagsToTrigger(FGameplayTagContainer::CreateFromArray(Watched));
+		Trigger->RegisterComponent();
+		Owner->DispatchBeginPlay();
+		Trigger->SendTriggerEvent();
+
+		TestEqual(*(Case + TEXT("units Gated counted from the fire")), Counter->GetCurrentElements(), Each.UnitsGatedCounts);
+		TestEqual(*(Case + TEXT("fires heard on the second tag")), F.Listener->TriggerFiresHeard, Each.FiresHeardOnTheSecondTag);
+		if (!Each.bSourceStartsDuringIt)
+		{
+			TestEqual(*(Case + TEXT("fires that reached Source's objective")), First->FiresReceived, 1);
+			continue;
+		}
+
+		// Preconditions. Without them a pass would mean only that Source never started during the fire.
+		UQuestStepGateTestObjective* Latest = F.ObjectiveOf(F.Source);
+		if (!TestTrue(*(Case + TEXT("Source started during the fire")), bStarted && Latest && Latest != First && F.IsLive(TAG_StepGate_Source)))
+		{
+			return false;
+		}
+		TestEqual(*(Case + TEXT("fires that reached the objective of the run that began during the fire")), Latest->FiresReceived, 0);
+		const int32 ObjectiveHad = Latest->FiresReceived;
+		const int32 TagHad = F.Listener->TriggerFiresHeard;
+		Trigger->SendTriggerEvent();
+		TestEqual(*(Case + TEXT("fires the next one added to it")), Latest->FiresReceived - ObjectiveHad, 1);
+		TestEqual(*(Case + TEXT("fires the next one added on the second tag")), F.Listener->TriggerFiresHeard - TagHad,
+			FMath::Max(Each.FiresHeardOnTheSecondTag, 1));
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

@@ -21,6 +21,7 @@
 #include "Events/QuestRewardGrantedEvent.h"
 #include "Events/QuestStartedEvent.h"
 #include "Events/QuestTriggerDeactivatedEvent.h"
+#include "Events/QuestTriggerFiredEvent.h"
 #include "Events/QuestTriggerResponseEvent.h"
 #include "Events/QuestTriggerSatisfiedEvent.h"
 #include "Events/QuestUnblockedEvent.h"
@@ -343,6 +344,10 @@ public:
 		Sequence.Add(Event.Resolution == EQuestTriggerResolution::Refused ? TEXT("TriggerRefused") : TEXT("TriggerResponded"));
 	}
 	void OnTriggerDeactivated(FGameplayTag Channel, const FQuestTriggerDeactivatedEvent& Event) { Sequence.Add(TEXT("TriggerDeactivated")); }
+
+	/** A Trigger component's fire, heard on whichever tag a test listens on. */
+	void OnTriggerFired(FGameplayTag Channel, const FQuestTriggerFiredEvent& Event) { ++TriggerFiresHeard; }
+	int32 TriggerFiresHeard = 0;
 	void OnTriggerSatisfied(FGameplayTag Channel, const FQuestTriggerSatisfiedEvent& Event)     { Sequence.Add(TEXT("TriggerSatisfied")); }
 	void OnNamedRewardGranted(FGameplayTag Channel, const FQuestRewardGrantedEvent& Event) { Hear(NameOf(Event.Grant.RewardType) + TEXT(" Granted")); }
 	void OnNamedPrereqStatusFlipped(FGameplayTag Channel, const FQuestPrereqStatusFlippedEvent& Event)

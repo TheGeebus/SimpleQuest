@@ -1167,6 +1167,17 @@ event pins had fired since 0.8.1.
   waits for the next fire now, as a Step that starts for the first time during
   a fire already did.
 
+- **A Trigger component that watches a tag two running Steps share reaches
+  both.** A Linked Questline placed twice gives each copy of a Step the same
+  second tag. A Trigger component that watched that tag sent one fire for both
+  copies, and only one copy's objective received it. It now sends the fire to
+  each Step in turn.
+
+- **A fire that skips a Step skips that Step's other tags too.** A Step whose
+  run began during the fire is left out of it. The fire was still published on
+  that Step's second tag, where a listener of your own would hear it. A tag
+  that also names a Step the fire does reach still carries it, once.
+
 ### Documentation
 
 - **The Data Resolver page lists what an export and import doesn't keep yet.**

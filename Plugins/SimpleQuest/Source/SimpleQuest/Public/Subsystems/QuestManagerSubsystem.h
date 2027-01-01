@@ -158,6 +158,7 @@ class SIMPLEQUEST_API UQuestManagerSubsystem : public UGameInstanceSubsystem
 	friend class UQuestStep;
 	friend struct FScopedQuestToDo;
 	friend struct FScopedQuestNodeActing;
+	friend struct FScopedQuestActivationContext;
 	
 public:
 	/**

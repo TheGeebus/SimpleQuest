@@ -78,6 +78,38 @@ private:
 	const int32 Before;
 };
 
+/**
+ * Puts what an activation came with on this game's record of the node it reached, which is where the rest of the activation reads it.
+ * A Step that is running or offered turns another activation away and keeps what it was started or offered with, so for one of those
+ * this puts the Step's own back at the end. What the refused activation came with is there in between: ACTIVATION FAILED is published
+ * from it, so the event names who asked, and a hold copies it.
+ */
+struct FScopedQuestActivationContext
+{
+	FScopedQuestActivationContext(UQuestManagerSubsystem& InManager, const UQuestNodeBase& InNode, const FQuestObjectiveRuntimeContext& CameWith)
+		: Manager(InManager), Node(InNode), Since(InManager.StartsAndEndingsSoFar)
+		, bKeepsItsOwn(InNode.IsStepNode() && (FQuestLifecycleQuery::IsLive(InManager.WorldState, InNode.GetContextualTag())
+			|| FQuestLifecycleQuery::IsPendingGiver(InManager.WorldState, InNode.GetContextualTag())))
+	{
+		FQuestObjectiveRuntimeContext& Pending = Manager.RecordOf(Node).Pending;
+		if (bKeepsItsOwn) ItsOwn = Pending;
+		Pending = CameWith;
+	}
+	~FScopedQuestActivationContext()
+	{
+		// A subscriber to ACTIVATION FAILED can end the Step and start or offer it again. What is on the record then came with that.
+		if (bKeepsItsOwn && !Manager.EndedSince(Since, &Node, FGameplayTag())) Manager.RecordOf(Node).Pending = ItsOwn;
+	}
+	UE_NONCOPYABLE(FScopedQuestActivationContext);
+
+private:
+	UQuestManagerSubsystem& Manager;
+	const UQuestNodeBase& Node;
+	const int32 Since;
+	const bool bKeepsItsOwn;
+	FQuestObjectiveRuntimeContext ItsOwn;
+};
+
 void UQuestManagerSubsystem::WorkThrough(const TArray<FQuestToDo>& Items)
 {
 	const int32 Before = ToDo.Num();
@@ -217,7 +249,8 @@ void UQuestManagerSubsystem::FollowWire(const FQuestToDo& Item)
 		return;
 	}
 
-	if (Item.bStamps) RecordOf(*Dest).Pending = Context;
+	TOptional<FScopedQuestActivationContext> CameWith;
+	if (Item.bStamps) CameWith.Emplace(*this, *Dest, Context);
 	const FScopedQuestNodeActing Acting(*this, *Dest, Item.Since);
 	const TGuardValue<FName> HoldGuard(ForcedThroughHolds, Item.Completion.bForced ? Item.SourceTagName : FName());
 	ActivateNodeByTag(DestTagName, Context.Provenance, Context.IncomingOutcomeTag, Item.SourceTagName, Item.bBypassGiverGate, Item.bBypassPrerequisites);
@@ -683,10 +716,12 @@ bool UQuestManagerSubsystem::DoActivate(const FQuestToDo& Item)
 		return true;
 
 	case 1:
-		// Asked again, because a subscriber to one of those facts can have started the node or blocked it.
-		RecordOf(*Node).Pending = Item.Context;
+	{
+		// Asked again, because a subscriber to one of those facts can have started the node, had it offered, or blocked it.
+		const FScopedQuestActivationContext CameWith(*this, *Node, Item.Context);
 		ActOnActivation(Item);
 		return true;
+	}
 
 	default:
 		return false;

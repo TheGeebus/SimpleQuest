@@ -240,6 +240,9 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
         TArray<FGameplayTag> Channels;
         bool bIsLive = false;
         TArray<FQuestActivationBlocker> StructuralBlockers;
+
+        /** Each quest the fire is aimed at, with how many times it had started when the fire happened. */
+        TArray<TPair<FGameplayTag, int32>> StartsWhenFired;
     };
     TArray<FStepDispatch> Dispatches;
     Dispatches.Reserve(Registered.Num());
@@ -263,6 +266,7 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
             {
                 Dispatch.bIsLive |= FQuestLifecycleQuery::IsLive(WorldState, Canonical) && !StateSubsystem->IsContainerTag(Canonical);
                 Dispatch.Channels.AddUnique(Canonical);
+                Dispatch.StartsWhenFired.Emplace(Canonical, StateSubsystem->GetEntryCount(Canonical));
                 for (const FGameplayTag& Alias : StateSubsystem->GetAssetScopedAliasTagsForCanonical(Canonical))
                 {
                     Dispatch.Channels.AddUnique(Alias);
@@ -287,6 +291,18 @@ void UQuestTriggerComponent::SendTriggerEvent(const FQuestObjectiveTriggerContex
     {
         if (Dispatch.bIsLive)
         {
+            // *** A FIRE REACHES THE RUN IT WAS FIRED AT. *** Publishing it to one Step can end another Step's run and start a new one,
+            // and that run began after the fire. Its objective waits for the next fire, as a Step that first starts during the publish
+            // does. A Step's objective listens on the Step's own tag, so that is the channel left out.
+            for (const TPair<FGameplayTag, int32>& Step : Dispatch.StartsWhenFired)
+            {
+                if (StateSubsystem->GetEntryCount(Step.Key) == Step.Value) continue;
+
+                Dispatch.Channels.Remove(Step.Key);
+                UE_LOG(LogSimpleQuestSubscription, Verbose,
+                    TEXT("UQuestTriggerComponent::SendTriggerEvent : '%s' started a new run while this fire was being delivered, ")
+                    TEXT("so the fire is not sent to it"), *Step.Key.ToString());
+            }
             SignalSubsystem->PublishMessageOnChannels(MoveTemp(Dispatch.Channels), FQuestTriggerFiredEvent(TriggeredActor, Instigator, Context.CustomData, this, Context.CustomTag));
             continue;
         }

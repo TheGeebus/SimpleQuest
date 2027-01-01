@@ -1141,6 +1141,32 @@ event pins had fired since 0.8.1.
   waiting in that questline. The run ended, and the Quest then started
   anyway. Now the Quest doesn't start.
 
+- **A Step that turns an activation away keeps what it was started with.** A
+  Step that is running or offered refuses another Activate Quest and raises
+  Activation Failed. What the refused call passed in, such as its instigator
+  and custom data, stayed on the Step. The Step's later events, COMPLETED
+  included, then carried the refused caller's details in place of the ones the
+  Step was started with, and an offered Step kept them while it waited for its
+  give. A wire that reached the Step while it ran did the same with its
+  origin. The Step keeps its own now. Activation Failed still carries what the
+  refused call passed in.
+
+- **A Quest that is activated again from inside its own ACTIVATED or STARTED
+  is announced once.** A Quest counts as running only once something inside it
+  runs, so a handler for its ACTIVATED or STARTED that activated the same
+  Quest got a second ACTIVATED and a second STARTED for the one run. From
+  inside ACTIVATED, what the Quest starts also began there, before the Quest's
+  own STARTED. The second activation now joins the start that is under way:
+  its entry is recorded, neither event goes out again, and what the Quest
+  starts begins after its STARTED, once.
+
+- **A Trigger component's fire no longer reaches a run that began during the
+  fire.** One fire can go to several Steps. If handling it at one Step ended
+  another Step's run and started that Step again, the new run's objective
+  received the fire too, though the fire happened before that run began. It
+  waits for the next fire now, as a Step that starts for the first time during
+  a fire already did.
+
 ### Documentation
 
 - **The Data Resolver page lists what an export and import doesn't keep yet.**

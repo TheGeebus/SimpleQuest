@@ -280,7 +280,9 @@ public:
 	void OnActivationFailed(FGameplayTag Channel, const FQuestActivationFailedEvent& Event)
 	{
 		ActivationFailureReasons.Add(Event.Reason);
+		ActivationFailureInstigators.Add(Event.Payload.Instigator.Get());
 		Sequence.Add(TEXT("ActivationFailed"));
+		if (AnswerActivationFailed) { AnswerActivationFailed(); }
 	}
 	void OnGiveBlocked(FGameplayTag Channel, const FQuestGiveBlockedEvent& Event)
 	{
@@ -406,6 +408,12 @@ public:
 
 	/** Runs inside the PROGRESS callback, for a test that acts before the objective goes on to complete. */
 	TFunction<void()> AnswerProgress;
+
+	/** The instigator each ACTIVATION FAILED named, in the order they arrived. */
+	TArray<TWeakObjectPtr<AActor>> ActivationFailureInstigators;
+
+	/** Runs inside the ACTIVATION FAILED callback, for a test that acts on a refusal on the spot. */
+	TFunction<void()> AnswerActivationFailed;
 
 	/**
 	 * What a test does about a named event, or about "PrereqsMet", listed under the entry that event adds to Sequence. It runs inside

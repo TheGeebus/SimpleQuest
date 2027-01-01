@@ -2261,12 +2261,29 @@ void UQuestManagerSubsystem::HandleOnNodeStarted(const UQuestNodeBase* Node, FGa
     if (RecentGiverActors.RemoveAndCopyValue(NodeTag, GiverActor)) Item.Giver = GiverActor.Get();
 
     // ACTIVATED and STARTED both name a change, so a Quest that is entered again while it is Live, by a wire that loops back or a second
-    // one that leads in, publishes neither. ENTRY RECORDED still goes out for it. A Step that is already Live never gets here.
-    Item.bIsReentry = bIsContainer && FQuestLifecycleQuery::IsLive(WorldState, NodeTag);
+    // one that leads in, publishes neither. Nor does one that is entered again while the start of the run it is in is still being worked
+    // through: a Quest is Live only once something inside it is, and a subscriber to its ACTIVATED or STARTED can activate it before
+    // then. One that was ended from inside its own start and is starting over is a new run, and publishes both. ENTRY RECORDED still
+    // goes out for a Quest that is entered again. A Step that is already Live never gets here.
+    FQuestToDo* Starting = !bJoinsItsRun ? nullptr : ToDo.FindByPredicate([this, Node](const FQuestToDo& Each)
+    {
+        return Each.Kind == EQuestToDoKind::Start && Each.Node == Node && Each.Since >= StateReplacedAt;
+    });
+    Item.bIsReentry = bIsContainer && (FQuestLifecycleQuery::IsLive(WorldState, NodeTag) || Starting);
     if (Item.bIsReentry)
     {
         UE_LOG(LogSimpleQuestActivation, Verbose,
-            TEXT("HandleOnNodeStarted: '%s' re-entering while already Live - it publishes no ACTIVATED and no STARTED"), *NodeTag.ToString());
+            TEXT("HandleOnNodeStarted: '%s' re-entering while Live or still starting - it publishes no ACTIVATED and no STARTED"),
+            *NodeTag.ToString());
+    }
+
+    // *** ACTIVATION FLOWS IN: A QUEST'S STARTED GOES OUT BEFORE ANYTHING INSIDE IT STARTS. *** A start that has not made its entries yet
+    // takes this arrival in with its own, so what the arrival leads to starts where the rest does, after STARTED. Stage 5 of DoStart
+    // is the one that makes a Quest's entries. Past it, the arrival starts what it leads to now.
+    if (Starting && Starting->Stage <= 5)
+    {
+        Starting->Arrivals.Append(Item.Arrivals);
+        return;
     }
 
     WorkThrough({ Item });

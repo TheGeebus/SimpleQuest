@@ -332,6 +332,12 @@ public:
 		return M->ReadRecord(*Step).Received;
 	}
 
+	/** What the node was last activated with and has not started on yet, as this manager's record of the node says. */
+	static const FQuestObjectiveRuntimeContext& Pending(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node)
+	{
+		return M->ReadRecord(*Node).Pending;
+	}
+
 	/** What the node waits with in this manager's game, as its record of the node says. Empty once the node has started or ended. */
 	static const FQuestObjectiveRuntimeContext& WaitingWith(const UQuestManagerSubsystem* M, const UQuestNodeBase* Node)
 	{
@@ -9481,6 +9487,367 @@ bool FQuestStepGate_AStepAdvertisesItsRewards::RunTest(const FString& Parameters
 	TestEqual(TEXT("the manager's list for Done, with the any-outcome rewards added"), Under(WithAny, TAG_StepGate_Done), FString(TEXT("Coin, Key")));
 	TestEqual(TEXT("the manager's list for the other outcome, with the any-outcome rewards added"),
 		Under(WithAny, TAG_StepGate_Other), FString(TEXT("Gem, Gem, Key")));
+	return true;
+}
+
+/**
+ * A Step that is running turns another activation away. This asks that the Step keeps what it was started with: its COMPLETED names
+ * the actor that started it, and ACTIVATION FAILED names the actor that was turned away. The first pass, with nothing refused, shows
+ * COMPLETED does name the actor that started the Step.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_RunningStepKeepsWhatItWasStartedWith,
+	"SimpleQuest.StepGate.ARunningStepThatRefusesAnActivationKeepsWhatItWasStartedWith", QuestStepGateTest::Flags)
+bool FQuestStepGate_RunningStepKeepsWhatItWasStartedWith::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	for (const bool bRefusedMeanwhile : { false, true })
+	{
+		const FString Case = bRefusedMeanwhile ? TEXT("a second Activate Quest was refused meanwhile: ") : TEXT("nothing refused: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		F.ListenToTheOffer();
+		AActor* Starter = F.World.GetTestWorld()->SpawnActor<AActor>();
+		AActor* Latecomer = F.World.GetTestWorld()->SpawnActor<AActor>();
+		FQuestObjectiveActivationParams ByStarter, ByLatecomer;
+		ByStarter.Instigator = Starter;
+		ByLatecomer.Instigator = Latecomer;
+
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByStarter));
+		if (!TestTrue(*(Case + TEXT("Gated runs")), F.IsLive(TAG_StepGate_Gated))) return false;
+		if (bRefusedMeanwhile)
+		{
+			F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByLatecomer));
+			if (!TestEqual(*(Case + TEXT("times the second request was refused because Gated already runs")),
+				F.Listener->ActivationFailuresFor(EQuestActivationBlocker::AlreadyLive), 1)) return false;
+			TestTrue(*(Case + TEXT("ACTIVATION FAILED names the actor that was turned away as its instigator")),
+				F.Listener->ActivationFailureInstigators.Last().Get() == Latecomer);
+		}
+
+		if (!F.CompleteObjective(*this, F.Gated)) return false;
+		if (!TestEqual(*(Case + TEXT("COMPLETED events for Gated")), F.Listener->Completions.Num(), 1)) return false;
+		const AActor* Named = F.Listener->Completions[0].Payload.Instigator.Get();
+		TestTrue(*(Case + TEXT("COMPLETED names the actor that started Gated as its instigator")), Named == Starter);
+		if (Named != Starter)
+		{
+			AddInfo(Case + TEXT("it names ") + (Named == Latecomer ? FString(TEXT("the actor whose request was refused")) : GetNameSafe(Named)));
+		}
+	}
+	return true;
+}
+
+/**
+ * A Step that is offered to a Giver turns another activation away too, and what it waits with is what the give starts it from. This
+ * asks that the offer keeps what it came with, and that ACTIVATION FAILED names the actor that was turned away.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OfferedStepKeepsWhatItWasOfferedWith,
+	"SimpleQuest.StepGate.AnOfferedStepThatRefusesAnActivationKeepsWhatItWasOfferedWith", QuestStepGateTest::Flags)
+bool FQuestStepGate_OfferedStepKeepsWhatItWasOfferedWith::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	AActor* Starter = F.World.GetTestWorld()->SpawnActor<AActor>();
+	AActor* Latecomer = F.World.GetTestWorld()->SpawnActor<AActor>();
+	FQuestObjectiveActivationParams ByStarter, ByLatecomer;
+	ByStarter.Instigator = Starter;
+	ByLatecomer.Instigator = Latecomer;
+
+	F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByStarter));
+	if (!TestTrue(TEXT("Gated is offered"), F.IsPendingGiver(TAG_StepGate_Gated))) return false;
+	if (!TestTrue(TEXT("before the second request: what Gated waits with names the actor it was offered for"),
+		FAccess::Pending(F.Manager, F.Gated).IncomingParams.Instigator.Get() == Starter)) return false;
+
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByLatecomer));
+	if (!TestEqual(TEXT("times the second request was refused because Gated is already offered"),
+		F.Listener->ActivationFailuresFor(EQuestActivationBlocker::AlreadyPendingGiver), 1)) return false;
+	TestTrue(TEXT("ACTIVATION FAILED names the actor that was turned away as its instigator"),
+		F.Listener->ActivationFailureInstigators.Last().Get() == Latecomer);
+	TestTrue(TEXT("what Gated waits with still names the actor it was offered for"),
+		FAccess::Pending(F.Manager, F.Gated).IncomingParams.Instigator.Get() == Starter);
+	return true;
+}
+
+/**
+ * An activation clears the Step's Deactivated fact before it starts the Step, and a subscriber to that fact can start the Step first.
+ * The activation that was under way is then turned away. This asks that the Step keeps what the subscriber started it with.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StepStartedDuringAnotherActivationKeepsItsOwn,
+	"SimpleQuest.StepGate.AStepStartedWhileAnotherActivationWasUnderWayKeepsWhatItWasStartedWith", QuestStepGateTest::Flags)
+bool FQuestStepGate_StepStartedDuringAnotherActivationKeepsItsOwn::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	AActor* Slower = F.World.GetTestWorld()->SpawnActor<AActor>();
+	AActor* Quicker = F.World.GetTestWorld()->SpawnActor<AActor>();
+	FQuestObjectiveActivationParams BySlower, ByQuicker;
+	BySlower.Instigator = Slower;
+	ByQuicker.Instigator = Quicker;
+
+	// Deactivated first, so the next activation has a fact to clear.
+	if (!F.StartLive(*this, F.Gated)) return false;
+	F.Deactivate(TAG_StepGate_Gated);
+	const FGameplayTag Deactivated = FQuestTagComposer::ResolveStateFactTag(TAG_StepGate_Gated, EQuestStateLeaf::Deactivated);
+	if (!TestTrue(TEXT("Gated is deactivated"), F.WorldState->HasFact(Deactivated) && !F.IsLive(TAG_StepGate_Gated))) return false;
+	F.Signals->SubscribeMessage<FWorldStateFactRemovedEvent>(Deactivated, F.Listener.Get(), &UQuestStepGateTestListener::OnFactRemoved,
+		FSignalRoutingDefaults::ExactOnly);
+
+	bool bGotInFirst = false;
+	F.Listener->WhateverHappens = [&](const FString& What)
+	{
+		if (bGotInFirst || !What.EndsWith(TEXT(" removed"))) return;
+		bGotInFirst = true;
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByQuicker));
+	};
+	const int32 CompletionsBefore = F.Listener->Completions.Num();
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, BySlower));
+	F.Listener->WhateverHappens = nullptr;
+
+	// Preconditions. Without them a pass would mean only that nothing got in first.
+	if (!TestTrue(TEXT("the second request got in first, and Gated runs"), bGotInFirst && F.IsLive(TAG_StepGate_Gated))) return false;
+	if (!TestEqual(TEXT("times the first request was then refused because Gated already runs"),
+		F.Listener->ActivationFailuresFor(EQuestActivationBlocker::AlreadyLive), 1)) return false;
+	TestTrue(TEXT("ACTIVATION FAILED names the actor that was turned away as its instigator"),
+		F.Listener->ActivationFailureInstigators.Last().Get() == Slower);
+
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestEqual(TEXT("COMPLETED events for Gated"), F.Listener->Completions.Num() - CompletionsBefore, 1)) return false;
+	TestTrue(TEXT("COMPLETED names the actor that started Gated as its instigator"),
+		F.Listener->Completions.Last().Payload.Instigator.Get() == Quicker);
+	return true;
+}
+
+/**
+ * A subscriber to ACTIVATION FAILED can end the Step that refused and have it offered again, all before the refusal is finished. What
+ * the Step waits with then came with the new offer. This asks that finishing the refusal leaves it there.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StepOfferedAgainFromInsideItsRefusal,
+	"SimpleQuest.StepGate.AStepOfferedAgainFromInsideItsRefusalKeepsWhatThatOfferCameWith", QuestStepGateTest::Flags)
+bool FQuestStepGate_StepOfferedAgainFromInsideItsRefusal::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.ListenToTheOffer();
+	AActor* Starter = F.World.GetTestWorld()->SpawnActor<AActor>();
+	AActor* Latecomer = F.World.GetTestWorld()->SpawnActor<AActor>();
+	AActor* Third = F.World.GetTestWorld()->SpawnActor<AActor>();
+	FQuestObjectiveActivationParams ByStarter, ByLatecomer, ByThird;
+	ByStarter.Instigator = Starter;
+	ByLatecomer.Instigator = Latecomer;
+	ByThird.Instigator = Third;
+
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByStarter));
+	if (!TestTrue(TEXT("Gated runs"), F.IsLive(TAG_StepGate_Gated))) return false;
+
+	bool bAnswered = false;
+	F.Listener->AnswerActivationFailed = [&]()
+	{
+		if (bAnswered) return;
+		bAnswered = true;
+		F.Deactivate(TAG_StepGate_Gated);
+		F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Gated));
+		F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByThird));
+	};
+	F.Signals->PublishMessage(Tag_Channel_QuestActivationRequest, FQuestActivationRequestEvent(TAG_StepGate_Gated, ByLatecomer));
+	F.Listener->AnswerActivationFailed = nullptr;
+
+	// Preconditions. Without them a pass would mean only that the refusal was never answered, or that Gated was not offered again.
+	if (!TestTrue(TEXT("the refusal was answered"), bAnswered)) return false;
+	if (!TestTrue(TEXT("Gated is offered again"), F.IsPendingGiver(TAG_StepGate_Gated) && !F.IsLive(TAG_StepGate_Gated))) return false;
+
+	TestTrue(TEXT("what Gated waits with names the actor the new offer was for"),
+		FAccess::Pending(F.Manager, F.Gated).IncomingParams.Instigator.Get() == Third);
+	return true;
+}
+
+/**
+ * Only a Step keeps its own. A Quest that is offered can be reached again by another wire, and it is offered again: what it waits with
+ * is what the latest arrival came with.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_OfferedQuestReachedAgain,
+	"SimpleQuest.StepGate.AnOfferedQuestThatIsReachedAgainWaitsWithWhatTheLatestArrivalCameWith", QuestStepGateTest::Flags)
+bool FQuestStepGate_OfferedQuestReachedAgain::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	FAccess::WireOutcome(F.Gated, TAG_StepGate_Done, TAG_StepGate_Chapter);
+	F.Register();
+	F.Signals->PublishMessage(Tag_Channel_QuestGiverRegistered, FQuestGiverRegisteredEvent(TAG_StepGate_Chapter));
+	if (!F.StartLive(*this, F.Source) || !F.StartLive(*this, F.Gated)) return false;
+
+	if (!F.CompleteObjective(*this, F.Source)) return false;
+	if (!TestTrue(TEXT("Chapter is offered"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+	if (!TestTrue(TEXT("before the second arrival: what Chapter waits with came from Source"),
+		FAccess::Pending(F.Manager, F.Chapter).IncomingParams.OriginTag == TAG_StepGate_Source)) return false;
+
+	if (!F.CompleteObjective(*this, F.Gated)) return false;
+	if (!TestTrue(TEXT("Chapter is still offered"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+	TestTrue(TEXT("what Chapter waits with came from Gated"),
+		FAccess::Pending(F.Manager, F.Chapter).IncomingParams.OriginTag == TAG_StepGate_Gated);
+	return true;
+}
+
+/**
+ * A Quest whose start has finished is told apart from one that is still starting. With nothing running inside it, as when the one Step
+ * it started has been deactivated, the Quest does not read as running, and activating it again publishes ACTIVATED and STARTED again.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_QuestWithNothingRunningActivatedAgain,
+	"SimpleQuest.StepGate.AQuestWithNothingRunningInsideIsAnnouncedAgainWhenItIsActivatedAgain", QuestStepGateTest::Flags)
+bool FQuestStepGate_QuestWithNothingRunningActivatedAgain::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	F.Register();
+	F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Inner runs"), F.IsLive(TAG_StepGate_Inner))) return false;
+	F.Deactivate(TAG_StepGate_Inner);
+	if (!TestTrue(TEXT("Chapter has nothing running inside it"), !F.IsLive(TAG_StepGate_Inner) && !F.IsLive(TAG_StepGate_Chapter))) return false;
+	if (!TestEqual(TEXT("STARTED events for the Quest after the first activation"), F.Listener->Count(TEXT("Chapter Started")), 1)) return false;
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	TestTrue(TEXT("Inner runs again"), F.IsLive(TAG_StepGate_Inner));
+	TestEqual(TEXT("ACTIVATED events for the Quest"), F.Listener->Count(TEXT("Chapter Activated")), 2);
+	TestEqual(TEXT("STARTED events for the Quest"), F.Listener->Count(TEXT("Chapter Started")), 2);
+	AddInfo(FString(TEXT("what was heard: ")) + F.Listener->SequenceText());
+	return true;
+}
+
+/**
+ * A Quest is Live only once something inside it is, so during its own start it does not read as running yet. A subscriber to its
+ * ACTIVATED or STARTED that activates it again reaches it then. That is one more way into the run that is starting, so this asks for
+ * one ACTIVATED and one STARTED, one start of the Step inside, and both arrivals in the Quest's history. Activation flows in: the Quest's
+ * STARTED goes out before the Step inside starts, wherever the second activation was asked for. The last pass asks from inside the
+ * Step's own STARTED, which is after the Quest has started what is inside it, and shows that arrival is announced as well.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_QuestActivatedAgainDuringItsOwnStart,
+	"SimpleQuest.StepGate.AQuestActivatedAgainFromInsideItsOwnStartIsAnnouncedOnce", QuestStepGateTest::Flags)
+bool FQuestStepGate_QuestActivatedAgainDuringItsOwnStart::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const TCHAR* During : { TEXT("Chapter Activated"), TEXT("Chapter Started"), TEXT("Inner Started") })
+	{
+		const FString Case = FString::Printf(TEXT("Activate Quest from inside %s: "), During);
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+		bool bAsked = false;
+		F.Listener->Answers.Add(During, [&]()
+		{
+			bAsked = true;
+			F.RequestActivation(TAG_StepGate_Chapter);
+		});
+		F.RequestActivation(TAG_StepGate_Chapter);
+
+		// Preconditions. Without them a pass would mean only that the Quest was never activated a second time.
+		if (!TestTrue(*(Case + TEXT("the second activation was asked for, and Inner runs")), bAsked && F.IsLive(TAG_StepGate_Inner))) return false;
+
+		TestEqual(*(Case + TEXT("ACTIVATED events for the Quest")), F.Listener->Count(TEXT("Chapter Activated")), 1);
+		TestEqual(*(Case + TEXT("STARTED events for the Quest")), F.Listener->Count(TEXT("Chapter Started")), 1);
+		TestEqual(*(Case + TEXT("STARTED events for Inner")), F.Listener->Count(TEXT("Inner Started")), 1);
+		TestEqual(*(Case + TEXT("starts in Inner's history")), F.StartsOf(TAG_StepGate_Inner), 1);
+		TestNotNull(*(Case + TEXT("Inner's objective")), F.ObjectiveOf(F.Inner));
+		TestEqual(*(Case + TEXT("arrivals in the Quest's history, one for each activation")), F.StartsOf(TAG_StepGate_Chapter), 2);
+		TestEqual(*(Case + TEXT("ENTRY RECORDED events for the Quest, one for each activation")), F.AnnouncedStartsOf(TAG_StepGate_Chapter), 2);
+		TestEqual(*(Case + TEXT("what was heard, in order")), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started")));
+	}
+	return true;
+}
+
+/**
+ * A Trigger component decides which Steps a fire goes to before it publishes anything, so a Step that starts during the fire waits for
+ * the next one. This asks the same of a Step that was running when the fire happened and whose run was replaced while the fire was
+ * being delivered to another Step: by being stopped and started, and by finishing and starting again. The first pass, with nothing
+ * replaced, shows the fire does reach Source.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_FireReachesOnlyTheRunItWasFiredAt,
+	"SimpleQuest.StepGate.ATriggerFireReachesOnlyTheRunItWasFiredAt", QuestStepGateTest::Flags)
+bool FQuestStepGate_FireReachesOnlyTheRunItWasFiredAt::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	enum class EDuringTheFire { Nothing, StoppedAndStarted, FinishedAndStarted };
+	for (const EDuringTheFire During : { EDuringTheFire::Nothing, EDuringTheFire::StoppedAndStarted, EDuringTheFire::FinishedAndStarted })
+	{
+		const FString Case = During == EDuringTheFire::Nothing ? TEXT("nothing replaced: ")
+			: During == EDuringTheFire::StoppedAndStarted ? TEXT("Source stopped and started while the fire reaches Gated: ")
+			: TEXT("Source finished and started again while the fire reaches Gated: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		if (During == EDuringTheFire::FinishedAndStarted) FAccess::SetResettable(F.Source, true);
+		UQuestStepGateTestCounter* Counter = F.StartCounter(*this, 3);   // registers the questline and starts Gated
+		if (!Counter || !F.StartLive(*this, F.Source)) return false;
+		F.ListenToProgress();
+
+		UQuestStepGateTestObjective* First = F.ObjectiveOf(F.Source);
+		if (!TestNotNull(*(Case + TEXT("Source's objective before the fire")), First)) return false;
+		int32 FirstHadReceived = INDEX_NONE;
+		bool bReplaced = false;
+		F.Listener->AnswerProgress = [&]()
+		{
+			if (During == EDuringTheFire::Nothing || bReplaced) return;
+			bReplaced = true;
+			FirstHadReceived = First->FiresReceived;
+			if (During == EDuringTheFire::StoppedAndStarted) F.Deactivate(TAG_StepGate_Source);
+			else First->CompleteNow(TAG_StepGate_Done);
+			F.RequestActivation(TAG_StepGate_Source);
+		};
+
+		AActor* Owner = F.World.GetTestWorld()->SpawnActor<AActor>();
+		UQuestTriggerComponent* Trigger = NewObject<UQuestTriggerComponent>(Owner);
+		Trigger->AddTagsToTrigger(FGameplayTagContainer::CreateFromArray(TArray<FGameplayTag>{ TAG_StepGate_Gated, TAG_StepGate_Source }));
+		Trigger->RegisterComponent();
+		Owner->DispatchBeginPlay();
+		Trigger->SendTriggerEvent();
+
+		TestEqual(*(Case + TEXT("units Gated counted from the fire")), Counter->GetCurrentElements(), 1);
+		if (During == EDuringTheFire::Nothing)
+		{
+			TestEqual(*(Case + TEXT("fires that reached Source's objective")), First->FiresReceived, 1);
+			continue;
+		}
+
+		// Preconditions. Without them a pass would mean only that the fire got to Source first, or that Source never started again.
+		UQuestStepGateTestObjective* Second = F.ObjectiveOf(F.Source);
+		if (!TestTrue(*(Case + TEXT("Source's run was replaced before the fire reached Source")), bReplaced && FirstHadReceived == 0)) return false;
+		if (!TestTrue(*(Case + TEXT("Source runs a second objective")), Second && Second != First && F.IsLive(TAG_StepGate_Source))) return false;
+
+		TestEqual(*(Case + TEXT("fires that reached the objective of the run that was replaced")), First->FiresReceived, 0);
+		TestEqual(*(Case + TEXT("fires that reached the objective of the run that began during the fire")), Second->FiresReceived, 0);
+		const int32 Before = Second->FiresReceived;
+		Trigger->SendTriggerEvent();
+		TestEqual(*(Case + TEXT("fires the next one added to it")), Second->FiresReceived - Before, 1);
+	}
 	return true;
 }
 

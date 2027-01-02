@@ -1073,7 +1073,24 @@ int32 FSimpleQuestEditorUtilities::ApplyTagRenamesToLoadedAssets(const TMap<FNam
 		if (Cast<UBlueprint>(Asset)) continue;  // covered by ApplyTagRenamesToLoadedBlueprintCDOs (CDO indirection)
 		if (Cast<UWorld>(Asset)) continue;       // contents covered by ApplyTagRenamesToLoadedWorlds (per-actor walk)
 
-		const int32 Swaps = ApplyTagRenamesToObject(Asset, Renames);
+		int32 Swaps = ApplyTagRenamesToObject(Asset, Renames);
+
+		// And everything the asset owns. A questline's graph nodes are objects inside it, and so are its compiled nodes, and so is anything
+		// an adopter's asset holds as an instanced object: a Set Blocked node that targets the renamed quest is one of those.
+		TSet<UEdGraph*> ChangedGraphs;
+		ForEachObjectWithOuter(Asset, [&Renames, &Swaps, &ChangedGraphs](UObject* Owned)
+		{
+			const int32 OwnedSwaps = ApplyTagRenamesToObject(Owned, Renames);
+			if (OwnedSwaps == 0) return;
+			Swaps += OwnedSwaps;
+			UE_LOG(LogSimpleQuestCompiler, Verbose, TEXT("ApplyTagRenamesToLoadedAssets: %d field(s) updated on '%s'"), OwnedSwaps, *Owned->GetPathName());
+			if (const UEdGraphNode* GraphNode = Cast<UEdGraphNode>(Owned))
+			{
+				if (UEdGraph* Graph = GraphNode->GetGraph()) ChangedGraphs.Add(Graph);
+			}
+		}, /*bIncludeNestedObjects*/ true);
+		for (UEdGraph* Graph : ChangedGraphs) { Graph->NotifyGraphChanged(); }   // an open editor redraws the nodes that show the tag
+
 		if (Swaps > 0)
 		{
 			Asset->Modify();

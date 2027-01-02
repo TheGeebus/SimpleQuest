@@ -433,6 +433,48 @@ void UQuestlineGraphSchema::CollectPrereqLeafSources(const UEdGraphNode* Node, T
     }
 }
 
+namespace
+{
+	/** The pins a wire into InputPin ends at: InputPin itself, or what every reroute node it passes through leads to. */
+	void CollectDownstreamEnds(const UEdGraphPin* InputPin, TArray<const UEdGraphPin*>& OutEnds, TSet<const UEdGraphPin*>& Visited)
+	{
+		if (!InputPin || Visited.Contains(InputPin)) return;
+		Visited.Add(InputPin);
+		if (!Cast<const UQuestlineNode_Knot>(InputPin->GetOwningNode()))
+		{
+			OutEnds.Add(InputPin);
+			return;
+		}
+		if (const UEdGraphPin* KnotOut = InputPin->GetOwningNode()->FindPin(TEXT("KnotOut"), EGPD_Output))
+		{
+			for (const UEdGraphPin* Linked : KnotOut->LinkedTo) { CollectDownstreamEnds(Linked, OutEnds, Visited); }
+		}
+	}
+}
+
+bool UQuestlineGraphSchema::PrerequisiteOutputWouldReachAnotherKindOfPin(const UEdGraphPin* OutputPin, const UEdGraphPin* InputPin)
+{
+	TSet<const UEdGraphPin*> Sources;
+	{
+		TSet<const UEdGraphPin*> Visited;
+		CollectUpstreamSources(OutputPin, Sources, Visited);
+	}
+	bool bCarriesPrerequisiteOutput = false;
+	for (const UEdGraphPin* Source : Sources) { bCarriesPrerequisiteOutput |= Source->PinType.PinCategory == TEXT("QuestPrerequisite"); }
+	if (!bCarriesPrerequisiteOutput) return false;
+
+	TArray<const UEdGraphPin*> Ends;
+	{
+		TSet<const UEdGraphPin*> Visited;
+		CollectDownstreamEnds(InputPin, Ends, Visited);
+	}
+	for (const UEdGraphPin* End : Ends)
+	{
+		if (End->PinType.PinCategory != TEXT("QuestPrerequisite")) return true;
+	}
+	return false;
+}
+
 FPinConnectionResponse UQuestlineGraphSchema::ValidatePrerequisiteConnection(const UEdGraphPin* OutputPin, const UEdGraphPin* InputPin, const UEdGraphNode* OutputNode, const UEdGraphNode* InputNode) const
 {
 	const bool bOutputIsPrereq = (OutputPin->PinType.PinCategory == TEXT("QuestPrerequisite"));
@@ -1010,6 +1052,15 @@ const FPinConnectionResponse UQuestlineGraphSchema::CanCreateConnection(const UE
 		return ValidatePrerequisiteConnection(OutputPin, InputPin, OutputNode, InputNode);
 	}
 	
+	// A prerequisite node's output is a condition, not a signal: it has nothing to fire an Activate or a Deactivate pin with. The rules
+	// above refuse that wire drawn directly, and are skipped when either end is a reroute node, so the same question is asked here of
+	// where the wire really starts and where it really ends.
+	if ((bOutputIsKnot || bInputIsKnot) && PrerequisiteOutputWouldReachAnotherKindOfPin(OutputPin, InputPin))
+	{
+		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NSLOCTEXT("SimpleQuestEditor", "PrereqOutputInvalidThroughKnot",
+			"Prerequisite outputs may only connect to the Prerequisites pin or other prerequisite nodes, and this wire would take one elsewhere through a reroute node"));
+	}
+
 	// ---- Knot → prerequisite gates ----
 
 	// Case 1: KnotOut → Prerequisite input (not a knot-to-knot connection).

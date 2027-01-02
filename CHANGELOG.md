@@ -1291,6 +1291,26 @@ event pins had fired since 0.8.1.
   questline that did this needs one of the wires removed before it compiles
   again.
 
+- **A prerequisite node's output can't be wired to an Activate pin through a
+  reroute node.** Drawn directly, the editor always refused a wire from a
+  prerequisite node's output to anything but a Prerequisites pin or another
+  prerequisite node. With a reroute node in between it let the same wire
+  through to an Activate or Deactivate pin, on a Step or a utility node.
+  It now asks where the wire really starts and ends, in either order of
+  drawing. A graph that already holds such a wire isn't changed.
+
+- **Renaming a quest updates the nodes that target it in the same
+  questline.** After a rename and a compile, a Set Blocked, Clear Blocked,
+  or Deactivate Quest node that targeted the renamed quest kept the old tag
+  until the questline was closed and opened again. The rename now reaches
+  every object a loaded asset owns: a questline's graph nodes and compiled
+  nodes, and instanced objects inside your own assets.
+
+- **Deactivating a Step its Giver is offering clears the offer from the
+  Step's record.** The record kept saying a giver had offered the Step, so
+  C++ that then activated the Step past its Giver had it wait on its
+  prerequisites the way an offered Step does.
+
 ### Documentation
 
 - **The Extending page no longer says a traversal policy can be registered.**

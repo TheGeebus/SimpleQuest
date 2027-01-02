@@ -1149,8 +1149,13 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 
 		const FScopedFactChanges Together(WorldState);
 
-		// RegisteredGiverQuestTags stays as it is: it says the quest has a giver, so the next activation is offered again.
-		if (FQuestLifecycleQuery::IsPendingGiver(WorldState, Item.Tag)) ClearQuestPendingGiver(Item.Tag);
+		// RegisteredGiverQuestTags stays as it is: it says the quest has a giver, so the next activation is offered again. The offer
+		// itself ends here, so the record stops saying a giver made one.
+		if (FQuestLifecycleQuery::IsPendingGiver(WorldState, Item.Tag))
+		{
+			ClearQuestPendingGiver(Item.Tag);
+			if (Node) RecordOf(*Node).bWasGiverGated = false;
+		}
 		if (FQuestLifecycleQuery::IsLive(WorldState, Item.Tag))
 		{
 			// A Quest's Live follows from the Steps inside it, and goes when the last of them does.

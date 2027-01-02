@@ -9,7 +9,9 @@
 #include "Nodes/Groups/QuestlineNode_ActivationGroupEntry.h"
 #include "Nodes/Groups/QuestlineNode_ActivationGroupExit.h"
 #include "Nodes/Groups/QuestlineNode_PrerequisiteRuleEntry.h"
+#include "Nodes/Prerequisites/QuestlineNode_PrerequisiteAnd.h"
 #include "Nodes/QuestlineNode_Exit.h"
+#include "Nodes/QuestlineNode_Knot.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
 #include "Nodes/Utility/QuestlineNode_DeactivateQuest.h"
@@ -26,6 +28,7 @@
 #include "UObject/UObjectGlobals.h"
 #include "Utilities/QuestlineGraphCompiler.h"
 #include "Utilities/ScopedFixtureGameplayTags.h"
+#include "Utilities/SimpleQuestEditorUtils.h"
 
 namespace QuestCompileChurn_Internal
 {
@@ -528,6 +531,145 @@ bool FQuestCompile_AStepNeedsAnObjectiveClassThatCanBeMade::RunTest(const FStrin
 			ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
 		TestFalse(TEXT("A Step whose objective class is abstract compiles"), Compile(Fixture.Graph));
 	}
+	return true;
+}
+
+/**
+ * A prerequisite node's output can reach a Prerequisites pin and another prerequisite node, and nothing else. Drawn directly the
+ * schema always refused the rest; a reroute node in between used to let the same wire through to an Activate pin.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_PrerequisiteOutputThroughAReroute, "SimpleQuest.Compile.APrerequisiteOutputReachesOnlyPrerequisiteInputsThroughAReroute",
+	QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_PrerequisiteOutputThroughAReroute::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+	QuestTestFixtures::FCompileFixture Fixture(TEXT("/Temp/QuestPrerequisiteOutputThroughAReroute"));
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	UEdGraph* EdGraph = Fixture.Graph->QuestlineEdGraph;
+	const UEdGraphSchema* Schema = EdGraph->GetSchema();
+
+	const auto Add = [EdGraph](UEdGraphNode* Node) { Node->CreateNewGuid(); Node->AllocateDefaultPins(); EdGraph->AddNode(Node, false, false); return Node; };
+	const auto OutputOf = [](const UEdGraphNode* Node) -> UEdGraphPin*
+	{
+		for (UEdGraphPin* Pin : Node->Pins) { if (Pin->Direction == EGPD_Output) return Pin; }
+		return nullptr;
+	};
+	const auto Allows = [Schema](const UEdGraphPin* From, const UEdGraphPin* To) { return Schema->CanCreateConnection(From, To).Response != CONNECT_RESPONSE_DISALLOW; };
+	const auto Link = [](UEdGraphPin* From, UEdGraphPin* To) { From->MakeLinkTo(To); From->GetOwningNode()->NodeConnectionListChanged(); To->GetOwningNode()->NodeConnectionListChanged(); };
+
+	UEdGraphNode* And = Add(NewObject<UQuestlineNode_PrerequisiteAnd>(EdGraph, NAME_None, RF_Transactional));
+	UEdGraphNode* Blocked = Add(NewObject<UQuestlineNode_SetBlocked>(EdGraph, NAME_None, RF_Transactional));
+	UQuestlineNode_Step* First = QuestTestFixtures::Find<UQuestlineNode_Step>(EdGraph, TEXT("First"));
+	UQuestlineNode_Step* Second = QuestTestFixtures::Find<UQuestlineNode_Step>(EdGraph, TEXT("Second"));
+	if (!TestTrue(TEXT("both Steps are in the fixture"), First && Second)) return false;
+
+	UEdGraphPin* Condition = OutputOf(And);
+	UEdGraphPin* Activate = First->GetPinByRole(EQuestPinRole::ExecIn);
+	UEdGraphPin* Deactivate = First->GetPinByRole(EQuestPinRole::DeactivateIn);
+	UEdGraphPin* Prerequisites = First->GetPinByRole(EQuestPinRole::PrereqIn);
+	UEdGraphPin* BlockedIn = CastChecked<UQuestlineNodeBase>(Blocked)->GetPinByRole(EQuestPinRole::ExecIn);
+	UEdGraphPin* Outcome = Second->GetPinByRole(EQuestPinRole::AnyOutcomeOut);
+	if (!TestTrue(TEXT("every pin the test wires is there"), Condition && Activate && Prerequisites && BlockedIn && Outcome)) return false;
+
+	const auto NewReroute = [EdGraph, &Add](UEdGraphPin*& OutIn, UEdGraphPin*& OutOut)
+	{
+		UEdGraphNode* Knot = Add(NewObject<UQuestlineNode_Knot>(EdGraph, NAME_None, RF_Transactional));
+		OutIn = Knot->FindPin(TEXT("KnotIn"));
+		OutOut = Knot->FindPin(TEXT("KnotOut"));
+	};
+
+	TestFalse(TEXT("directly: a prerequisite output into a Step's Activate is allowed"), Allows(Condition, Activate));
+	TestFalse(TEXT("directly: a prerequisite output into Set Blocked's Activate is allowed"), Allows(Condition, BlockedIn));
+
+	// The reroute node is fed by the prerequisite output first, and then dragged on.
+	{
+		UEdGraphPin* In; UEdGraphPin* Out;
+		NewReroute(In, Out);
+		if (!TestTrue(TEXT("a prerequisite output into an unwired reroute node is allowed"), Allows(Condition, In))) return false;
+		Link(Condition, In);
+		TestFalse(TEXT("fed by a prerequisite output: the reroute node into a Step's Activate is allowed"), Allows(Out, Activate));
+		TestFalse(TEXT("fed by a prerequisite output: the reroute node into Set Blocked's Activate is allowed"), Allows(Out, BlockedIn));
+		if (Deactivate) TestFalse(TEXT("fed by a prerequisite output: the reroute node into a Step's Deactivate is allowed"), Allows(Out, Deactivate));
+		TestTrue(TEXT("fed by a prerequisite output: the reroute node into a Step's Prerequisites is allowed"), Allows(Out, Prerequisites));
+
+		// And through a second reroute node.
+		UEdGraphPin* In2; UEdGraphPin* Out2;
+		NewReroute(In2, Out2);
+		if (!TestTrue(TEXT("the reroute node into a second, unwired one is allowed"), Allows(Out, In2))) return false;
+		Link(Out, In2);
+		TestFalse(TEXT("fed by a prerequisite output through two reroute nodes: into a Step's Activate is allowed"), Allows(Out2, Activate));
+		TestTrue(TEXT("fed by a prerequisite output through two reroute nodes: into a Step's Prerequisites is allowed"), Allows(Out2, Prerequisites));
+		Condition->BreakAllPinLinks();
+	}
+
+	// The other order: the reroute node leads to an Activate pin first, and the prerequisite output is dragged onto it last.
+	{
+		UEdGraphPin* In; UEdGraphPin* Out;
+		NewReroute(In, Out);
+		if (!TestTrue(TEXT("an unfed reroute node into a Step's Activate is allowed"), Allows(Out, Activate))) return false;
+		Link(Out, Activate);
+		TestFalse(TEXT("leading to a Step's Activate: a prerequisite output into the reroute node is allowed"), Allows(Condition, In));
+		TestTrue(TEXT("leading to a Step's Activate: another Step's outcome into the reroute node is allowed"), Allows(Outcome, In));
+	}
+	return true;
+}
+
+/**
+ * When a compile finds a renamed quest, every loaded asset that names it is moved to the new tag, and so is everything the asset owns.
+ * A Set Blocked node in a questline's own graph used to keep the old tag until the questline was closed and opened again.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_RenameReachesGraphNodes, "SimpleQuest.Compile.ARenameReachesTheNodesOfALoadedQuestline",
+	QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_RenameReachesGraphNodes::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+	QuestTestFixtures::FCompileFixture Fixture(TEXT("/Temp/QuestRenameReachesGraphNodes"));
+	if (!TestTrue(TEXT("Fixture builds"), Fixture.IsValid())) return false;
+	UEdGraph* EdGraph = Fixture.Graph->QuestlineEdGraph;
+	UQuestlineNode_SetBlocked* Blocked = NewObject<UQuestlineNode_SetBlocked>(EdGraph, NAME_None, RF_Transactional);
+	Blocked->CreateNewGuid();
+	Blocked->AllocateDefaultPins();
+	EdGraph->AddNode(Blocked, false, false);
+
+	// The first compile registers the fixture's tags, which the Set Blocked node then targets. The second puts that target in the
+	// compiled node too.
+	if (!TestTrue(TEXT("the questline compiles"), Compile(Fixture.Graph))) return false;
+	FGameplayTag FirstTag, SecondTag;
+	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Fixture.Graph->GetCompiledNodes())
+	{
+		if (Pair.Key.ToString().EndsWith(TEXT(".First"))) FirstTag = Pair.Value->GetContextualTag();
+		if (Pair.Key.ToString().EndsWith(TEXT(".Second"))) SecondTag = Pair.Value->GetContextualTag();
+	}
+	if (!TestTrue(TEXT("both Steps have a tag"), FirstTag.IsValid() && SecondTag.IsValid() && FirstTag != SecondTag)) return false;
+	Blocked->TargetQuestTags.AddTag(FirstTag);
+	if (!TestTrue(TEXT("the questline compiles with the target set"), Compile(Fixture.Graph))) return false;
+
+	const auto CompiledTargets = [&Fixture]() -> const FGameplayTagContainer*
+	{
+		for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : Fixture.Graph->GetCompiledNodes())
+		{
+			// The runtime node keeps its targets to itself, so read them the way the engine saves them.
+			const FStructProperty* Targets = FindFProperty<FStructProperty>(USetBlockedNode::StaticClass(), TEXT("TargetQuestTags"));
+			if (Targets && Pair.Value && Pair.Value->IsA<USetBlockedNode>()) return Targets->ContainerPtrToValuePtr<FGameplayTagContainer>(Pair.Value.Get());
+		}
+		return nullptr;
+	};
+	if (!TestNotNull(TEXT("the compiled Set Blocked node"), CompiledTargets())) return false;
+	if (!TestTrue(TEXT("the compiled Set Blocked node targets First before the rename"), CompiledTargets()->HasTagExact(FirstTag))) return false;
+
+	// What the editor does with the renames a compile found. The map is given by hand, to a tag that is already registered, so the test
+	// writes no redirect into the project's config.
+	int32 Redraws = 0;
+	const FDelegateHandle Watching = EdGraph->AddOnGraphChangedHandler(FOnGraphChanged::FDelegate::CreateLambda([&Redraws](const FEdGraphEditAction&) { ++Redraws; }));
+	const int32 Changed = FSimpleQuestEditorUtilities::ApplyTagRenamesToLoadedAssets({ { FirstTag.GetTagName(), SecondTag.GetTagName() } });
+	EdGraph->RemoveOnGraphChangedHandler(Watching);
+	TestEqual(TEXT("times the graph was told to redraw"), Redraws, 1);
+	TestEqual(TEXT("loaded assets the rename changed"), Changed, 1);
+	TestTrue(TEXT("the Set Blocked node in the graph targets the new tag"), Blocked->TargetQuestTags.HasTagExact(SecondTag));
+	TestFalse(TEXT("the Set Blocked node in the graph targets the old tag"), Blocked->TargetQuestTags.HasTagExact(FirstTag));
+	TestTrue(TEXT("the compiled Set Blocked node targets the new tag"), CompiledTargets()->HasTagExact(SecondTag));
+	TestFalse(TEXT("the compiled Set Blocked node targets the old tag"), CompiledTargets()->HasTagExact(FirstTag));
+	TestTrue(TEXT("the questline is marked as changed"), Fixture.Graph->GetOutermost()->IsDirty());
 	return true;
 }
 

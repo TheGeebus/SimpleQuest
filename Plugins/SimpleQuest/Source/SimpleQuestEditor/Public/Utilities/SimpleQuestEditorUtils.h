@@ -345,10 +345,11 @@ public:
 	
 	/**
 	 * Walks every loaded asset (excluding UBlueprint and UWorld, which are handled by sibling helpers) and applies the
-	 * rename map to any matching FGameplayTag / FGameplayTagContainer UPROPERTYs on the asset object itself. Covers
-	 * UDataAsset, UDataTable, and adopter custom asset types - anything loaded in memory that holds tag UPROPERTYs and
-	 * isn't already covered by the actor + BP CDO sweeps. Marks each modified asset dirty so Save All persists the
-	 * healed values to disk. Returns the number of assets modified.
+	 * rename map to any matching FGameplayTag / FGameplayTagContainer UPROPERTYs on the asset object and on every object it
+	 * owns: a questline's graph nodes and compiled nodes, an instanced object in a data asset. Covers UDataAsset, UDataTable,
+	 * UQuestlineGraph, and adopter custom asset types - anything loaded in memory that holds tag UPROPERTYs and isn't already
+	 * covered by the actor + BP CDO sweeps. Marks each modified asset dirty so Save All persists the healed values to disk.
+	 * Returns the number of assets modified.
 	 */
 	static int32 ApplyTagRenamesToLoadedAssets(const TMap<FName, FName>& Renames);
 	

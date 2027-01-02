@@ -10942,5 +10942,33 @@ bool FQuestStepGate_AQuestThatIsDeactivatedLetsGo::RunTest(const FString& Parame
 	return true;
 }
 
+/**
+ * Deactivating a Step a Giver is offering ends the offer, and the Step's record stops saying a giver offered it. It used to keep saying
+ * so, and code that then activated the Step past its Giver had it wait on its prerequisites as an offered Step does.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_DeactivatedOfferIsOffTheRecord, "SimpleQuest.StepGate.DeactivatingAnOfferedStepTakesTheOfferOffItsRecord",
+	QuestStepGateTest::Flags)
+bool FQuestStepGate_DeactivatedOfferIsOffTheRecord::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	F.Register();
+	F.Offer(TAG_StepGate_Source);
+	if (!TestTrue(TEXT("Source waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Source))) return false;
+	if (!TestTrue(TEXT("Source's record says a giver offered it"), FAccess::WasOffered(F.Manager, F.Source))) return false;
+
+	F.Deactivate(TAG_StepGate_Source);
+	TestFalse(TEXT("Source waits for its Giver once it is deactivated"), F.IsPendingGiver(TAG_StepGate_Source));
+	TestFalse(TEXT("Source's record says a giver offered it once it is deactivated"), FAccess::WasOffered(F.Manager, F.Source));
+
+	// The Giver is still there, so the next activation is offered again, and the record says so again.
+	F.RequestActivation(TAG_StepGate_Source);
+	TestTrue(TEXT("Source waits for its Giver when it is activated again"), F.IsPendingGiver(TAG_StepGate_Source));
+	TestTrue(TEXT("Source's record says a giver offered it when it is activated again"), FAccess::WasOffered(F.Manager, F.Source));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 

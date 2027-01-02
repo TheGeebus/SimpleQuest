@@ -139,6 +139,12 @@ private:
 	/** Combined: does any upstream source of OutputPin already reach Category on TargetNode? */
 	static bool AnySourceReachesCategory(const UEdGraphPin* OutputPin, const UEdGraphNode* TargetNode, FName Category);
 
+	/**
+	 * Would a wire from OutputPin to InputPin carry a prerequisite node's output to a pin that isn't a prerequisite input? Looks
+	 * through reroute nodes both ways: back to where the wire really starts, and on to where it really ends.
+	 */
+	static bool PrerequisiteOutputWouldReachAnotherKindOfPin(const UEdGraphPin* OutputPin, const UEdGraphPin* InputPin);
+
 	/** Follows forward from StartNode through prerequisite pins and knots. Returns true if TargetNode is reachable in the prereq subgraph. */
 	static bool PrereqChainReachesNode(const UEdGraphNode* StartNode, const UEdGraphNode* TargetNode, TSet<const UEdGraphNode*>& Visited);
 

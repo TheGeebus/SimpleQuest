@@ -1093,6 +1093,22 @@ void FQuestlineGraphCompiler::CompileNodeRegistration(
                 AddError(FString::Printf(TEXT("[%s] Step node '%s' has no Objective Class assigned."), *TagPrefix, *Label), ContentNode);
                 continue;
             }
+
+            // A class that was deleted, renamed, or moved leaves its path behind, so the property is not empty and only loading it
+            // shows the class is gone. A Step compiled with one starts, makes no objective, and stays Live with nothing to complete it.
+            const UClass* ObjectiveClass = StepNode->ObjectiveClass.LoadSynchronous();
+            if (!ObjectiveClass)
+            {
+                AddError(FString::Printf(TEXT("[%s] Step node '%s': its Objective Class '%s' could not be loaded. It may have been deleted, "
+                    "renamed, or moved. Pick the Objective Class again."), *TagPrefix, *Label, *StepNode->ObjectiveClass.ToString()), ContentNode);
+                continue;
+            }
+            if (ObjectiveClass->HasAnyClassFlags(CLASS_Abstract))
+            {
+                AddError(FString::Printf(TEXT("[%s] Step node '%s': its Objective Class '%s' is abstract, so no objective can be made from "
+                    "it. Pick a class derived from it."), *TagPrefix, *Label, *ObjectiveClass->GetName()), ContentNode);
+                continue;
+            }
             UQuestStep* StepInstance = NewObject<UQuestStep>(RootGraph);
             StepInstance->QuestObjective = StepNode->ObjectiveClass;
             StepInstance->TargetClasses = StepNode->TargetClasses;
@@ -3559,30 +3575,72 @@ void FQuestlineGraphCompiler::BuildRewardManifest(UQuestlineGraph* InGraph)
 
 void FQuestlineGraphCompiler::RefuseOverlappingExitAttribution(UQuestlineGraph* InGraph)
 {
+	// How many times one firing of a pin ends the questline with this outcome: once for an end node wired to it directly, and once more for
+	// every route that reaches one through utility nodes, each of which passes on what reaches it. A Step or a Quest on the way adds
+	// nothing, because what it does next is a completion of its own. OnRoute holds the utility nodes between the pin and here, so a loop
+	// of them ends. It is not a set of every node visited: two routes through one utility node fire it twice, and both count.
+	TFunction<int32(const TArray<FName>&, const TArray<FQuestGraphResolution>&, const FQuestGraphResolution&, TArray<FName>&)> CountRoutes;
+	CountRoutes = [&CountRoutes, InGraph](const TArray<FName>& Next, const TArray<FQuestGraphResolution>& Direct,
+		const FQuestGraphResolution& Wanted, TArray<FName>& OnRoute) -> int32
+	{
+		int32 Routes = Direct.Contains(Wanted) ? 1 : 0;
+		for (const FName& Key : Next)
+		{
+			const UQuestNodeBase* Via = InGraph->CompiledNodes.FindRef(Key);
+			if (!Via || OnRoute.Contains(Key)) continue;
+
+			OnRoute.Push(Key);
+			Routes += CountRoutes(Via->GetNextNodesOnForward().Array(), Via->GetResolvedGraphsOnForward(), Wanted, OnRoute);
+			OnRoute.Pop();
+		}
+		return Routes;
+	};
+
+	// Every way this graph ends a questline. Few enough that a list does.
+	TArray<FQuestGraphResolution> Endings;
 	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : InGraph->CompiledNodes)
 	{
-		UQuestNodeBase* Node = Pair.Value;
-		if (!Node || Node->ResolvedGraphsOnAnyOutcome.IsEmpty()) continue;
-
-		// The two collections are appended in separate branches of the pin walk, each AddUnique WITHIN itself and never
-		// across, so an overlap is representable in the data even though it is nonsense at runtime.
-		for (const TPair<FName, FQuestPathNodeList>& PathPair : Node->NextNodesByPath)
+		if (!Pair.Value) continue;
+		for (const FQuestGraphResolution& Each : Pair.Value->ResolvedGraphsOnAnyOutcome) Endings.AddUnique(Each);
+		for (const FQuestGraphResolution& Each : Pair.Value->ResolvedGraphsOnForward)    Endings.AddUnique(Each);
+		for (const TPair<FName, FQuestPathNodeList>& PathPair : Pair.Value->NextNodesByPath)
 		{
-			for (const FQuestGraphResolution& Resolution : PathPair.Value.ResolvedGraphs)
-			{
-				if (!Node->ResolvedGraphsOnAnyOutcome.Contains(Resolution)) continue;
+			for (const FQuestGraphResolution& Each : PathPair.Value.ResolvedGraphs) Endings.AddUnique(Each);
+		}
+	}
 
-				const UEdGraphNode* DiagnosticNode = InGraph->CompiledEditorNodes.FindRef(Pair.Key);
-				AddError(FString::Printf(
-					TEXT("[%s] reaches a questline end node resolving with '%s' from BOTH its '%s' pin and its Any Outcome pin. "
-						 "Any Outcome already fires on every completion, so the questline would resolve TWICE for a single "
-						 "completion - granting its questline-level rewards twice and recording two resolutions, which makes "
-						 "grant-once rewards and any prerequisite counting completions read wrong. Remove one of the two wires."),
-					*Pair.Key.ToString(),
-					*Resolution.OutcomeTag.ToString(),
-					*PathPair.Key.ToString()),
-					DiagnosticNode);
+	for (const TPair<FName, TObjectPtr<UQuestNodeBase>>& Pair : InGraph->CompiledNodes)
+	{
+		const UQuestNodeBase* Node = Pair.Value;
+		if (!Node) continue;
+
+		for (const FQuestGraphResolution& Ending : Endings)
+		{
+			// Any Outcome fires on every completion and exactly one named outcome fires beside it, so the most one completion can do is
+			// Any Outcome's routes plus the routes of whichever named pin has the most.
+			TArray<FName> OnRoute;
+			const int32 FromAny = CountRoutes(Node->NextNodesOnAnyOutcome, Node->ResolvedGraphsOnAnyOutcome, Ending, OnRoute);
+			int32 FromNamed = 0;
+			FName NamedPin;
+			for (const TPair<FName, FQuestPathNodeList>& PathPair : Node->NextNodesByPath)
+			{
+				const int32 FromThis = CountRoutes(PathPair.Value.NodeTags, PathPair.Value.ResolvedGraphs, Ending, OnRoute);
+				if (FromThis > FromNamed) { FromNamed = FromThis; NamedPin = PathPair.Key; }
 			}
+			if (FromAny + FromNamed <= 1) continue;
+
+			const UEdGraphNode* DiagnosticNode = InGraph->CompiledEditorNodes.FindRef(Pair.Key);
+			AddError(FString::Printf(
+				TEXT("[%s] would end the questline with '%s' more than once for one completion: %d time(s) from its Any Outcome pin and "
+					 "%d from its '%s' pin, counting wires that get there through utility nodes. Every one of them fires, and each would "
+					 "grant the questline's rewards again and record another resolution, which makes grant-once rewards and any "
+					 "prerequisite counting completions read wrong. Leave one route to that end node."),
+				*Pair.Key.ToString(),
+				*Ending.OutcomeTag.ToString(),
+				FromAny,
+				FromNamed,
+				*NamedPin.ToString()),
+				DiagnosticNode);
 		}
 	}
 }

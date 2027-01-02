@@ -285,6 +285,7 @@ public:
 	static void StartANewGame(UQuestManagerSubsystem* M) { M->ResetQuestState(); }
 
 	static void SetObjectiveClass(UQuestStep* Step, UClass* Class)              { Step->QuestObjective = TSoftClassPtr<UQuestObjective>(Class); }
+	static void SetObjectiveClassPath(UQuestStep* Step, const TCHAR* Path)      { Step->QuestObjective = TSoftClassPtr<UQuestObjective>(FSoftObjectPath(Path)); }
 	static void SetNumberOfElements(UQuestStep* Step, const int32 Count)        { Step->NumberOfElements = Count; }
 
 	/** What Resettable Replay compiles to on a Quest or a Step. */
@@ -10496,6 +10497,87 @@ bool FQuestStepGate_RequireFactReadsItsGameWithNoInstigator::RunTest(const FStri
 		if (!TestEqual(*(Case + TEXT("times the reward was asked to grant")), Reward->TimesGranted(), 1)) return false;
 		TestEqual(*(Case + TEXT("REWARD GRANTED events")), F.Listener->Count(TEXT("Other Granted")), bDoorOpen ? 1 : 0);
 	}
+	return true;
+}
+
+/**
+ * Get Child Quest Tags lists a Quest's children in the order the compiler's walk put them, which is the order every other list of
+ * quests uses. It used to sort them by the spelling of their tags.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ChildTagsInAuthoredOrder,
+	"SimpleQuest.StepGate.GetChildQuestTagsListsChildrenInAuthoredOrder", QuestStepGateTest::Flags)
+bool FQuestStepGate_ChildTagsInAuthoredOrder::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	const auto Names = [](const TArray<FGameplayTag>& Tags)
+	{
+		return FString::JoinBy(Tags, TEXT(", "), [](const FGameplayTag& Tag) { return Tag.ToString().RightChop(Tag.RequestDirectParent().ToString().Len() + 1); });
+	};
+
+	{
+		// Positions that run against the alphabet at both levels, so neither list can come out right by spelling.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetOrder(F.Source, 0, 1, 1);
+		FAccess::SetOrder(F.Gated, 0, 2, 2);
+		FAccess::SetOrder(F.Chapter, 0, 3, 6);
+		FAccess::SetOrder(F.Nested, 0, 4, 5);
+		FAccess::SetOrder(F.Deep, 0, 5, 5);
+		FAccess::SetOrder(F.Inner, 0, 6, 6);
+		F.Register();
+
+		TestEqual(TEXT("The questline's children, in authored order"),
+			Names(F.QuestState->GetChildQuestTags(TAG_StepGate_Questline)), FString(TEXT("Source, Gated, Chapter")));
+		TestEqual(TEXT("Chapter's children, in authored order"), Names(F.QuestState->GetChildQuestTags(TAG_StepGate_Chapter)), FString(TEXT("Nested, Inner")));
+	}
+	{
+		// Order Bias reaches this list through the position, so a child with no position falls behind the ones that have one.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetOrder(F.Source, 0, 2, 2);
+		FAccess::SetOrder(F.Gated, 0, 1, 1);
+		F.Register();
+
+		TestEqual(TEXT("A child with no authored position comes after the ones that have one"),
+			Names(F.QuestState->GetChildQuestTags(TAG_StepGate_Questline)), FString(TEXT("Gated, Source, Chapter")));
+		TestEqual(TEXT("Children with no authored position at all are in natural order"),
+			Names(F.QuestState->GetChildQuestTags(TAG_StepGate_Chapter)), FString(TEXT("Inner, Nested")));
+	}
+	return true;
+}
+
+/**
+ * A Step whose objective class cannot be loaded, or is abstract, starts with no objective and says so in the log as an error. It used to
+ * say nothing for a missing class, and to make an object of an abstract one.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_StepWithNoUsableObjectiveClassSaysSo,
+	"SimpleQuest.StepGate.AStepWhoseObjectiveClassIsGoneOrAbstractSaysSoWhenItStarts", QuestStepGateTest::Flags)
+bool FQuestStepGate_StepWithNoUsableObjectiveClassSaysSo::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::SetObjectiveClassPath(F.Source, TEXT("/Script/SimpleQuest.AnObjectiveClassThatWasDeleted"));
+	FAccess::SetObjectiveClass(F.Gated, UQuestStepGateTestAbstractObjective::StaticClass());
+	F.Register();
+
+	AddExpectedMessagePlain(TEXT("has started with no objective, because its Objective Class '/Script/SimpleQuest.AnObjectiveClassThatWasDeleted' could not be loaded"),
+		ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("QuestStepGateTestAbstractObjective' is abstract"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+	// The engine's own warning for a class it cannot find. It gives it once for a path, so whether it comes depends on what ran before.
+	AddExpectedMessagePlain(TEXT("Failed to find object"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+
+	F.RequestActivation(TAG_StepGate_Source);
+	F.RequestActivation(TAG_StepGate_Gated);
+	TestTrue(TEXT("The Step whose class is gone is Live"), F.IsLive(TAG_StepGate_Source));
+	TestTrue(TEXT("The Step whose class is abstract is Live"), F.IsLive(TAG_StepGate_Gated));
+	TestNull(TEXT("The Step whose class is gone has no objective"), FAccess::LiveObjective(F.Manager, F.Source));
+	TestNull(TEXT("The Step whose class is abstract has no objective"), FAccess::LiveObjective(F.Manager, F.Gated));
 	return true;
 }
 

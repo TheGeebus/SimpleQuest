@@ -346,5 +346,183 @@ bool FQuestCompile_EveryNodeHasASaveId::RunTest(const FString& Parameters)
 	return true;
 }
 
+/**
+ * One completion ends the questline once. The compiler refuses a Step that reaches the same end node by two routes a single completion
+ * fires, whether a route runs straight to the end node or through utility nodes. It used to see only the straight ones.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_ACompletionEndsTheQuestlineOnce,
+	"SimpleQuest.Compile.ACompletionThatWouldEndTheQuestlineTwiceIsRefused", QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_ACompletionEndsTheQuestlineOnce::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+	using namespace QuestTestFixtures;
+
+	const FGameplayTag Reached = FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Reached"));
+	const auto Pin = [](const UQuestlineNodeBase* Node, const EQuestPinRole Role) { return Node->GetPinByRole(Role); };
+
+	// First has a named outcome pin and an Any Outcome pin. Second is a Step of its own. End is the questline's one end node.
+	struct FPieces
+	{
+		UEdGraphPin* Named = nullptr;
+		UEdGraphPin* Any = nullptr;
+		UEdGraphPin* End = nullptr;
+		UEdGraphPin* SecondIn = nullptr;
+		UEdGraph* Root = nullptr;
+
+		/** A utility node that passes on what reaches it. Returns its input; OutForward is its output. */
+		UEdGraphPin* PassThrough(UEdGraphPin*& OutForward) const
+		{
+			UQuestlineNode_SetBlocked* Node = NewObject<UQuestlineNode_SetBlocked>(Root, NAME_None, RF_Transactional);
+			Node->CreateNewGuid();
+			Node->QuestGuid = FGuid::NewGuid();
+			Node->AllocateDefaultPins();
+			Root->AddNode(Node, false, false);
+			OutForward = Node->GetPinByRole(EQuestPinRole::ExecForwardOut);
+			return Node->GetPinByRole(EQuestPinRole::ExecIn);
+		}
+	};
+
+	int32 CaseNumber = 0;
+	const auto Case = [&](const TCHAR* Label, const bool bCompiles, TFunctionRef<void(const FPieces&)> WireIt)
+	{
+		FCompileFixture Fixture(*FString::Printf(TEXT("/Temp/QuestCompileEndsOnce%d"), ++CaseNumber));
+		if (!TestTrue(*FString::Printf(TEXT("%s: the fixture built"), Label), Fixture.IsValid())) return;
+
+		FPieces P;
+		P.Root = Fixture.Graph->QuestlineEdGraph;
+		UQuestlineNode_Step* First = Find<UQuestlineNode_Step>(P.Root, TEXT("First"));
+		UQuestlineNode_Step* Second = Find<UQuestlineNode_Step>(P.Root, TEXT("Second"));
+		First->QuestGuid = FGuid::NewGuid();
+		Second->QuestGuid = FGuid::NewGuid();
+		First->ObjectiveClass = UGoToQuestObjective::StaticClass();
+		First->RefreshOutcomePins();
+		Wire(Find<UQuestlineNode_Entry>(P.Root), First);
+
+		UQuestlineNode_Exit* Exit = NewObject<UQuestlineNode_Exit>(P.Root, NAME_None, RF_Transactional);
+		Exit->OutcomeTag = Reached;
+		Exit->CreateNewGuid();
+		Exit->AllocateDefaultPins();
+		P.Root->AddNode(Exit, false, false);
+
+		P.Named = Pin(First, EQuestPinRole::NamedOutcomeOut);
+		P.Any = Pin(First, EQuestPinRole::AnyOutcomeOut);
+		P.End = Exit->FindPin(TEXT("Outcome"), EGPD_Input);
+		P.SecondIn = Pin(Second, EQuestPinRole::ExecIn);
+		if (!TestTrue(*FString::Printf(TEXT("%s: the Step has both pins and the end node has its input"), Label), P.Named && P.Any && P.End && P.SecondIn)) return;
+		WireIt(P);
+
+		TestEqual(*FString::Printf(TEXT("%s: compiles"), Label), Compile(Fixture.Graph), bCompiles);
+	};
+
+	// Each refused case logs the error once. The text is the part of the message that says what is wrong.
+	AddExpectedMessagePlain(TEXT("more than once for one completion"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 6);
+
+	Case(TEXT("A named pin and Any Outcome, both wired straight to the end node"), false, [](const FPieces& P)
+	{
+		P.Named->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+	Case(TEXT("A named pin through a utility node, and Any Outcome straight to the end node"), false, [](const FPieces& P)
+	{
+		UEdGraphPin* Out = nullptr;
+		P.Named->MakeLinkTo(P.PassThrough(Out));
+		Out->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+	Case(TEXT("Any Outcome through a utility node, and a named pin straight to the end node"), false, [](const FPieces& P)
+	{
+		UEdGraphPin* Out = nullptr;
+		P.Any->MakeLinkTo(P.PassThrough(Out));
+		Out->MakeLinkTo(P.End);
+		P.Named->MakeLinkTo(P.End);
+	});
+	Case(TEXT("A named pin through two utility nodes in a row, and Any Outcome straight to the end node"), false, [](const FPieces& P)
+	{
+		UEdGraphPin* FirstOut = nullptr;
+		UEdGraphPin* SecondOut = nullptr;
+		P.Named->MakeLinkTo(P.PassThrough(FirstOut));
+		FirstOut->MakeLinkTo(P.PassThrough(SecondOut));
+		SecondOut->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+	Case(TEXT("One pin wired to the end node both straight and through a utility node"), false, [](const FPieces& P)
+	{
+		UEdGraphPin* Out = nullptr;
+		P.Any->MakeLinkTo(P.PassThrough(Out));
+		Out->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+	Case(TEXT("A named pin into a loop of two utility nodes that also reaches the end node, and Any Outcome straight to it"), false, [](const FPieces& P)
+	{
+		UEdGraphPin* FirstOut = nullptr;
+		UEdGraphPin* SecondOut = nullptr;
+		UEdGraphPin* FirstIn = P.PassThrough(FirstOut);
+		P.Named->MakeLinkTo(FirstIn);
+		FirstOut->MakeLinkTo(P.PassThrough(SecondOut));
+		SecondOut->MakeLinkTo(FirstIn);
+		SecondOut->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+
+	// What has to go on compiling.
+	Case(TEXT("A named pin through a utility node to the end node, and nothing else"), true, [](const FPieces& P)
+	{
+		UEdGraphPin* Out = nullptr;
+		P.Named->MakeLinkTo(P.PassThrough(Out));
+		Out->MakeLinkTo(P.End);
+	});
+	Case(TEXT("Any Outcome to the end node, and a named pin through a utility node to another Step"), true, [](const FPieces& P)
+	{
+		UEdGraphPin* Out = nullptr;
+		P.Named->MakeLinkTo(P.PassThrough(Out));
+		Out->MakeLinkTo(P.SecondIn);
+		P.Any->MakeLinkTo(P.End);
+	});
+	Case(TEXT("A named pin to a Step that itself ends the questline, and Any Outcome straight to the end node"), true, [](const FPieces& P)
+	{
+		P.Named->MakeLinkTo(P.SecondIn);
+		Cast<UQuestlineNodeBase>(P.SecondIn->GetOwningNode())->GetPinByRole(EQuestPinRole::AnyOutcomeOut)->MakeLinkTo(P.End);
+		P.Any->MakeLinkTo(P.End);
+	});
+	return true;
+}
+
+/** The compiler refuses a Step whose objective class was deleted or renamed, and one whose class is abstract. Each used to compile. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_AStepNeedsAnObjectiveClassThatCanBeMade,
+	"SimpleQuest.Compile.AStepWhoseObjectiveClassIsGoneOrAbstractIsRefused", QuestCompileChurn_Internal::TestFlags)
+bool FQuestCompile_AStepNeedsAnObjectiveClassThatCanBeMade::RunTest(const FString& Parameters)
+{
+	using namespace QuestCompileChurn_Internal;
+	using namespace QuestTestFixtures;
+
+	{
+		FCompileFixture Fixture(TEXT("/Temp/QuestCompileObjectiveGone"));
+		if (!TestTrue(TEXT("The fixture built"), Fixture.IsValid())) return false;
+		if (!TestTrue(TEXT("The fixture compiles as built"), Compile(Fixture.Graph))) return false;
+
+		Find<UQuestlineNode_Step>(Fixture.Graph->QuestlineEdGraph, TEXT("First"))->ObjectiveClass =
+			TSoftClassPtr<UQuestObjective>(FSoftObjectPath(TEXT("/Script/SimpleQuest.AnObjectiveClassThatWasDeleted")));
+		AddExpectedMessagePlain(TEXT("its Objective Class '/Script/SimpleQuest.AnObjectiveClassThatWasDeleted' could not be loaded"),
+			ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+		// The engine's own warning for a class it cannot find. It gives it once for a path, so whether it comes depends on what ran before.
+		AddExpectedMessagePlain(TEXT("Failed to find object"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+		TestFalse(TEXT("A Step whose objective class is gone compiles"), Compile(Fixture.Graph));
+	}
+	{
+		FCompileFixture Fixture(TEXT("/Temp/QuestCompileObjectiveAbstract"));
+		if (!TestTrue(TEXT("The fixture built"), Fixture.IsValid())) return false;
+
+		// The runtime module's test class, found by its path because its header is private to that module.
+		UClass* Abstract = FindObject<UClass>(nullptr, TEXT("/Script/SimpleQuest.QuestStepGateTestAbstractObjective"));
+		if (!TestNotNull(TEXT("The abstract objective class exists"), Abstract)) return false;
+		Find<UQuestlineNode_Step>(Fixture.Graph->QuestlineEdGraph, TEXT("First"))->ObjectiveClass = Abstract;
+		AddExpectedMessagePlain(TEXT("its Objective Class 'QuestStepGateTestAbstractObjective' is abstract"),
+			ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+		TestFalse(TEXT("A Step whose objective class is abstract compiles"), Compile(Fixture.Graph));
+	}
+	return true;
+}
+
 #endif
 

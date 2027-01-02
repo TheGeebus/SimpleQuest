@@ -1244,6 +1244,29 @@ event pins had fired since 0.8.1.
 - **A reward's variables no longer carry from one grant to the next, or into
   the next game.** See "A reward is granted from a copy" under Changed.
 
+- **Get Child Quest Tags lists children in authored order.** It sorted them
+  by the spelling of their tags, so Chapter_10 came before Chapter_2 and a
+  Step named "Arrive" came before the Step that leads to it. It now uses the
+  order *Is Quest Before* uses: the graph's own progression, with Order Bias
+  applied.
+
+- **A Step whose Objective Class is gone no longer compiles.** A class that
+  was deleted, renamed, or moved left its path on the Step, so the Step
+  compiled, started, made no objective, and stayed Live with nothing to
+  complete it and nothing in the log. The compiler now refuses that Step and
+  names the class, and refuses an abstract class the same way. A questline
+  compiled before this logs an error when such a Step starts.
+
+- **A completion can't end the questline twice through a utility node.** The
+  compiler already refused a Step whose named outcome and *Any Outcome* were
+  both wired to the same end node. It missed the same pair when one wire
+  passed through a utility node on the way, such as *Grant Rewards* or *Set
+  Blocked*, and it missed two wires from one pin. Each of those ended the
+  questline twice for one completion: two On Ended events and two entries
+  in its resolution history. All of them are now compile errors. A
+  questline that did this needs one of the wires removed before it compiles
+  again.
+
 ### Documentation
 
 - **The Extending page no longer says a traversal policy can be registered.**

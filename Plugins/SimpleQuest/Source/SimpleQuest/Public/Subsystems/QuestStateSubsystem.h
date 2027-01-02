@@ -210,8 +210,8 @@ public:
 	 * questline's top-level nodes, a linked placement's inner content. ParentTag may be given in an inner asset's own
 	 * spelling; the children still come back canonical, and a route placed twice lists both placements' children.
 	 * Registration, not state - a child that has never been reached is listed all the same (ask GetQuestPhase). Empty for
-	 * an unknown parent or a leaf. Sorted lexically by full tag: a stable, explicable order, which is all the framework can
-	 * promise until the compiler stamps an authored one.
+	 * an unknown parent or a leaf. In authored order, the one FQuestOrdering gives every list of quests: where the compiler's
+	 * walk of the graph put each child, with Order Bias folded in.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Quest|State")
 	TArray<FGameplayTag> GetChildQuestTags(FGameplayTag ParentTag) const;

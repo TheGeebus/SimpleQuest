@@ -19,6 +19,7 @@
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Utilities/QuestLifecycleQuery.h"
+#include "Utilities/QuestOrdering.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Subsystems/WorldStateSubsystem.h"
 
@@ -665,9 +666,8 @@ TArray<FGameplayTag> UQuestStateSubsystem::GetChildQuestTags(FGameplayTag Parent
 		if (bDirectChild) Out.AddUnique(Canonical);
 	}
 
-	// Lexical order by full tag: stable and explicable, which is all the framework can promise until the compiler stamps an
-	// authored order. Consumers that need play order or graph order should not read one into this.
-	Out.Sort([](const FGameplayTag& A, const FGameplayTag& B) { return A.ToString() < B.ToString(); });
+	// The same order as the cascade, catch-up, and every other list: the compiler's authored position first. See FQuestOrdering.
+	FQuestOrdering::SortTags(Out, this);
 
 	UE_LOG(LogSimpleQuestState, Verbose, TEXT("UQuestStateSubsystem::GetChildQuestTags : '%s' -> %d direct child(ren)"),
 		*ParentTag.ToString(),

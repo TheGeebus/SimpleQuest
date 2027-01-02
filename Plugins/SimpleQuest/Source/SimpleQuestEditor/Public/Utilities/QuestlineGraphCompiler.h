@@ -230,8 +230,9 @@ private:
 	static void BuildRewardManifest(UQuestlineGraph* InGraph);
 
 	/**
-	 * Refuses a node that reaches the same questline end node from BOTH a named outcome pin and its Any Outcome pin.
-	 * Any Outcome fires on every completion, so the pair overlaps and the questline resolves TWICE for one completion.
+	 * Refuses a node whose one completion would end the questline more than once with the same outcome: by a named outcome pin
+	 * and the Any Outcome pin, which fires on every completion, or by two wires from one pin. A wire counts whether it runs
+	 * straight to the end node or gets there through utility nodes, which pass on whatever reaches them.
 	 *
 	 * The graph schema already refuses to DRAW this, but the schema is editor-only and the resolver's apply path links
 	 * pins raw (QuestInPlaceApply's AddedEdges loop calls MakeLinkTo without consulting CanCreateConnection), so an

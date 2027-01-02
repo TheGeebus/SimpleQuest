@@ -198,9 +198,10 @@ public:
     static FQuestPhaseSnapshot GetQuestPhase(const UObject* WorldContext, UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag);
 
     /**
-     * The known quest tags exactly one level below Parent Tag, one per node, in canonical spelling, sorted lexically: a
-     * container's steps, a questline's top-level nodes, a linked placement's inner content. Registration, not state - a child
-     * that has never been reached is listed all the same; ask Get Quest Phase for its state. Empty for an unknown parent or a leaf.
+     * The known quest tags exactly one level below Parent Tag, one per node, in canonical spelling, in authored order: a
+     * container's steps, a questline's top-level nodes, a linked placement's inner content. Authored order is the order Is
+     * Quest Before uses: the graph's own progression, with Order Bias applied. Registration, not state - a child that has
+     * never been reached is listed all the same; ask Get Quest Phase for its state. Empty for an unknown parent or a leaf.
      */
     UFUNCTION(BlueprintCallable, Category = "SimpleQuest|State", meta = (WorldContext = "WorldContext"))
     static TArray<FGameplayTag> GetChildQuestTags(const UObject* WorldContext, UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag ParentTag);

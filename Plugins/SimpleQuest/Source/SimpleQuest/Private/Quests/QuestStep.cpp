@@ -67,6 +67,17 @@ void UQuestStep::InstantiateLiveObjective(const FQuestNodeCall& Call, const FQue
 	// The objective is kept on the record that the call's game has of this Step, so a Step that no game's quest manager runs gets none.
 	UQuestManagerSubsystem* Manager = Call.GetManager();
 	UClass* ObjClass = Manager ? QuestObjective.LoadSynchronous() : nullptr;
+
+	// The compiler refuses both of these, so this is a questline compiled before it did, or a class deleted since the last compile.
+	if (Manager && (!ObjClass || ObjClass->HasAnyClassFlags(CLASS_Abstract)))
+	{
+		UE_LOG(LogSimpleQuestActivation, Error,
+			TEXT("UQuestStep::InstantiateLiveObjective : '%s' has started with no objective, because its Objective Class '%s' %s. ")
+			TEXT("Nothing can complete this Step. Pick its Objective Class again and compile the questline."),
+			*InContextualTag.ToString(), *QuestObjective.ToString(),
+			ObjClass ? TEXT("is abstract") : TEXT("could not be loaded (deleted, renamed, or moved)"));
+		return;
+	}
 	if (!ObjClass) return;
 
 	// A prior objective can still be here: a completion releases at the end of its frame, and a chain that loops back

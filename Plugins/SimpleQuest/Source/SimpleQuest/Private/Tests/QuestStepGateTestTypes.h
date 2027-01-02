@@ -48,6 +48,13 @@
  * HideDropdown keeps it out of every Step's objective picker, and NotBlueprintable out of the Blueprint parent list. Not
  * wrapped in WITH_DEV_AUTOMATION_TESTS, because UnrealHeaderTool does not evaluate that symbol.
  */
+/** An objective class nothing can be made from, for the Step that is given one. */
+UCLASS(Abstract, HideDropdown, NotBlueprintable)
+class UQuestStepGateTestAbstractObjective : public UQuestObjective
+{
+	GENERATED_BODY()
+};
+
 UCLASS(HideDropdown, NotBlueprintable)
 class UQuestStepGateTestObjective : public UQuestObjective
 {

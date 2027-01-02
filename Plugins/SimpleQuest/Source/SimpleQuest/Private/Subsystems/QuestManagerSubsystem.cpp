@@ -345,7 +345,12 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
 
     const UQuestStep* Step = Cast<UQuestStep>(*NodePtr);
     UQuestObjective* Objective = Step ? ReadRecord(*Step).Objective.Get() : nullptr;
-    if (!Objective || Objective->HasCompleted()) return;
+    if (!Objective) return;
+
+    // An objective that has completed takes no more input. While its completion is held the Step is still running, so the fire is
+    // refused with what the completion waits on.
+    const bool bCompletionHeld = Objective->HasCompleted() && DeferredCompletions.Contains(Step->GetContextualTag());
+    if (Objective->HasCompleted() && !bCompletionHeld) return;
 
     // Build the trigger context - the gate echoes it on a refusal, and the objective gets it otherwise.
     FQuestObjectiveTriggerContext Context;
@@ -355,12 +360,19 @@ void UQuestManagerSubsystem::CheckQuestObjectives(FGameplayTag Channel, const FI
     Context.CustomTag = Event->CustomTag;
     Context.OriginatingTriggerComponent = Event->OriginatingTriggerComponent;
 
-    if (!AllowStepProgress(Step, EQuestProgressRequest::Input, Context)) return;
+    if (!AllowStepProgress(Step, EQuestProgressRequest::Input, Context, bCompletionHeld)) return;
+    if (bCompletionHeld)
+    {
+        UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("CheckQuestObjectives: '%s' holds its completion and nothing stands in its way right now - the fire is dropped"),
+            *Step->GetContextualTag().ToString());
+        return;
+    }
 
     Objective->DispatchTryCompleteObjective(Context);
 }
 
-bool UQuestManagerSubsystem::AllowStepProgress(const UQuestStep* Step, const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context)
+bool UQuestManagerSubsystem::AllowStepProgress(const UQuestStep* Step, const EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context,
+    const bool bCompletionHeld)
 {
     const FGameplayTag StepTag = Step->GetContextualTag();
     const TCHAR* RequestName = Request == EQuestProgressRequest::Input  ? TEXT("a unit of input")
@@ -382,10 +394,10 @@ bool UQuestManagerSubsystem::AllowStepProgress(const UQuestStep* Step, const EQu
     }
 
     // Prerequisites refuse only input here, and only under Gate Progression. A given Step is checked too: the give checked
-    // prerequisites once, but they can stop holding while the Step runs.
-    if (Request != EQuestProgressRequest::Input
-        || Step->GetPrerequisiteGateMode() != EPrerequisiteGateMode::GatesProgression
-        || Step->PrerequisiteExpression.IsAlways())
+    // prerequisites once, but they can stop holding while the Step runs. A held completion waits on them under either setting.
+    const bool bPrerequisitesGateThis = bCompletionHeld
+        || (Request == EQuestProgressRequest::Input && Step->GetPrerequisiteGateMode() == EPrerequisiteGateMode::GatesProgression);
+    if (!bPrerequisitesGateThis || Step->PrerequisiteExpression.IsAlways())
     {
         return true;
     }
@@ -3235,8 +3247,15 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
     // wired-downstream nodes. No fact write, no FQuestDeactivatedEvent, no activate-on-deactivation - an inactive
     // node forwards the cascade without claiming a transition it never made.
     // A Blocked Quest whose exit was reached is still active, even with nothing left running inside it: it completes once it's unblocked.
-    if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag) && !DeferredCompletions.Contains(QuestTag))
+    // So is a Quest or a questline that has started and not finished, while nothing inside it is running.
+    if (!FQuestLifecycleQuery::HasActiveLifecycle(WorldState, QuestTag) && !DeferredCompletions.Contains(QuestTag) && !UnfinishedRuns.Contains(QuestTag))
     {
+        // A Quest that waits on its prerequisites has started nothing, so nobody is told and it is not marked Deactivated. It stops waiting.
+        const UQuestNodeBase* Waiting = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+        if (Waiting && Waiting->CancelDeferredActivation(MakeNodeCall()))
+        {
+            UE_LOG(LogSimpleQuestActivation, Log, TEXT("SetQuestDeactivated: '%s' was waiting on its prerequisites - it no longer is"), *QuestTag.ToString());
+        }
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("SetQuestDeactivated: '%s' not active - forwarding deactivate cascade only (pass-through)"), *QuestTag.ToString());
         // A run ending relays nothing: its teardown reaches every node of the run itself.
         if (Source != EDeactivationSource::RunEnded) WorkThrough(MakeDeactivationFollowers(QuestTag, Source, StartsAndEndingsSoFar, false));

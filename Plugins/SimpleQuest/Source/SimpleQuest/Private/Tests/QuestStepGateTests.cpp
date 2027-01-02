@@ -316,6 +316,7 @@ public:
 	static bool IsHeld(const UQuestManagerSubsystem* M, const FGameplayTag Tag)          { return M->IsQuestAdvancementHeld(Tag); }
 	static int32 QuestlinesToRestore(const UQuestManagerSubsystem* M)                    { return M->PendingRestoreGraphs.Num(); }
 	static bool IsHoldingCompletion(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->DeferredCompletions.Contains(Tag); }
+	static bool HasUnfinishedRun(const UQuestManagerSubsystem* M, const FGameplayTag Tag)    { return M->HasUnfinishedRun(Tag); }
 	static bool IsWatchingPrerequisites(const UQuestManagerSubsystem* M, const FGameplayTag Tag) { return M->EnablementWatches.Contains(Tag); }
 
 	/** Whether this game is waiting for the node's prerequisite before it starts the node. */
@@ -10145,6 +10146,220 @@ bool FQuestStepGate_RefusalsOnRecordEndWithTheirGame::RunTest(const FString& Par
 		else FAccess::StartANewGame(F.Manager);
 		TestEqual(*(Case + TEXT("refused activations of Chapter on record after it")),
 			F.QuestState->GetRefusalHistory(TAG_StepGate_Chapter).Num(), 0);
+	}
+	return true;
+}
+
+/**
+ * A trigger fired at a Step whose completion is held is refused, and PROGRESS REFUSED says what the completion waits on. The objective
+ * has completed, so the fire never reaches it. It used to be dropped with no event, while the Step was still running.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_ATriggerFiredAtAHeldStepIsRefused,
+	"SimpleQuest.StepGate.ATriggerFiredAtAStepWhoseCompletionIsHeldIsRefusedWithWhatItWaitsOn", QuestStepGateTest::Flags)
+bool FQuestStepGate_ATriggerFiredAtAHeldStepIsRefused::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const EPrerequisiteGateMode Mode : { EPrerequisiteGateMode::GatesProgression, EPrerequisiteGateMode::GatesCompletion })
+	{
+		const FString Case = StaticEnum<EPrerequisiteGateMode>()->GetNameStringByValue(static_cast<int64>(Mode)) + TEXT(", held on an unmet prerequisite: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetGateMode(F.Gated, Mode);
+		FAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+		if (!TestTrue(*(Case + TEXT("the manager holds Gated's completion")), F.IsHolding(TAG_StepGate_Gated))) return false;
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(*(Case + TEXT("Gated's live test objective")), Objective)) return false;
+		const int32 FiresBefore = Objective->FiresReceived;
+
+		F.FireTrigger(TAG_StepGate_Gated);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events naming an unmet prerequisite")), F.Listener->RefusalsFor(EQuestActivationBlocker::PrereqUnmet), 1);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events in all")), F.Listener->Count(TEXT("ProgressRefused")), 1);
+		TestEqual(*(Case + TEXT("fires that reached the completed objective")), Objective->FiresReceived - FiresBefore, 0);
+		TestTrue(*(Case + TEXT("the manager still holds Gated's completion")), F.IsHolding(TAG_StepGate_Gated));
+
+		F.Block(TAG_StepGate_Gated);
+		F.FireTrigger(TAG_StepGate_Gated);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events naming the block, once Gated is Blocked too")), F.Listener->RefusalsFor(EQuestActivationBlocker::Blocked), 1);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events in all, after the second fire")), F.Listener->Count(TEXT("ProgressRefused")), 2);
+
+		F.ClearBlock(TAG_StepGate_Gated);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		if (!TestTrue(*(Case + TEXT("Gated completed once its prerequisite held")), F.IsCompleted(TAG_StepGate_Gated))) return false;
+		F.FireTrigger(TAG_StepGate_Gated);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events in all, after a fire at the finished Step")), F.Listener->Count(TEXT("ProgressRefused")), 2);
+	}
+	{
+		const FString Case = TEXT("held because a hold names what its prerequisite reads: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::Prerequisites(F.Gated).AddPathLeaf(TAG_StepGate_Source.GetTagName(), TAG_StepGate_Done.GetTagName());
+		F.Register();
+		if (!F.StartLive(*this, F.Gated) || !F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Gated)) return false;
+		const FQuestAdvancementHold Hold = FAccess::Hold(F.Manager, TAG_StepGate_Source);
+		if (!F.CompleteObjective(*this, F.Source)) return false;
+		if (!TestTrue(*(Case + TEXT("the manager holds Gated's completion while Source is held")), F.IsHolding(TAG_StepGate_Gated))) return false;
+
+		F.FireTrigger(TAG_StepGate_Gated);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events naming the hold")), F.Listener->RefusalsFor(EQuestActivationBlocker::HeldForAdvancement), 1);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events in all")), F.Listener->Count(TEXT("ProgressRefused")), 1);
+		FAccess::Release(F.Manager, Hold);
+	}
+	{
+		// A completed objective takes no input at any point. Two moments have one on a Step with nothing standing in its way: UNBLOCKED,
+		// which goes out before the held completion it releases, and the Step's own COMPLETED.
+		const FString Case = TEXT("fired from UNBLOCKED and from the Step's own COMPLETED: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated) || !F.CompleteObjective(*this, F.Gated)) return false;
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(*(Case + TEXT("Gated's live test objective")), Objective)) return false;
+		F.Block(TAG_StepGate_Gated);
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		if (!TestTrue(*(Case + TEXT("the manager holds Gated's completion while Gated is Blocked")), F.IsHolding(TAG_StepGate_Gated))) return false;
+		F.ListenToBlocks({ TAG_StepGate_Gated });
+		F.ListenByName({ TAG_StepGate_Gated });
+		int32 FiresSent = 0;
+		F.Listener->Answers.Add(TEXT("Gated Unblocked"), [&F, &FiresSent]() { ++FiresSent; F.FireTrigger(TAG_StepGate_Gated); });
+		F.Listener->Answers.Add(TEXT("Gated Ended"), [&F, &FiresSent]() { ++FiresSent; F.FireTrigger(TAG_StepGate_Gated); });
+		const int32 FiresBefore = Objective->FiresReceived;
+		const int32 RefusalsBefore = F.Listener->Count(TEXT("ProgressRefused"));
+
+		F.ClearBlock(TAG_StepGate_Gated);
+		if (!TestTrue(*(Case + TEXT("Gated completed once the block was cleared")), F.IsCompleted(TAG_StepGate_Gated))) return false;
+		TestEqual(*(Case + TEXT("fires the test sent")), FiresSent, 2);
+		TestEqual(*(Case + TEXT("fires that reached the completed objective")), Objective->FiresReceived - FiresBefore, 0);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events for them")), F.Listener->Count(TEXT("ProgressRefused")) - RefusalsBefore, 0);
+	}
+	{
+		// The objective's own cleanup runs once it has completed and before its Step does, with nothing held.
+		const FString Case = TEXT("fired from the cleanup of an objective that has just completed: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		F.Register();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(*(Case + TEXT("Gated's live test objective")), Objective)) return false;
+		int32 FiresSent = 0;
+		int32 FiresReceived = 0;
+		Objective->WhenCompleted = [&F, &FiresSent, &FiresReceived, Objective]()
+		{
+			++FiresSent;
+			F.FireTrigger(TAG_StepGate_Gated);
+			FiresReceived = Objective->FiresReceived;
+		};
+
+		if (!F.CompleteObjective(*this, F.Gated)) return false;
+		TestEqual(*(Case + TEXT("fires the test sent")), FiresSent, 1);
+		TestEqual(*(Case + TEXT("fires that reached the completed objective")), FiresReceived, 0);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events")), F.Listener->Count(TEXT("ProgressRefused")), 0);
+	}
+	{
+		// A Step that runs with its prerequisite unmet under Gate Completion takes input as before: only a held completion changes that.
+		const FString Case = TEXT("running under Gate Completion with its prerequisite unmet, nothing held: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::SetGateMode(F.Gated, EPrerequisiteGateMode::GatesCompletion);
+		FAccess::Prerequisites(F.Gated).AddFactLeaf(TAG_StepGate_DoorOpen);
+		F.Register();
+		if (!F.StartLive(*this, F.Gated)) return false;
+		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Gated);
+		if (!TestNotNull(*(Case + TEXT("Gated's live test objective")), Objective)) return false;
+
+		F.FireTrigger(TAG_StepGate_Gated);
+		TestEqual(*(Case + TEXT("fires that reached the objective")), Objective->FiresReceived, 1);
+		TestEqual(*(Case + TEXT("PROGRESS REFUSED events")), F.Listener->Count(TEXT("ProgressRefused")), 0);
+	}
+	return true;
+}
+
+/**
+ * Deactivate Quest on a Quest that waits on its prerequisites cancels the wait. The Quest started nothing, so nobody hears DEACTIVATED
+ * and it is not marked Deactivated. The wait used to stay, and the prerequisite being met later still started the Quest.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_DeactivatingAWaitingQuestCancelsTheWait,
+	"SimpleQuest.StepGate.DeactivateQuestOnAQuestWaitingOnItsPrerequisitesCancelsTheWait", QuestStepGateTest::Flags)
+bool FQuestStepGate_DeactivatingAWaitingQuestCancelsTheWait::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FChapterFixture F;
+	if (!F.Build(*this)) return false;
+	FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+	FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+	F.Register();
+	F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	if (!TestTrue(TEXT("Chapter waits while the door is shut"), F.IsWaiting(F.Chapter))) return false;
+
+	F.Deactivate(TAG_StepGate_Chapter);
+	TestFalse(TEXT("Chapter waits after Deactivate Quest"), F.IsWaiting(F.Chapter));
+	TestEqual(TEXT("the events subscribers heard for a Quest that never started"), F.Listener->SequenceText(), FString());
+	TestFalse(TEXT("Chapter is marked Deactivated"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+
+	// Chapter starts Inner each time it starts, so Inner's starts count Chapter's.
+	F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+	TestEqual(TEXT("times Chapter has started Inner once the door opens"), F.StartsOf(TAG_StepGate_Inner), 0);
+
+	F.RequestActivation(TAG_StepGate_Chapter);
+	TestEqual(TEXT("times Chapter has started Inner once it is activated again"), F.StartsOf(TAG_StepGate_Inner), 1);
+	return true;
+}
+
+/**
+ * Deactivate Quest on a Quest that has started, with nothing running inside it, deactivates the Quest and says so. A Quest's Live
+ * follows from the Steps inside it, so this Quest read as not active and the call did nothing.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_DeactivatingAStartedQuestWithNothingRunning,
+	"SimpleQuest.StepGate.DeactivateQuestOnAStartedQuestWithNothingRunningInsideDeactivatesIt", QuestStepGateTest::Flags)
+bool FQuestStepGate_DeactivatingAStartedQuestWithNothingRunning::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	{
+		// Inner leads nowhere, so once it completes Chapter has started, has not finished, and has nothing running.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.RequestActivation(TAG_StepGate_Chapter);
+		if (!F.CompleteObjective(*this, F.Inner)) return false;
+		if (!TestFalse(TEXT("Chapter is Live once the only Step inside it has completed"), F.IsLive(TAG_StepGate_Chapter))) return false;
+		if (!TestTrue(TEXT("Chapter has started and not finished"), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter))) return false;
+		F.ListenByName({ TAG_StepGate_Chapter });
+
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestEqual(TEXT("the events subscribers heard for Chapter"), F.Listener->SequenceText(), FString(TEXT("Chapter Deactivated")));
+		TestTrue(TEXT("Chapter is marked Deactivated"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+		TestFalse(TEXT("Chapter still counts as started and not finished"), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter));
+
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestEqual(TEXT("the events subscribers heard for Chapter after a second Deactivate Quest"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Deactivated")));
+	}
+	{
+		// The same from inside the Quest's own ACTIVATED, when nothing in it has started yet.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner });
+		F.Listener->Answers.Add(TEXT("Chapter Activated"), [&F]() { F.Deactivate(TAG_StepGate_Chapter); });
+
+		F.RequestActivation(TAG_StepGate_Chapter);
+		const FString Case = TEXT("deactivated from its own ACTIVATED: ");
+		TestEqual(*(Case + TEXT("the events subscribers heard, in order")), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Deactivated")));
+		TestEqual(*(Case + TEXT("times Chapter started Inner")), F.StartsOf(TAG_StepGate_Inner), 0);
+		TestTrue(*(Case + TEXT("Chapter is marked Deactivated")), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
 	}
 	return true;
 }

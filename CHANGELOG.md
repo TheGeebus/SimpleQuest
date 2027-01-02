@@ -1203,6 +1203,24 @@ event pins had fired since 0.8.1.
   new game it still returned the refusals of the game before. Each of the
   three now empties it.
 
+- **Deactivate Quest deactivates a Quest that has started with nothing
+  running inside it.** A Quest counts as Live while a Step inside it runs.
+  Between Steps, such as after one completes and before anything else
+  starts, the call did nothing and sent no event. It now marks the Quest
+  Deactivated and sends DEACTIVATED, as it does for a running one. The same
+  holds for a questline started on its own, and for a call made from the
+  Quest's own ACTIVATED.
+
+- **Deactivate Quest cancels a Quest's wait on its prerequisites.** The wait
+  stayed, so the prerequisite being met later still started the Quest. The
+  Quest has started nothing at that point, so no event is sent and it is not
+  marked Deactivated.
+
+- **A trigger fired at a Step whose completion is held is refused.** The
+  Step is still running, but its objective has completed, so the fire was
+  dropped with no event. Observers now hear PROGRESS REFUSED with what the
+  completion waits on: Blocked, an unmet prerequisite, or a hold.
+
 ### Documentation
 
 - **The Extending page no longer says a traversal policy can be registered.**

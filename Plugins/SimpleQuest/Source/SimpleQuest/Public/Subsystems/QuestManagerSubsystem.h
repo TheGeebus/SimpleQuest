@@ -242,7 +242,9 @@ protected:
 	 *                            so re-entering PendingGiver would be incorrect. The structural giver-gated set still
 	 *                            contains the tag for the next loop iteration / external re-activation. Defaults to
 	 *                            false for all non-give paths.
-	 * @param bBypassPrerequisites
+	 * @param bBypassPrerequisites  When true, a Quest starts whatever its prerequisites say, and stops waiting if an earlier
+	 *                            activation left it waiting. Makes no difference for a Step, whose prerequisites gate its
+	 *                            progress or its completion instead. Set by Activate Quest.
 	 *
 	 * @see UQuestStateSubsystem::RecordEntry
 	 * @see UQuestManagerSubsystem::HandleOnNodeStarted
@@ -507,8 +509,12 @@ private:
 	 *
 	 * Returns true if the request may go through. Otherwise publishes FQuestProgressRefusedEvent with the reason, then returns
 	 * false. A refusal is final: nothing is kept to replay, and the next request asks again.
+	 *
+	 * bCompletionHeld is for a trigger fire at a Step whose objective has completed and whose completion is waiting. The fire is
+	 * refused with what the completion waits on, so prerequisites are read under either gate setting.
 	 */
-	bool AllowStepProgress(const UQuestStep* Step, EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context);
+	bool AllowStepProgress(const UQuestStep* Step, EQuestProgressRequest Request, const FQuestObjectiveTriggerContext& Context,
+		bool bCompletionHeld = false);
 
 	/** Returns and clears the stashed active-graph list. RestoreQuestGraphs drives per-graph restore from it. */
 	TArray<FSoftObjectPath> ConsumePendingRestoreGraphs() { return MoveTemp(PendingRestoreGraphs); }

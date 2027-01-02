@@ -18,7 +18,7 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(Tag_Channel_QuestActivationRequest)
  *
  * Params ride through to the activating step's UQuestObjective::OnObjectiveActivated hook, where subclasses can pull
  * game-specific data from CustomData. Named fields (TargetActors, TargetClasses, NumElementsRequired) merge additively
- * with the Step's authored defaults — sets are unioned, counts are summed. See UQuestStep::ActivateInternal.
+ * with the Step's authored defaults - sets are unioned, counts are summed. See UQuestStep::ActivateInternal.
  */
 USTRUCT(BlueprintType)
 struct SIMPLEQUEST_API FQuestActivationRequestEvent : public FQuestEventBase
@@ -35,9 +35,10 @@ struct SIMPLEQUEST_API FQuestActivationRequestEvent : public FQuestEventBase
 	FQuestObjectiveActivationParams Params;
 
 	/**
-	 * When true, the activation skips prerequisite evaluation on the target and tears down any deferral it is already
-	 * holding — a deliberate "activate regardless" path (unlock / replay / debug). Default false leaves normal
-	 * prereq-gated behavior intact.
+	 * When true, a Quest starts whatever its prerequisites say, and stops waiting on them if an earlier activation left it
+	 * waiting - a deliberate "activate regardless" path (unlock / replay / debug). It makes no difference for a Step, which
+	 * starts either way: a Step's prerequisites gate its progress or its completion instead. Default false leaves normal
+	 * prerequisite gating intact.
 	 */
 	UPROPERTY(BlueprintReadWrite)
 	bool bBypassPrerequisites = false;

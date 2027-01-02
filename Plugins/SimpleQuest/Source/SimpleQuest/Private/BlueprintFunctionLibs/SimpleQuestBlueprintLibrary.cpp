@@ -166,11 +166,12 @@ double USimpleQuestBlueprintLibrary::GetQuestTime(const UObject* WorldContext)
 // Quest actions
 // -------------------------------------------------------------------------
 
-void USimpleQuestBlueprintLibrary::DeactivateQuest(const UObject* WorldContext, FGameplayTag QuestTag, const FQuestEventPayload& Payload)
+void USimpleQuestBlueprintLibrary::DeactivateQuest(const UObject* WorldContext, FGameplayTag QuestTag, const FQuestEventPayload& Payload, const bool bDeactivateInnerGraphs)
 {
     if (USignalSubsystem* SS = GetSignalSubsystem(WorldContext))
     {
-        SS->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(QuestTag, EDeactivationSource::External, Payload));
+        SS->PublishMessage(Tag_Channel_QuestDeactivateRequest,
+            FQuestDeactivateRequestEvent(QuestTag, EDeactivationSource::External, Payload, bDeactivateInnerGraphs));
     }
 }
 

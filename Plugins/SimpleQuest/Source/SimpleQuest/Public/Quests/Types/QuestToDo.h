@@ -206,6 +206,14 @@ struct SIMPLEQUEST_API FQuestToDo
 	UPROPERTY(SaveGame)
 	bool bSaysNothing = false;
 
+	/** For a Quest or a questline: the deactivation ends everything inside first, and follows no Deactivated output. */
+	UPROPERTY(SaveGame)
+	bool bEndsInside = false;
+
+	/** For a Quest or a questline: its Deactivated output is followed first, and it is deactivated only if nothing inside is running then. */
+	UPROPERTY(SaveGame)
+	bool bWiresDecide = false;
+
 	/** For Block: whether it blocks or unblocks, and whether it deactivates the targets as well. */
 	UPROPERTY(SaveGame)
 	bool bBlocks = false;

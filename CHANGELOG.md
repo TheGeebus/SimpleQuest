@@ -555,6 +555,30 @@ event pins had fired since 0.8.1.
   both. Nothing else in the plugin called either. **This is a breaking
   change only if your own C++ called one of them.**
 
+- **Deactivate Quest on a Quest follows the Quest's graph, and has an option
+  that doesn't.** Deactivating a Quest or a questline used to mark it
+  Deactivated and announce it whatever was still running inside, which left
+  it Live and Deactivated at once, in the game and in every save made after.
+  Now the deactivation goes to whatever the Quest's Deactivated output is
+  wired to, on the Quest node and on the Start node inside it, and the Quest
+  is deactivated only if nothing inside is still running or offered after
+  that. If something is, the Quest stays as it was: no On Deactivated, no
+  Deactivated fact, and one line in the log naming what kept it running.
+  What its Deactivated output starts still starts. The new **Deactivate
+  Inner Graphs** checkbox, on the *Deactivate Quest* node and the Blueprint
+  call, is the way past the graph: everything inside the Quest is ended
+  first, at any depth, then the Quest, and nothing wired to a Deactivated
+  output happens for any of them. It is off by default. *Set Blocked* with
+  *Also Deactivate Targets* reaches as far as its block does: with *Block
+  Inner Graphs* on it ends everything inside, and with it off the Quest's
+  graph decides. A Quest or questline that runs again after it was
+  deactivated, because a Step inside it was started, also drops the
+  Deactivated fact now. Steps are unchanged. **If you deactivate a Quest while
+  Steps inside it are running and relied on the Quest's On Deactivated,**
+  wire its Deactivated output to those Steps or check Deactivate Inner
+  Graphs. See [Deactivating a
+  quest](Docs/BuildingYourFirstProgression.md#deactivating-a-quest).
+
 ### Fixes
 
 - **Messages about stale tags name the right menu.** Six log warnings and one

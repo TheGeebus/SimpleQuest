@@ -32,7 +32,9 @@ public:
 	 * When true, also issues a deactivation request for each target quest in addition to blocking it. When false
 	 * (default), a target that is already running stays running but makes no progress: until the block is cleared, its trigger
 	 * fires, its objective's own input, and its completion are all refused. Either way, nothing can start a Blocked target.
-	 * This toggle opts into ending in-flight quests as well.
+	 * This toggle opts into ending in-flight quests as well. For a Quest, the deactivation reaches as far as the block does: with Block
+	 * Inner Graphs on, everything inside the Quest is ended too, as Deactivate Quest does with Deactivate Inner Graphs. With it off, the
+	 * Quest's own graph decides, and a Quest with something still running inside is not deactivated.
 	 */
 	UPROPERTY(EditAnywhere, Category="Blocked", meta=(DisplayName="Also Deactivate Targets"))
 	bool bAlsoDeactivateTargets = false;

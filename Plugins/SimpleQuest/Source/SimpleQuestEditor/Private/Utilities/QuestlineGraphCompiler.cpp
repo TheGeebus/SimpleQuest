@@ -1520,6 +1520,7 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
     	{
     		UDeactivateQuestNode* Inst = NewObject<UDeactivateQuestNode>(RootGraph);
     		Inst->TargetQuestTags = DeactivateNode->TargetQuestTags;
+    		Inst->bDeactivateInnerGraphs = DeactivateNode->bDeactivateInnerGraphs;
     		Inst->AuthoredNodeGuid = DeactivateNode->QuestGuid;
     		Instance = Inst;
     	}

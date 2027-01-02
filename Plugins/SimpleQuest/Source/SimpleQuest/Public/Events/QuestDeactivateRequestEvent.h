@@ -27,8 +27,8 @@ struct SIMPLEQUEST_API FQuestDeactivateRequestEvent : public FQuestEventBase
 	FQuestDeactivateRequestEvent() = default;
 	FQuestDeactivateRequestEvent(FGameplayTag InQuestTag, EDeactivationSource InSource)
 		: FQuestEventBase(InQuestTag), Source(InSource) {}
-	FQuestDeactivateRequestEvent(FGameplayTag InQuestTag, EDeactivationSource InSource, const FQuestEventPayload& InContext)
-		: FQuestEventBase(InQuestTag), Source(InSource), Context(InContext) {}
+	FQuestDeactivateRequestEvent(FGameplayTag InQuestTag, EDeactivationSource InSource, const FQuestEventPayload& InContext, bool InDeactivateInnerGraphs = false)
+		: FQuestEventBase(InQuestTag), Source(InSource), Context(InContext), bDeactivateInnerGraphs(InDeactivateInnerGraphs) {}
 
 	UPROPERTY(BlueprintReadWrite)
 	EDeactivationSource Source = EDeactivationSource::Internal;
@@ -36,4 +36,12 @@ struct SIMPLEQUEST_API FQuestDeactivateRequestEvent : public FQuestEventBase
 	/** Optional attribution payload. Empty default; manager propagates non-empty Context into FQuestDeactivatedEvent.Payload. */
 	UPROPERTY(BlueprintReadWrite)
 	FQuestEventPayload Context;
+
+	/**
+	 * For a Quest or a questline. Off, the graph decides: the deactivation goes to whatever the Deactivated output is wired to, and the
+	 * Quest is deactivated only if nothing inside it is still running after that. On, everything inside is ended first, the Quest is
+	 * deactivated, and no Deactivated output is followed for any of it. Makes no difference for a Step.
+	 */
+	UPROPERTY(BlueprintReadWrite)
+	bool bDeactivateInnerGraphs = false;
 };

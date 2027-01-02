@@ -21,8 +21,9 @@ enum class EDeactivationSource : uint8
 	External    UMETA(DisplayName = "External"),
 
 	/**
-	 * What the quest was part of is over: End Questline Run ended the questline's run, or Resolve Quest completed the Quest or the questline
-	 * around it. A teardown, not a gameplay transition: nothing wired to the node's Deactivated output fires. Observers can read it to
+	 * What the quest was part of is over: End Questline Run ended the questline's run, Resolve Quest completed the Quest or the questline
+	 * around it, or Deactivate Quest ended that Quest with Deactivate Inner Graphs on. A teardown, not a gameplay transition: nothing
+	 * wired to the node's Deactivated output fires. Observers can read it to
 	 * tell "this ended with the rest" apart from "the graph cut this off", for example to skip a failure message. Set by the framework;
 	 * a request carrying it is not a supported way to deactivate.
 	 */

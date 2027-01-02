@@ -946,7 +946,8 @@ private:
 	 * what its Deactivated output is wired to. SetQuestDeactivated checks whether the quest is active first. EndLifecycles also uses this
 	 * for a Quest whose content has ended. Since is StartsAndEndingsSoFar from when the deactivation began.
 	 */
-	void MarkQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context, int32 Since);
+	void MarkQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context, int32 Since,
+		bool bEndsInside = false, bool bWiresDecide = false);
 
 	/** Bound to UQuestStateSubsystem's snapshot delegates in Initialize. */
 	void HandleSnapshotApplying();
@@ -1085,8 +1086,13 @@ private:
 	 * Deactivates a quest that is active or waiting for its giver (MarkQuestDeactivated). One that isn't writes and publishes nothing, and
 	 * only passes the deactivation on to what its Deactivated output deactivates. A run that is ending passes nothing on, because its
 	 * teardown reaches every node of the run itself.
+	 *
+	 * A Quest or a questline is deactivated in one of two ways. By default its graph decides: what its Deactivated output deactivates is
+	 * deactivated first, and the Quest is deactivated only if nothing inside it is Live after that. With bInnerGraphs, everything inside
+	 * is ended first (EndEverythingInside) and no Deactivated output is followed. bInnerGraphs makes no difference for a Step.
 	 */
-	void SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context = FQuestEventPayload());
+	void SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context = FQuestEventPayload(),
+		bool bInnerGraphs = false);
 
 	/**
 	 * Per-cascade guard for the deactivation cascade. Deactivation forwards through inactive nodes, so the old
@@ -1490,7 +1496,7 @@ private:
 
 	/** What a completion, a deactivation, or a Quest's start leads to. */
 	TArray<FQuestToDo> MakeCompletionFollowers(const FQuestToDo& Item) const;
-	TArray<FQuestToDo> MakeDeactivationFollowers(FGameplayTag QuestTag, EDeactivationSource Source, int32 Since, bool bWasActive) const;
+	TArray<FQuestToDo> MakeDeactivationFollowers(FGameplayTag QuestTag, EDeactivationSource Source, int32 Since, bool bWasActive, bool bPassesItOn = true) const;
 	TArray<FQuestToDo> MakeEntries(const FQuestToDo& Item, bool bAnnounceOnly) const;
 
 	/** What an activation comes to: turned away, offered through a giver, or on to the node. */

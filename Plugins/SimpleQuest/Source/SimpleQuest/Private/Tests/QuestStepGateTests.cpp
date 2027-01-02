@@ -137,6 +137,11 @@ public:
 	}
 	static void WireDeactivated(UQuest* From, const FName UtilityKey) { From->NextNodesOnDeactivation.Add(UtilityKey); }
 
+	/** Wires a Quest's Deactivated output, on the Quest node or on the Start node inside it, to another node's Activate or Deactivate input. */
+	static void WireDeactivated(UQuest* From, const FGameplayTag To)             { From->NextNodesOnDeactivation.Add(To.GetTagName()); }
+	static void WireDeactivatedToDeactivate(UQuest* From, const FGameplayTag To) { From->NextNodesToDeactivateOnDeactivation.Add(To.GetTagName()); }
+	static void SetInnerGraphs(UQuestStepGateTestDeactivateQuest* Node, const bool bInnerGraphs) { Node->bDeactivateInnerGraphs = bInnerGraphs; }
+
 	/** What an Add Fact node adds, and what a Grant Rewards node grants. */
 	static void AddFact(UQuestStepGateTestAddFact* Node, const FGameplayTag Fact)              { Node->Facts.AddTag(Fact); }
 	static void AddReward(UQuestStepGateTestRewardNode* Node, UQuestRewardBase* Reward)        { Node->Rewards.Add(Reward); }
@@ -822,6 +827,12 @@ namespace QuestStepGateTest
 		void Deactivate(const FGameplayTag Tag)
 		{
 			Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(Tag, EDeactivationSource::External));
+		}
+
+		/** Deactivate Quest with Deactivate Inner Graphs on, through the Blueprint call. */
+		void DeactivateWithInnerGraphs(const FGameplayTag Tag)
+		{
+			USimpleQuestBlueprintLibrary::DeactivateQuest(World.GetTestWorld(), Tag, FQuestEventPayload(), true);
 		}
 
 		/**
@@ -1826,9 +1837,8 @@ bool FQuestStepGate_ReplayAfterDeactivation::RunTest(const FString& Parameters)
 	F.RequestActivation(TAG_StepGate_Chapter);
 	if (!F.CompleteObjective(*this, F.Inner)) return false;
 	if (!TestTrue(TEXT("first run: Deep started once Inner was done"), F.IsLive(TAG_StepGate_Deep))) return false;
-	F.Deactivate(TAG_StepGate_Chapter);
-	F.Deactivate(TAG_StepGate_Deep);   // deactivating a Quest leaves the Steps inside it running
-	if (!TestFalse(TEXT("Chapter is still Live once both are deactivated"), F.IsLive(TAG_StepGate_Chapter))) return false;
+	F.DeactivateWithInnerGraphs(TAG_StepGate_Chapter);   // Deep is running, and nothing in Chapter is wired to stop it
+	if (!TestFalse(TEXT("Chapter is still Live once it is deactivated"), F.IsLive(TAG_StepGate_Chapter))) return false;
 
 	F.RequestActivation(TAG_StepGate_Chapter);
 	TestTrue(TEXT("Inner runs again"), F.IsLive(TAG_StepGate_Inner));
@@ -2999,7 +3009,7 @@ bool FQuestStepGate_ResolveQuestAllowsForCleanupInside::RunTest(const FString& P
 		if (!F.StartLive(*this, F.Chapter)) return false;
 		UQuestStepGateTestObjective* Objective = F.ObjectiveOf(F.Inner);
 		if (!TestNotNull(TEXT("Inner's live test objective"), Objective)) return false;
-		Objective->WhenInterrupted = [&F]() { F.Deactivate(TAG_StepGate_Chapter); };
+		Objective->WhenInterrupted = [&F]() { F.DeactivateWithInnerGraphs(TAG_StepGate_Chapter); };
 
 		F.Resolve(TAG_StepGate_Chapter, TAG_StepGate_Done);
 		TestEqual(TEXT("ends the Quest: times Inner's objective was told it was interrupted"), Objective->Interruptions, 1);
@@ -3417,7 +3427,28 @@ bool FQuestStepGate_EndingAQuestWhileItStarts::RunTest(const FString& Parameters
 		TestEqual(TEXT("resolved from inside: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 1);
 	}
 	{
-		// Deactivate Quest on a Quest leaves what already runs inside it alone, so only the rest of the start is at stake.
+		// Deactivate Quest with Deactivate Inner Graphs ends what already runs inside, and the rest of the start with it.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestUtility* Reward = nullptr;
+		const FName RewardKey = F.AddUtility(TAG_StepGate_Chapter, Reward);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, RewardKey);
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+		FQuestStepGateTestAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		F.Register();
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+		F.Listener->Answers.Add(TEXT("Inner Started"), [&F]() { F.DeactivateWithInnerGraphs(TAG_StepGate_Chapter); });
+
+		F.RequestActivation(TAG_StepGate_Chapter);
+		TestEqual(TEXT("deactivated from inside: the events everyone's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started, Inner Deactivated, Chapter Deactivated")));
+		TestNull(TEXT("deactivated from inside: Inner's objective"), F.LiveObjective(F.Inner));
+		TestFalse(TEXT("deactivated from inside: Deep, further along the start, is Live"), F.IsLive(TAG_StepGate_Deep));
+		TestEqual(TEXT("deactivated from inside: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 1);
+	}
+	{
+		// Without the option, Inner keeps Chapter running, so the deactivation ends nothing and the start goes on.
 		FChapterFixture F;
 		if (!F.Build(*this)) return false;
 		UQuestStepGateTestUtility* Reward = nullptr;
@@ -3431,10 +3462,9 @@ bool FQuestStepGate_EndingAQuestWhileItStarts::RunTest(const FString& Parameters
 		F.Listener->Answers.Add(TEXT("Inner Started"), [&F]() { F.Deactivate(TAG_StepGate_Chapter); });
 
 		F.RequestActivation(TAG_StepGate_Chapter);
-		TestEqual(TEXT("deactivated from inside: the events everyone's subscribers heard, in order"), F.Listener->SequenceText(),
-			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started, Chapter Deactivated")));
-		TestNotNull(TEXT("deactivated from inside: Inner's objective"), F.LiveObjective(F.Inner));
-		TestEqual(TEXT("deactivated from inside: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 0);
+		TestEqual(TEXT("asked to deactivate from inside, and kept running: the events everyone's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Activated, Chapter Started, Inner Activated, Inner Started, Nested Activated, Nested Started, Deep Activated, Deep Started")));
+		TestEqual(TEXT("asked to deactivate from inside, and kept running: times the reward that Chapter's Start leads to was granted"), Reward->TimesActivated, 1);
 	}
 	// Chapter isn't what is resolved this time, but it ends with the questline around it.
 	struct FQuestlineCase { const TCHAR* ResolvedOn; const TCHAR* Heard; };
@@ -3483,8 +3513,8 @@ bool FQuestStepGate_EndingAQuestlineWhileItStarts::RunTest(const FString& Parame
 			TEXT(", StepGateFixture Ended"), TEXT(", Gated Deactivated, StepGateFixture Ended"), 1 },
 		{ TEXT("run ended"), [](FFixture& F) { FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get()); },
 			TEXT(", StepGateFixture Deactivated"), TEXT(", Gated Deactivated, StepGateFixture Deactivated"), 1 },
-		{ TEXT("deactivated"), [](FFixture& F) { F.Deactivate(TAG_StepGate_Questline); },
-			nullptr, TEXT(", StepGateFixture Deactivated"), 0 },
+		{ TEXT("deactivated"), [](FFixture& F) { F.DeactivateWithInnerGraphs(TAG_StepGate_Questline); },
+			nullptr, TEXT(", Gated Deactivated, StepGateFixture Deactivated"), 1 },
 	};
 
 	for (const FEnding& Ending : Endings)
@@ -3773,16 +3803,18 @@ bool FQuestStepGate_EndingAQuestFromADeactivationInside::RunTest(const FString& 
 		TestTrue(TEXT("ended and started again: Deep, which that output deactivates, is Live in the second run"), F.IsLive(TAG_StepGate_Deep));
 	}
 
-	// The questline's own Entry node has a Deactivated output too. Deactivating the questline leaves Gated running, so there is a run to end.
+	// The questline's own Entry node has a Deactivated output too. It stops Gated, so the questline is deactivated, and it starts three things.
 	struct FQuestlineCase { const TCHAR* EndedOn; const TCHAR* Heard; };
 	for (const FQuestlineCase& Case : {
 		FQuestlineCase{ TEXT("StepGateFixture Deactivated"), TEXT("StepGateFixture Deactivated") },
-		FQuestlineCase{ TEXT("Source Started"), TEXT("StepGateFixture Deactivated, Source Activated, Source Started, Source Deactivated") } })
+		// Source runs the questline again, so ending that run is heard for the questline a second time.
+		FQuestlineCase{ TEXT("Source Started"), TEXT("StepGateFixture Deactivated, Source Activated, Source Started, Source Deactivated, StepGateFixture Deactivated") } })
 	{
 		FChapterFixture F;
 		if (!F.Build(*this)) return false;
 		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
 		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FQuestStepGateTestAccess::WireEntryDeactivatedToDeactivate(F.Graph.Get(), TAG_StepGate_Gated);
 		FQuestStepGateTestAccess::WireEntryDeactivated(F.Graph.Get(), TAG_StepGate_Source);
 		FQuestStepGateTestAccess::WireEntryDeactivated(F.Graph.Get(), TAG_StepGate_Chapter);
 		UQuestStepGateTestUtility* Reward = nullptr;
@@ -3798,16 +3830,18 @@ bool FQuestStepGate_EndingAQuestFromADeactivationInside::RunTest(const FString& 
 			Reward->TimesActivated, 1);
 	}
 	{
-		// The run was ended and Gated started again. As with Deep above, Gated isn't running when the questline is deactivated.
+		// The run was ended and Gated started again, while the questline's Deactivated output was on its way from Source to Gated. As with
+		// Deep above, Gated isn't running when that happens.
 		FFixture F;
 		if (!F.Build(*this)) return false;
 		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Source);
 		FQuestStepGateTestAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FQuestStepGateTestAccess::WireEntryDeactivatedToDeactivate(F.Graph.Get(), TAG_StepGate_Source);
 		FQuestStepGateTestAccess::WireEntryDeactivatedToDeactivate(F.Graph.Get(), TAG_StepGate_Gated);
 		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
 		F.Deactivate(TAG_StepGate_Gated);
-		F.FollowByName({ TAG_StepGate_Questline });
-		F.Listener->Answers.Add(TEXT("StepGateFixture Deactivated"), [&F]()
+		F.FollowByName({ TAG_StepGate_Source });
+		F.Listener->Answers.Add(TEXT("Source Deactivated"), [&F]()
 		{
 			FQuestStepGateTestAccess::EndQuestlineRun(F.Manager, F.Graph.Get());
 			F.RequestActivation(TAG_StepGate_Gated);
@@ -5360,7 +5394,7 @@ bool FQuestStepGate_BlockingAQuestIsOneChange::RunTest(const FString& Parameters
 		TestTrue(TEXT("an offer: Inner went Live when given after the block was cleared"), F.IsLive(TAG_StepGate_Inner));
 	}
 	{
-		// Also Deactivate ends Chapter as well as blocking it and what is inside it.
+		// Also Deactivate ends Chapter as well as blocking it, and since the block reaches what is inside, so does the deactivation.
 		FChapterFixture F;
 		if (!F.Build(*this)) return false;
 		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
@@ -5372,6 +5406,21 @@ bool FQuestStepGate_BlockingAQuestIsOneChange::RunTest(const FString& Parameters
 		TestTrue(TEXT("Also Deactivate: Inner is Blocked"), F.IsBlocked(TAG_StepGate_Inner));
 		TestEqual(TEXT("Also Deactivate: what Chapter's subscribers heard, in order"), F.Listener->SequenceText(),
 			FString(TEXT("Chapter Blocked, Chapter Deactivated")));
+		TestFalse(TEXT("Also Deactivate: Inner is Live"), F.IsLive(TAG_StepGate_Inner));
+	}
+	{
+		// With Block Inner Graphs off, the block stops at Chapter, and so does the deactivation: Chapter's graph decides, and Inner keeps it running.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FQuestStepGateTestAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		if (!F.StartLive(*this, F.Chapter)) return false;
+		F.ListenToBlocks({ TAG_StepGate_Chapter });
+		F.ListenByName({ TAG_StepGate_Chapter });
+		F.Block(TAG_StepGate_Chapter, false, true);
+		TestEqual(TEXT("Also Deactivate with Block Inner Graphs off: what Chapter's subscribers heard, in order"), F.Listener->SequenceText(),
+			FString(TEXT("Chapter Blocked")));
+		TestTrue(TEXT("Also Deactivate with Block Inner Graphs off: Inner is still Live"), F.IsLive(TAG_StepGate_Inner));
 	}
 	return true;
 }
@@ -5406,7 +5455,10 @@ bool FQuestStepGate_BlockByALinkedQuestlinesTag::RunTest(const FString& Paramete
 
 		if (!F.StartLive(*this, F.Chapter)) return false;
 		F.Deactivate(TAG_StepGate_Linked);
+		TestEqual(TEXT("DEACTIVATED events for Chapter while Inner keeps it running"), F.Listener->Count(TEXT("Chapter Deactivated")), 0);
+		F.DeactivateWithInnerGraphs(TAG_StepGate_Linked);
 		TestEqual(TEXT("DEACTIVATED events for Chapter"), F.Listener->Count(TEXT("Chapter Deactivated")), 1);
+		TestFalse(TEXT("Inner is Live after Deactivate Inner Graphs by the questline's tag"), F.IsLive(TAG_StepGate_Inner));
 	}
 	{
 		AddExpectedMessagePlain(TEXT("Use the tag of the placement"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 4);
@@ -10578,6 +10630,315 @@ bool FQuestStepGate_StepWithNoUsableObjectiveClassSaysSo::RunTest(const FString&
 	TestTrue(TEXT("The Step whose class is abstract is Live"), F.IsLive(TAG_StepGate_Gated));
 	TestNull(TEXT("The Step whose class is gone has no objective"), FAccess::LiveObjective(F.Manager, F.Source));
 	TestNull(TEXT("The Step whose class is abstract has no objective"), FAccess::LiveObjective(F.Manager, F.Gated));
+	return true;
+}
+
+namespace QuestStepGateTest
+{
+	/** Chapter holds Inner and Nested, and Nested holds Deep. Starting Chapter starts Inner and Deep. */
+	static bool BuildARunningChapter(FAutomationTestBase& Test, FChapterFixture& F, TFunctionRef<void(FChapterFixture&)> WireIt)
+	{
+		using FAccess = FQuestStepGateTestAccess;
+		if (!F.Build(Test)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Nested);
+		FAccess::AddEntry(F.Nested, TAG_StepGate_Deep);
+		WireIt(F);
+		F.Register();
+		F.RequestActivation(TAG_StepGate_Chapter);
+		const bool bRunning = Test.TestTrue(TEXT("Inner and Deep are running before the deactivation"), F.IsLive(TAG_StepGate_Inner) && F.IsLive(TAG_StepGate_Deep))
+			&& Test.TestTrue(TEXT("Chapter is Live before the deactivation"), F.IsLive(TAG_StepGate_Chapter));
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep, TAG_StepGate_Gated, TAG_StepGate_Source });
+		return bRunning;
+	}
+}
+
+/**
+ * By default a Quest's graph decides what deactivating it ends. The deactivation goes to what the Quest's Deactivated output is wired to,
+ * and the Quest is deactivated only if nothing inside it is running after that. It used to be marked Deactivated and announced whatever
+ * was still running inside, which left it Live and Deactivated at once.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AQuestsGraphDecidesWhatDeactivatingItEnds,
+	"SimpleQuest.StepGate.AQuestIsNotDeactivatedWhileSomethingInsideItIsStillRunning", QuestStepGateTest::Flags)
+bool FQuestStepGate_AQuestsGraphDecidesWhatDeactivatingItEnds::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	{
+		// Nothing is wired, so nothing inside stops.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, [](FChapterFixture&) {})) return false;
+		F.Deactivate(TAG_StepGate_Chapter);
+
+		TestEqual(TEXT("Nothing wired: what anybody heard"), F.Listener->SequenceText(), FString());
+		TestTrue(TEXT("Nothing wired: Inner and Deep are still running"), F.IsLive(TAG_StepGate_Inner) && F.IsLive(TAG_StepGate_Deep));
+		TestTrue(TEXT("Nothing wired: Chapter is still Live"), F.IsLive(TAG_StepGate_Chapter));
+		TestFalse(TEXT("Nothing wired: Chapter has the Deactivated fact"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+		TestTrue(TEXT("Nothing wired: Chapter's run is still unfinished"), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter));
+		TestNotNull(TEXT("Nothing wired: Inner still has its objective"), F.LiveObjective(F.Inner));
+	}
+	{
+		// The Deactivated output stops one of the two Steps, and starts Gated. The other Step keeps Chapter running, and Gated still starts.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, [](FChapterFixture& F)
+		{
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Inner);
+			FAccess::WireDeactivated(F.Chapter, TAG_StepGate_Gated);
+		})) return false;
+		F.Deactivate(TAG_StepGate_Chapter);
+
+		TestEqual(TEXT("One of two stopped: what anybody heard"), F.Listener->SequenceText(), FString(TEXT("Inner Deactivated, Gated Activated, Gated Started")));
+		TestTrue(TEXT("One of two stopped: Deep is still running"), F.IsLive(TAG_StepGate_Deep));
+		TestTrue(TEXT("One of two stopped: Chapter is still Live"), F.IsLive(TAG_StepGate_Chapter));
+		TestFalse(TEXT("One of two stopped: Chapter has the Deactivated fact"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+	}
+	{
+		// The Deactivated output stops both Steps. Chapter hears its Steps end first, then is deactivated itself, then starts Gated.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, [](FChapterFixture& F)
+		{
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Inner);
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Deep);
+			FAccess::WireDeactivated(F.Chapter, TAG_StepGate_Gated);
+		})) return false;
+		F.Deactivate(TAG_StepGate_Chapter);
+
+		TestEqual(TEXT("Both stopped: what anybody heard"), F.Listener->SequenceText(),
+			FString(TEXT("Inner Deactivated, Deep Deactivated, Chapter Deactivated, Gated Activated, Gated Started")));
+		TestFalse(TEXT("Both stopped: Chapter is Live"), F.IsLive(TAG_StepGate_Chapter));
+		TestTrue(TEXT("Both stopped: Chapter has the Deactivated fact"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+		TestFalse(TEXT("Both stopped: Chapter's run is still unfinished"), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter));
+	}
+	{
+		// The Deactivated output stops Inner and starts Deep, which is inside the same Quest. Chapter is deactivated, and then runs again.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Inner);
+		FAccess::WireDeactivated(F.Chapter, TAG_StepGate_Deep);
+		F.Register();
+		F.RequestActivation(TAG_StepGate_Chapter);
+		F.FollowByName({ TAG_StepGate_Chapter, TAG_StepGate_Inner, TAG_StepGate_Nested, TAG_StepGate_Deep });
+		F.Deactivate(TAG_StepGate_Chapter);
+
+		TestEqual(TEXT("Starts a Step inside: what anybody heard"), F.Listener->SequenceText(),
+			FString(TEXT("Inner Deactivated, Chapter Deactivated, Deep Activated, Deep Started")));
+		TestTrue(TEXT("Starts a Step inside: Deep is running, and Chapter is Live with it"), F.IsLive(TAG_StepGate_Deep) && F.IsLive(TAG_StepGate_Chapter));
+		TestFalse(TEXT("Starts a Step inside: Chapter is Live and still has the Deactivated fact"),
+			F.IsLive(TAG_StepGate_Chapter) && FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+	}
+	{
+		// The same for a questline started on its own, whose Start node stops Gated and starts Source.
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::WireEntryDeactivatedToDeactivate(F.Graph.Get(), TAG_StepGate_Gated);
+		FAccess::WireEntryDeactivated(F.Graph.Get(), TAG_StepGate_Source);
+		FAccess::StartQuestline(F.Manager, F.Graph.Get());
+		F.FollowByName({ TAG_StepGate_Questline, TAG_StepGate_Gated, TAG_StepGate_Source });
+		F.Deactivate(TAG_StepGate_Questline);
+
+		TestEqual(TEXT("A questline that starts a Step of its own: what anybody heard"), F.Listener->SequenceText(),
+			FString(TEXT("Gated Deactivated, StepGateFixture Deactivated, Source Activated, Source Started")));
+		TestTrue(TEXT("A questline that starts a Step of its own: the questline is Live again"), F.IsLive(TAG_StepGate_Questline));
+		TestFalse(TEXT("A questline that starts a Step of its own: the questline still has the Deactivated fact"),
+			FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Questline));
+	}
+	{
+		// A wire into the Quest's Deactivate input is the default too: here Source's Deactivated output leads to Chapter's Deactivate input.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, [](FChapterFixture& F) { FAccess::WireDeactivatedToDeactivate(F.Source, TAG_StepGate_Chapter); })) return false;
+		if (!F.StartLive(*this, F.Source)) return false;
+		F.Listener->Sequence.Reset();
+		F.Deactivate(TAG_StepGate_Source);
+
+		TestEqual(TEXT("By a wire: what anybody heard"), F.Listener->SequenceText(), FString(TEXT("Source Deactivated")));
+		TestTrue(TEXT("By a wire: Chapter is still Live"), F.IsLive(TAG_StepGate_Chapter));
+		TestFalse(TEXT("By a wire: Chapter has the Deactivated fact"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+	}
+	return true;
+}
+
+/**
+ * Deactivate Inner Graphs is the caller's way past the graph. Everything inside the Quest is ended, then the Quest is deactivated, and
+ * nothing wired to a Deactivated output happens for any of them.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_DeactivateInnerGraphsEndsEverythingInside,
+	"SimpleQuest.StepGate.DeactivateInnerGraphsEndsEverythingInsideAQuestAndFollowsNoDeactivatedOutput", QuestStepGateTest::Flags)
+bool FQuestStepGate_DeactivateInnerGraphsEndsEverythingInside::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	// Every Deactivated output in Chapter leads somewhere, so following any of them shows.
+	const auto WireEveryOutput = [](FChapterFixture& F)
+	{
+		FAccess::WireDeactivated(F.Chapter, TAG_StepGate_Gated);
+		FAccess::WireDeactivated(F.Inner, TAG_StepGate_Source);
+		FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Gated);
+	};
+	const auto CheckItEnded = [this](FChapterFixture& F, const TCHAR* Case)
+	{
+		const FString Heard = F.Listener->SequenceText();
+		TestTrue(*FString::Printf(TEXT("%s: Inner, Deep, and Nested were each heard to deactivate (heard: %s)"), Case, *Heard),
+			Heard.Contains(TEXT("Inner Deactivated")) && Heard.Contains(TEXT("Deep Deactivated")) && Heard.Contains(TEXT("Nested Deactivated")));
+		TestTrue(*FString::Printf(TEXT("%s: Chapter was the last to deactivate (heard: %s)"), Case, *Heard), Heard.EndsWith(TEXT("Chapter Deactivated")));
+		TestFalse(*FString::Printf(TEXT("%s: anything was started (heard: %s)"), Case, *Heard), Heard.Contains(TEXT(" Activated")));
+		TestFalse(*FString::Printf(TEXT("%s: anything inside is Live"), Case),
+			F.IsLive(TAG_StepGate_Inner) || F.IsLive(TAG_StepGate_Deep) || F.IsLive(TAG_StepGate_Nested) || F.IsLive(TAG_StepGate_Chapter));
+		TestTrue(*FString::Printf(TEXT("%s: Chapter has the Deactivated fact"), Case), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+		TestFalse(*FString::Printf(TEXT("%s: Chapter's run is still unfinished"), Case), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter));
+		TestNull(*FString::Printf(TEXT("%s: Inner still has an objective"), Case), F.LiveObjective(F.Inner));
+		TestFalse(*FString::Printf(TEXT("%s: Gated or Source started"), Case), F.IsLive(TAG_StepGate_Gated) || F.IsLive(TAG_StepGate_Source));
+	};
+
+	{
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, WireEveryOutput)) return false;
+		F.DeactivateWithInnerGraphs(TAG_StepGate_Chapter);
+		CheckItEnded(F, TEXT("The Blueprint call"));
+	}
+	{
+		// The Deactivate Quest node, reached from Source's outcome.
+		FChapterFixture F;
+		UQuestStepGateTestDeactivateQuest* Node = nullptr;
+		FName Key;
+		if (!BuildARunningChapter(*this, F, [&](FChapterFixture& F)
+		{
+			WireEveryOutput(F);
+			Key = F.AddUtility(TAG_StepGate_Questline, Node);
+			FAccess::AddTarget(Node, TAG_StepGate_Chapter);
+			FAccess::SetInnerGraphs(Node, true);
+			FAccess::WireOutcome(F.Source, TAG_StepGate_Done, Key);
+		})) return false;
+		if (!F.StartLive(*this, F.Source)) return false;
+		F.Listener->Sequence.Reset();
+		if (!F.CompleteObjective(*this, F.Source)) return false;
+
+		// Source's own completion is heard first, and is not part of the claim.
+		const FString Heard = F.Listener->SequenceText();
+		TestTrue(*FString::Printf(TEXT("The node: Inner, Deep, and Nested were each heard to deactivate (heard: %s)"), *Heard),
+			Heard.Contains(TEXT("Inner Deactivated")) && Heard.Contains(TEXT("Deep Deactivated")) && Heard.Contains(TEXT("Nested Deactivated")));
+		TestTrue(*FString::Printf(TEXT("The node: Chapter was the last to deactivate (heard: %s)"), *Heard), Heard.EndsWith(TEXT("Chapter Deactivated")));
+		TestFalse(TEXT("The node: anything inside is Live"), F.IsLive(TAG_StepGate_Inner) || F.IsLive(TAG_StepGate_Deep) || F.IsLive(TAG_StepGate_Chapter));
+		TestFalse(TEXT("The node: Gated started"), F.IsLive(TAG_StepGate_Gated));
+	}
+	{
+		// The same node with the option off leaves Chapter to its graph, which here stops nothing.
+		FChapterFixture F;
+		UQuestStepGateTestDeactivateQuest* Node = nullptr;
+		FName Key;
+		if (!BuildARunningChapter(*this, F, [&](FChapterFixture& F)
+		{
+			Key = F.AddUtility(TAG_StepGate_Questline, Node);
+			FAccess::AddTarget(Node, TAG_StepGate_Chapter);
+			FAccess::WireOutcome(F.Source, TAG_StepGate_Done, Key);
+		})) return false;
+		if (!F.StartLive(*this, F.Source)) return false;
+		if (!F.CompleteObjective(*this, F.Source)) return false;
+		TestTrue(TEXT("The node with the option off: Inner and Deep are still running"), F.IsLive(TAG_StepGate_Inner) && F.IsLive(TAG_StepGate_Deep));
+		TestFalse(TEXT("The node with the option off: Chapter has the Deactivated fact"), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+	}
+	{
+		// For a Step the option makes no difference: it is deactivated, and what its Deactivated output starts is started.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, WireEveryOutput)) return false;
+		F.DeactivateWithInnerGraphs(TAG_StepGate_Inner);
+		TestEqual(TEXT("On a Step: what anybody heard"), F.Listener->SequenceText(), FString(TEXT("Inner Deactivated, Source Activated, Source Started")));
+		TestTrue(TEXT("On a Step: Deep is still running, and Chapter with it"), F.IsLive(TAG_StepGate_Deep) && F.IsLive(TAG_StepGate_Chapter));
+	}
+	{
+		// On a Quest that isn't active, nothing is followed either.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Source);
+		F.Register();
+		if (!F.StartLive(*this, F.Source)) return false;
+		F.DeactivateWithInnerGraphs(TAG_StepGate_Chapter);
+		TestTrue(TEXT("On a Quest that isn't active: what its Deactivated output deactivates is left running"), F.IsLive(TAG_StepGate_Source));
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestFalse(TEXT("On a Quest that isn't active, without the option: what its Deactivated output deactivates is deactivated"), F.IsLive(TAG_StepGate_Source));
+	}
+	return true;
+}
+
+/** What a Quest's deactivation does besides the event: the order of its two kinds of wire, and what it lets go of, only once it really ends. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AQuestThatIsDeactivatedLetsGo,
+	"SimpleQuest.StepGate.AQuestLetsGoOfItsWaitAndItsOfferOnlyWhenItIsReallyDeactivated", QuestStepGateTest::Flags)
+bool FQuestStepGate_AQuestThatIsDeactivatedLetsGo::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	{
+		// The Deactivated output both stops Gated and starts it. The stop comes first, once, so Gated is left running.
+		FChapterFixture F;
+		if (!BuildARunningChapter(*this, F, [](FChapterFixture& F)
+		{
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Inner);
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Deep);
+			FAccess::WireDeactivatedToDeactivate(F.Chapter, TAG_StepGate_Gated);
+			FAccess::WireDeactivated(F.Chapter, TAG_StepGate_Gated);
+		})) return false;
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestEqual(TEXT("Stops and starts the same Step: what anybody heard"), F.Listener->SequenceText(),
+			FString(TEXT("Inner Deactivated, Deep Deactivated, Chapter Deactivated, Gated Activated, Gated Started")));
+		TestTrue(TEXT("Stops and starts the same Step: Gated is left running"), F.IsLive(TAG_StepGate_Gated));
+	}
+	{
+		// Chapter has started, has nothing running, and was activated again while its prerequisite is unmet, so it waits to start again.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::Prerequisites(F.Chapter).AddFactLeaf(TAG_StepGate_DoorOpen);
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		F.RequestActivation(TAG_StepGate_Chapter);
+		if (!F.CompleteObjective(*this, F.Inner)) return false;
+		F.WorldState->RemoveFact(TAG_StepGate_DoorOpen);
+		F.RequestActivation(TAG_StepGate_Chapter);
+		if (!TestTrue(TEXT("Waiting to start again: Chapter waits for its prerequisite"), F.IsWaiting(F.Chapter))) return false;
+		if (!TestTrue(TEXT("Waiting to start again: Chapter has started and not finished"), FAccess::HasUnfinishedRun(F.Manager, TAG_StepGate_Chapter))) return false;
+
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestFalse(TEXT("Waiting to start again: Chapter still waits once it is deactivated"), F.IsWaiting(F.Chapter));
+		F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+		TestFalse(TEXT("Waiting to start again: Inner started when the prerequisite was met after that"), F.IsLive(TAG_StepGate_Inner));
+	}
+	{
+		// Chapter is offered by a Giver, which keeps a prerequisite status for it. Deactivated, it is no longer offered and the status goes.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.Offer(TAG_StepGate_Chapter);
+		if (!TestTrue(TEXT("Offered: Chapter waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+		if (!TestTrue(TEXT("Offered: quest state keeps a prerequisite status for Chapter"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Chapter))) return false;
+
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestFalse(TEXT("Offered: Chapter still waits for its Giver once it is deactivated"), F.IsPendingGiver(TAG_StepGate_Chapter));
+		TestFalse(TEXT("Offered: quest state still keeps a prerequisite status for Chapter"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Chapter));
+	}
+	{
+		// The same offer, with a Step running inside Chapter. The Step keeps Chapter as it was, so the offer and its status stay.
+		FChapterFixture F;
+		if (!F.Build(*this)) return false;
+		FAccess::AddEntry(F.Chapter, TAG_StepGate_Inner);
+		F.Register();
+		F.Offer(TAG_StepGate_Chapter);
+		if (!F.StartLive(*this, F.Deep)) return false;
+		if (!TestTrue(TEXT("Offered with a Step running: Chapter waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Chapter))) return false;
+		if (!TestTrue(TEXT("Offered with a Step running: quest state keeps a prerequisite status for Chapter"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Chapter))) return false;
+
+		F.Deactivate(TAG_StepGate_Chapter);
+		TestTrue(TEXT("Offered with a Step running: Chapter still waits for its Giver"), F.IsPendingGiver(TAG_StepGate_Chapter));
+		TestTrue(TEXT("Offered with a Step running: quest state still keeps a prerequisite status for Chapter"),
+			F.QuestState->GetAllCachedPrereqStatus().Contains(TAG_StepGate_Chapter));
+	}
 	return true;
 }
 

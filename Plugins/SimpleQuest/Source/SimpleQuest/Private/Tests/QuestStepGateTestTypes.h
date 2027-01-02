@@ -31,6 +31,7 @@
 #include "Quests/ActivationGroupSetterNode.h"
 #include "Quests/AddFactNode.h"
 #include "Quests/ClearBlockedNode.h"
+#include "Quests/DeactivateQuestNode.h"
 #include "Quests/PrereqGateNode.h"
 #include "Quests/QuestNodeBase.h"
 #include "Quests/QuestRewardNode.h"
@@ -210,6 +211,15 @@ class UQuestStepGateTestGroupListener : public UActivationGroupListenerNode
 /** The shipped Set Blocked and Clear Blocked nodes, opened up the same way. */
 UCLASS(HideDropdown, NotBlueprintable)
 class UQuestStepGateTestSetBlocked : public USetBlockedNode
+{
+	GENERATED_BODY()
+
+	friend class FQuestStepGateTestAccess;
+};
+
+/** The shipped Deactivate Quest node, opened up the same way. */
+UCLASS(HideDropdown, NotBlueprintable)
+class UQuestStepGateTestDeactivateQuest : public UDeactivateQuestNode
 {
 	GENERATED_BODY()
 

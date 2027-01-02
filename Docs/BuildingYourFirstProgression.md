@@ -85,8 +85,31 @@ Block a Step, a Quest, or a questline to lock it, for example when the player si
 
 - **Blocking a Quest blocks everything inside it,** at any depth, and unblocking it clears everything inside, even a Step you blocked on its own. To reach only the Quest you name, turn off **Block Inner Graphs** or **Unblock Inner Graphs**. If you need a lock on a Step that survives this, give the Step a prerequisite instead.
 - **With Block Inner Graphs off, what is already running inside goes on.** If it reaches the Quest's exit, the Quest completes once the block is cleared. Turn it off for a Set Blocked node that sits inside the Quest it blocks, or what follows the node is blocked too.
-- **What a block refuses isn't tried again.** To pause what a quest leads to and then let it go on, use `Hold Quest Advancement`. To end a quest instead of locking it, use `Deactivate Quest`, or check **Also Deactivate** to do both.
+- **What a block refuses isn't tried again.** To pause what a quest leads to and then let it go on, use `Hold Quest Advancement`. To end a quest instead of locking it, use `Deactivate Quest`, or check **Also Deactivate** to do both. See [Deactivating a quest](#deactivating-a-quest) for what that ends inside a Quest.
 - **For a Linked Questline, the tags work as they do for Resolve Quest above.** Pass the questline's tag or the node's, but only the node's if the questline is placed more than once.
+
+### Deactivating a quest
+
+Deactivate a Step, a Quest, or a questline to end it without completing it, for example when the player abandons a contract. Use the **Deactivate Quest** node in a graph, or call **Deactivate Quest** from your own code or Blueprints. It can be activated again later.
+
+A Step ends right away: its Objective is told it was Interrupted, observers hear `On Deactivated`, and whatever its Deactivated output is wired to happens.
+
+A Quest, or a questline, is only as active as what is inside it, so there are two ways to deactivate one. By default its graph decides what ends. **Deactivate Inner Graphs** is the override, and it is off unless you check it.
+
+|                                        | By default                                                                                                   | With **Deactivate Inner Graphs** checked                   |
+|----------------------------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------------------------------|
+| What is stopped                        | Whatever the Quest's Deactivated output is wired to stop, on the Quest node and on the Start node inside it. | Every Step and Quest inside it, at any depth.              |
+| What observers hear                    | `On Deactivated` for each one a wire stopped. Then for the Quest, if nothing inside is still running.        | `On Deactivated` for each one that was running, then for the Quest. |
+| Deactivated outputs                    | Each one that was stopped follows its own. The Quest starts what its output is wired to start.               | None are followed, on the Quest or on anything inside it.  |
+| Something inside is still running      | The Quest stays as it was, and the log says what kept it running.                                            | Doesn't happen.                                            |
+
+- **By default, the Start node's Deactivated output is where you decide what a deactivation ends.** Inside the Quest's graph, wire it to the Deactivate input of each Step that should stop, and to the Activate input of anything that should start, such as a Step that plays the abandonment. A Step you don't wire keeps running. If the output starts a Step inside the same Quest, the Quest is deactivated and then runs again with that Step, and it is no longer Deactivated.
+- **A Quest isn't deactivated while something inside it is running or offered by a Giver.** Nobody hears `On Deactivated` for it, it doesn't get the Deactivated fact, and it can't be saved as both running and deactivated. There is no event for this. The log has one line, in `LogSimpleQuestActivation`, that names the Steps that kept it running. What its Deactivated output starts still starts.
+- **Deactivate Inner Graphs ignores the wiring.** Every running Objective inside is told it was Interrupted. Each Step and Quest inside publishes `On Deactivated` with the source Run Ended, as it does when `Resolve Quest` or `End Questline Run` ends it, and the Quest publishes its own last. Nothing wired to a Deactivated output happens, for the Quest or for anything inside, so use it when you want the Quest gone and nothing else.
+- **A wire into a Quest's Deactivate input works the default way.** So does a Deactivate Quest node with the box unchecked, and so does the Blueprint call unless you pass Deactivate Inner Graphs.
+- **Set Blocked with Also Deactivate Targets reaches as far as its block.** With Block Inner Graphs on, it ends everything inside the Quest too. With it off, the Quest's graph decides.
+- **On a Quest that isn't active,** the default only passes the deactivation on to what its Deactivated output is wired to stop, and Deactivate Inner Graphs does nothing.
+- **For a Linked Questline, the tags work as they do for Resolve Quest above.**
 
 ### Saving and loading
 

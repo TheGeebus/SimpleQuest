@@ -3227,7 +3227,7 @@ TMap<FGameplayTag, FQuestRewardPreviewList> UQuestManagerSubsystem::ResolveAllAd
     return Out;
 }
 
-void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context)
+void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactivationSource Source, const FQuestEventPayload& Context, const bool bInnerGraphs)
 {
     if (!QuestTag.IsValid() || !WorldState) return;
 
@@ -3257,21 +3257,34 @@ void UQuestManagerSubsystem::SetQuestDeactivated(FGameplayTag QuestTag, EDeactiv
             UE_LOG(LogSimpleQuestActivation, Log, TEXT("SetQuestDeactivated: '%s' was waiting on its prerequisites - it no longer is"), *QuestTag.ToString());
         }
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("SetQuestDeactivated: '%s' not active - forwarding deactivate cascade only (pass-through)"), *QuestTag.ToString());
-        // A run ending relays nothing: its teardown reaches every node of the run itself.
-        if (Source != EDeactivationSource::RunEnded) WorkThrough(MakeDeactivationFollowers(QuestTag, Source, StartsAndEndingsSoFar, false));
+        // A run ending relays nothing: its teardown reaches every node of the run itself. Neither does a deactivation that ends the
+        // inside of a Quest, which follows no Deactivated output.
+        if (Source != EDeactivationSource::RunEnded && !bInnerGraphs) WorkThrough(MakeDeactivationFollowers(QuestTag, Source, StartsAndEndingsSoFar, false));
         return;
     }
 
-    MarkQuestDeactivated(QuestTag, Source, Context, NoteEnded(QuestTag));   // noted before anything runs game code
+    // *** A QUEST IS ONLY AS ACTIVE AS WHAT IS INSIDE IT, SO ITS GRAPH DECIDES WHAT DEACTIVATING IT ENDS. *** Its Deactivated output is
+    // followed first, and it is deactivated only if nothing inside is Live then (DoDeactivate). So it isn't noted as ended yet: it may
+    // not end. bInnerGraphs is the caller's way past the graph: everything inside is ended, and no Deactivated output is followed.
+    const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
+    const bool bHoldsOthers = (Node ? Node->IsContainerNode() : LiveGraphsByIdentity.Contains(QuestTag)) && Source != EDeactivationSource::RunEnded;
+    const bool bEndsInside = bHoldsOthers && bInnerGraphs;
+    const bool bWiresDecide = bHoldsOthers && !bInnerGraphs;
+
+    // Noted before anything runs game code.
+    MarkQuestDeactivated(QuestTag, Source, Context, bWiresDecide ? StartsAndEndingsSoFar : NoteEnded(QuestTag), bEndsInside, bWiresDecide);
 }
 
-void UQuestManagerSubsystem::MarkQuestDeactivated(const FGameplayTag QuestTag, const EDeactivationSource Source, const FQuestEventPayload& Context, const int32 Since)
+void UQuestManagerSubsystem::MarkQuestDeactivated(const FGameplayTag QuestTag, const EDeactivationSource Source, const FQuestEventPayload& Context, const int32 Since,
+    const bool bEndsInside, const bool bWiresDecide)
 {
     const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
 
     FQuestToDo Item(EQuestToDoKind::Deactivate, Node, Since);
     Item.Tag = QuestTag;
     Item.DeactivationSource = Source;
+    Item.bEndsInside = bEndsInside;
+    Item.bWiresDecide = bWiresDecide;
 
     // What the caller passed goes over what the manager knows about the node.
     Item.Payload = Node ? OverlayCallerContext(AssembleEventContext(Node, FQuestObjectiveTriggerContext()), Context) : Context;
@@ -3286,9 +3299,13 @@ void UQuestManagerSubsystem::MarkQuestDeactivated(const FGameplayTag QuestTag, c
             *QuestTag.ToString());
     }
 
-    UE_LOG(LogSimpleQuestActivation, Log, TEXT("MarkQuestDeactivated: '%s' source=%s"), *QuestTag.ToString(), LexToString(Source));
-    RecentGiverActors.Remove(QuestTag);
-    ClearEnablementWatch(QuestTag);   // an offered quest has one, and so does a running Step with prerequisites
+    UE_LOG(LogSimpleQuestActivation, Log, TEXT("MarkQuestDeactivated: '%s' source=%s%s"), *QuestTag.ToString(), LexToString(Source),
+        bEndsInside ? TEXT(", ending everything inside") : bWiresDecide ? TEXT(", if nothing inside is running once its Deactivated output is followed") : TEXT(""));
+    if (!bWiresDecide)   // DoDeactivate does these for a Quest whose graph decides, once it is known to end
+    {
+        RecentGiverActors.Remove(QuestTag);
+        ClearEnablementWatch(QuestTag);   // an offered quest has one, and so does a running Step with prerequisites
+    }
     WorkThrough({ Item });
 }
 
@@ -3434,6 +3451,7 @@ void UQuestManagerSubsystem::HandleBlockRequest(FGameplayTag Channel, const FQue
     Item.Payload = Event.Context;
     Item.bBlocks = true;
     Item.bAlsoDeactivates = Event.bAlsoDeactivate;
+    Item.bEndsInside = Event.bAlsoDeactivate && Event.bBlockInnerGraphs;   // the deactivation reaches as far as the block does
 
     // One that is Blocked already is left alone: writing the fact twice would take two clears to undo, and BLOCKED says that something
     // changed.
@@ -4409,7 +4427,7 @@ void UQuestManagerSubsystem::HandleNodeDeactivationRequest(FGameplayTag Channel,
     // perspective form; state lives at the canonical ContextualTag of the underlying instance. A linked questline's own tag stands for
     // its placement.
     const FGameplayTag CanonicalTag = ResolvePlacedQuestline(ResolveSingleCanonicalForMutation(Event.GetQuestTag()));
-    if (CanonicalTag.IsValid()) SetQuestDeactivated(CanonicalTag, Event.Source, Event.Context);
+    if (CanonicalTag.IsValid()) SetQuestDeactivated(CanonicalTag, Event.Source, Event.Context, Event.bDeactivateInnerGraphs);
 }
 
 int32 UQuestManagerSubsystem::GetQuestCompletionCount(FGameplayTag QuestTag) const
@@ -4496,6 +4514,8 @@ void UQuestManagerSubsystem::DeriveContainerLive(FGameplayTag ContainerTag)
     {
         // Across perspectives, like every other lifecycle write: a container queried through an alias spelling must
         // read Live the same as through its canonical, or observers bound on that perspective never see it start.
+        // Deactivated can be left from before: a Step inside was started by itself, or by the Quest's own Deactivated output.
+        if (FQuestLifecycleQuery::IsDeactivated(WorldState, ContainerTag)) RemoveStateFactAcrossPerspectives(ContainerTag, EQuestStateLeaf::Deactivated);
         AddStateFactAcrossPerspectives(ContainerTag, EQuestStateLeaf::Live);
         MarkQuestStarted(ContainerTag);
         UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("DeriveContainerLive: '%s' → Live (inner Step now active)"), *ContainerTag.ToString());
@@ -4549,6 +4569,7 @@ void UQuestManagerSubsystem::DeriveGraphLive(const FGameplayTag& IdentityTag)
     const bool bCurrentlyLive = FQuestLifecycleQuery::IsLive(WorldState, IdentityTag);
     if (bAnyStepLive && !bCurrentlyLive)
     {
+        if (FQuestLifecycleQuery::IsDeactivated(WorldState, IdentityTag)) RemoveStateFactAcrossPerspectives(IdentityTag, EQuestStateLeaf::Deactivated);
         AddStateFactAcrossPerspectives(IdentityTag, EQuestStateLeaf::Live);
         MarkQuestStarted(IdentityTag);
         UE_LOG(LogSimpleQuestActivation, Verbose,

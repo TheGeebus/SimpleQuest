@@ -302,13 +302,22 @@ public:
      * observers hear On Deactivated, and whatever the quest's Deactivated output is wired to happens. The quest can be activated
      * again later. On a quest that isn't active, only the Deactivate inputs wired after it are followed.
      *
-     * @param QuestTag   The quest to end. For a Linked Questline, the questline's own tag works too, if it is placed only once.
-     * @param Payload    Extra details for whoever hears that the quest was deactivated.
+     * A Quest, or a questline, is only as active as what is inside it, and by default its graph decides what deactivating it ends: the
+     * deactivation goes to whatever its Deactivated output is wired to, on the Quest node and on the Start node inside it. If anything
+     * inside is still running after that, the Quest is not deactivated: nobody hears On Deactivated for it, and the log says what kept
+     * it running.
+     *
+     * @param QuestTag                 The quest to end. For a Linked Questline, the questline's own tag works too, if it is placed only once.
+     * @param Payload                  Extra details for whoever hears that the quest was deactivated.
+     * @param bDeactivateInnerGraphs   For a Quest or a questline: end everything inside it first, whatever its graph is wired to do. Each
+     *                                 thing that was running publishes On Deactivated, then the Quest does, and nothing wired to a
+     *                                 Deactivated output happens for any of them. Makes no difference for a Step.
      */
-    UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload"))
+    UFUNCTION(BlueprintCallable, Category = "SimpleQuest|Actions", meta = (WorldContext = "WorldContext", AutoCreateRefTerm = "Payload", AdvancedDisplay = "bDeactivateInnerGraphs"))
     static void DeactivateQuest(const UObject* WorldContext,
         UPARAM(meta = (Categories = "SimpleQuest.Questline")) FGameplayTag QuestTag,
-        const FQuestEventPayload& Payload = FQuestEventPayload());
+        const FQuestEventPayload& Payload = FQuestEventPayload(),
+        bool bDeactivateInnerGraphs = false);
 
     /**
      * Accepts a quest that a giver is offering, and starts it. If the quest isn't being offered, is Blocked, or has prerequisites that
@@ -345,7 +354,9 @@ public:
      *
      * @param QuestTag            The quest to block. For a Linked Questline, the questline's own tag works too, if it is placed only once.
      * @param Payload             Extra details for whoever hears that the quest was blocked.
-     * @param bAlsoDeactivate     Also end the quest if it is running or offered, as Deactivate Quest does.
+     * @param bAlsoDeactivate     Also end the quest if it is running or offered, as Deactivate Quest does. For a Quest, that reaches as
+     *                            far as the block: with Block Inner Graphs checked, everything inside is ended too. Unchecked, the Quest's
+     *                            graph decides, and a Quest with something still running inside is not deactivated.
      * @param bBlockInnerGraphs   Also block every Step and Quest inside this one, at any depth. When unchecked, what is already running
      *                            inside goes on, but the Quest can't start again, and it doesn't complete until the block is cleared.
      */

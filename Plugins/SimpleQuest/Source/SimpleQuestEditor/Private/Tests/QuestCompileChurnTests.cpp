@@ -12,9 +12,11 @@
 #include "Nodes/QuestlineNode_Exit.h"
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/Utility/QuestlineNode_ClearBlocked.h"
+#include "Nodes/Utility/QuestlineNode_DeactivateQuest.h"
 #include "Nodes/Utility/QuestlineNode_SetBlocked.h"
 #include "Objectives/Examples/GoToQuestObjective.h"
 #include "Quests/ClearBlockedNode.h"
+#include "Quests/DeactivateQuestNode.h"
 #include "Quests/QuestlineGraph.h"
 #include "Quests/QuestNodeBase.h"
 #include "Quests/SetBlockedNode.h"
@@ -255,7 +257,7 @@ bool FQuestCompile_CompiledNodeCarriesDisplayPayload::RunTest(const FString& Par
 	return true;
 }
 
-/** The checkboxes on Set Blocked and Clear Blocked reach the nodes that run, whichever way they are set. */
+/** The checkboxes on Set Blocked, Clear Blocked, and Deactivate Quest reach the nodes that run, whichever way they are set. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompile_BlockNodesKeepInnerGraphs, "SimpleQuest.Compile.BlockNodesKeepInnerGraphs", QuestCompileChurn_Internal::TestFlags)
 bool FQuestCompile_BlockNodesKeepInnerGraphs::RunTest(const FString& Parameters)
 {
@@ -267,7 +269,9 @@ bool FQuestCompile_BlockNodesKeepInnerGraphs::RunTest(const FString& Parameters)
 	UEdGraph* EdGraph = Fixture.Graph->QuestlineEdGraph;
 	UQuestlineNode_SetBlocked* SetBlocked = NewObject<UQuestlineNode_SetBlocked>(EdGraph, NAME_None, RF_Transactional);
 	UQuestlineNode_ClearBlocked* ClearBlocked = NewObject<UQuestlineNode_ClearBlocked>(EdGraph, NAME_None, RF_Transactional);
-	for (UEdGraphNode* Node : TArray<UEdGraphNode*>{ SetBlocked, ClearBlocked })
+	UQuestlineNode_DeactivateQuest* DeactivateQuest = NewObject<UQuestlineNode_DeactivateQuest>(EdGraph, NAME_None, RF_Transactional);
+	TestFalse(TEXT("Deactivate Inner Graphs is on for a Deactivate Quest node as placed"), DeactivateQuest->bDeactivateInnerGraphs);
+	for (UEdGraphNode* Node : TArray<UEdGraphNode*>{ SetBlocked, ClearBlocked, DeactivateQuest })
 	{
 		Node->CreateNewGuid();
 		Node->AllocateDefaultPins();
@@ -292,12 +296,15 @@ bool FQuestCompile_BlockNodesKeepInnerGraphs::RunTest(const FString& Parameters)
 			SetBlocked->bBlockInnerGraphs = false;
 			ClearBlocked->bUnblockInnerGraphs = false;
 		}
+		DeactivateQuest->bDeactivateInnerGraphs = bInnerGraphs;   // off as placed, so it is switched on first
 		if (!TestTrue(TEXT("Compile succeeds"), Compile(Fixture.Graph))) return false;
 		const TCHAR* Which = bInnerGraphs ? TEXT("as placed") : TEXT("switched off");
 		TestTrue(*FString::Printf(TEXT("Block Inner Graphs, %s, is the same on the compiled node"), Which),
 			Compiled(USetBlockedNode::StaticClass(), TEXT("bBlockInnerGraphs")) == bInnerGraphs);
 		TestTrue(*FString::Printf(TEXT("Unblock Inner Graphs, %s, is the same on the compiled node"), Which),
 			Compiled(UClearBlockedNode::StaticClass(), TEXT("bUnblockInnerGraphs")) == bInnerGraphs);
+		TestTrue(*FString::Printf(TEXT("Deactivate Inner Graphs, switched %s, is the same on the compiled node"), bInnerGraphs ? TEXT("on") : TEXT("off")),
+			Compiled(UDeactivateQuestNode::StaticClass(), TEXT("bDeactivateInnerGraphs")) == bInnerGraphs);
 	}
 	return true;
 }

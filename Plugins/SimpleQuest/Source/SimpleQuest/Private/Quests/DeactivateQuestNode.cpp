@@ -22,6 +22,7 @@ void UDeactivateQuestNode::DoWork(const FQuestNodeCall& Call, const int32 Index)
 
 	const FGameplayTag Tag = TargetQuestTags.GetByIndex(Index);
 	UE_LOG(LogSimpleQuestActivation, Verbose, TEXT("UDeactivateQuestNode: '%s' - publishing DeactivateRequest (source=Internal)"), *Tag.ToString());
-	Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(Tag, EDeactivationSource::Internal));
+	Signals->PublishMessage(Tag_Channel_QuestDeactivateRequest,
+		FQuestDeactivateRequestEvent(Tag, EDeactivationSource::Internal, FQuestEventPayload(), bDeactivateInnerGraphs));
 }
 

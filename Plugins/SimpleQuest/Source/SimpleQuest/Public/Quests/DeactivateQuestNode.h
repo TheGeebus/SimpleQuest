@@ -32,6 +32,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly)
 	FGameplayTagContainer TargetQuestTags;
 
+	/** Also end every Step and Quest inside each target, following no Deactivated output. Mirrors the editor node's UPROPERTY. */
+	UPROPERTY(EditDefaultsOnly)
+	bool bDeactivateInnerGraphs = false;
+
 	virtual void ActivateInternal(const FQuestNodeCall& Call, FGameplayTag InContextualTag) const override;
 	virtual void DoWork(const FQuestNodeCall& Call, int32 Index) const override;
 };

@@ -237,8 +237,8 @@ void UQuestManagerSubsystem::FollowWire(const FQuestToDo& Item)
 		return;
 	}
 
-	// Deactivate Quest leaves what runs inside a Quest or a questline alone, so stopping the rest of its start is up to us. Everything else
-	// that ends it ends what is inside it too, and the check below knows what still happens then.
+	// Deactivate Quest leaves what runs inside a Quest or a questline to its wiring unless Deactivate Inner Graphs is on, so stopping the
+	// rest of its start is up to us. Everything else that ends it ends what is inside it too, and the check below knows what still happens then.
 	const bool bRunEnded = RunEndedSince(Item.Since, Dest);
 	if (Item.bIsEntry && !bRunEnded && EndedSince(Item.Since, Item.From, Item.Tag)) return;
 
@@ -1095,12 +1095,58 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 	switch (Item.Stage)
 	{
 	case 0:
+		if (Item.bEndsInside)
+		{
+			// A save made during this ends whatever is still running when it is loaded, so until this is done, it is what comes next.
+			ToDo[RunningToDo].Stage = 0;
+			EndEverythingInside(Item.Tag);
+			ToDo[RunningToDo].Stage = 1;
+			return true;
+		}
+		if (Item.bWiresDecide)
+		{
+			// The Deactivate inputs its Deactivated output is wired to, on the Quest node and on the Start node inside it. They are done
+			// before the next stage, which looks at what they left running.
+			DoNext(MakeDeactivationFollowers(Item.Tag, Item.DeactivationSource, Item.Since, false));
+			return true;
+		}
+
 		// Interrupts a Step's objective, whose cleanup is game code.
 		if (Node && FQuestLifecycleQuery::IsLive(WorldState, Item.Tag)) Node->DeactivateInternal(MakeNodeCall(), Item.Tag);
 		return true;
 
 	case 1:
 	{
+		if (Item.bWiresDecide)
+		{
+			// *** NOBODY IS TOLD A QUEST WAS DEACTIVATED WHILE SOMETHING INSIDE IT IS RUNNING. *** Its Live follows from what is inside, so
+			// it would be Live and Deactivated at once, in every save made from here on. The request is in the log and nowhere else.
+			// The Steps that keep it Live, by the rule its Live is derived with: running, or offered by a giver.
+			TArray<FString> Running;
+			for (const UQuestNodeBase* Inside : GatherEverythingInside(Item.Tag))
+			{
+				const FGameplayTag InsideTag = Inside->GetContextualTag();
+				if (Inside->IsStepNode() && FQuestLifecycleQuery::HasActiveLifecycle(WorldState, InsideTag)) Running.Add(InsideTag.ToString());
+			}
+			if (!Running.IsEmpty())
+			{
+				UE_LOG(LogSimpleQuestActivation, Log,
+					TEXT("DoDeactivate: '%s' was asked to deactivate and was kept running by what is still running or offered inside it: %s. ")
+					TEXT("Wire its Deactivated output to their Deactivate inputs, or deactivate it with Deactivate Inner Graphs."),
+					*Item.Tag.ToString(), *FString::Join(Running, TEXT(", ")));
+
+				// What its Deactivated output activates still happens: the graph was sent the deactivation, and this is its answer.
+				DoNext(MakeDeactivationFollowers(Item.Tag, Item.DeactivationSource, Item.Since, true, false));
+				ToDo[RunningToDo].Stage = 5;
+				return true;
+			}
+
+			NoteEnded(Item.Tag);
+			RecentGiverActors.Remove(Item.Tag);
+			ClearEnablementWatch(Item.Tag);
+			if (Node) Node->DeactivateInternal(MakeNodeCall(), Item.Tag);   // if it was waiting on its prerequisites to start again
+		}
+
 		const FScopedFactChanges Together(WorldState);
 
 		// RegisteredGiverQuestTags stays as it is: it says the quest has a giver, so the next activation is offered again.
@@ -1143,8 +1189,12 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 
 	case 4:
 		// A run ending is a teardown, not a gameplay transition: nothing wired to a Deactivated output fires for it, and it relays nothing,
-		// because it reaches every node of the run itself.
-		if (!bIsRunEnding) DoNext(MakeDeactivationFollowers(Item.Tag, Item.DeactivationSource, Item.Since, !Item.bSaysNothing));
+		// because it reaches every node of the run itself. The same goes for a Quest whose inside was ended with it. A Quest whose graph
+		// decides has passed the deactivation on already, in stage 0.
+		if (!bIsRunEnding && !Item.bEndsInside)
+		{
+			DoNext(MakeDeactivationFollowers(Item.Tag, Item.DeactivationSource, Item.Since, !Item.bSaysNothing, !Item.bWiresDecide));
+		}
 		return !bIsRunEnding;
 
 	default:
@@ -1152,7 +1202,8 @@ bool UQuestManagerSubsystem::DoDeactivate(const FQuestToDo& Item)
 	}
 }
 
-TArray<FQuestToDo> UQuestManagerSubsystem::MakeDeactivationFollowers(const FGameplayTag QuestTag, const EDeactivationSource Source, const int32 Since, const bool bWasActive) const
+TArray<FQuestToDo> UQuestManagerSubsystem::MakeDeactivationFollowers(const FGameplayTag QuestTag, const EDeactivationSource Source, const int32 Since, const bool bWasActive,
+	const bool bPassesItOn) const
 {
 	const UQuestNodeBase* Node = LoadedNodeInstances.FindRef(QuestTag.GetTagName());
 
@@ -1171,12 +1222,12 @@ TArray<FQuestToDo> UQuestManagerSubsystem::MakeDeactivationFollowers(const FGame
 			Followers.Add(MakeFollowWire(DestTagName, Node, Since, EQuestActivationProvenance::DeactivationCascade));
 		}
 	}
-	MakeDeactivations(ToDeactivate, Node, QuestTag, Source, Since, Followers);
+	if (bPassesItOn) MakeDeactivations(ToDeactivate, Node, QuestTag, Source, Since, Followers);
 
 	if (!Followers.IsEmpty())
 	{
 		UE_LOG(LogSimpleQuestActivation, Log, TEXT("MakeDeactivationFollowers: '%s' - activating %d, passing the deactivation on to %d"),
-			*QuestTag.ToString(), bWasActive ? ToActivate.Num() : 0, ToDeactivate.Num());
+			*QuestTag.ToString(), bWasActive ? ToActivate.Num() : 0, bPassesItOn ? ToDeactivate.Num() : 0);
 	}
 	return Followers;
 }
@@ -1219,7 +1270,8 @@ bool UQuestManagerSubsystem::DoBlock(const FQuestToDo& Item)
 	// Whether or not it was Blocked already. Deactivating a quest that isn't active says nothing.
 	if (Item.bAlsoDeactivates && Item.Stage == 1 + 2 * Item.Targets.Num() && QuestSignalSubsystem)
 	{
-		QuestSignalSubsystem->PublishMessage(Tag_Channel_QuestDeactivateRequest, FQuestDeactivateRequestEvent(Item.Tag, Item.DeactivationSource, Item.Payload));
+		QuestSignalSubsystem->PublishMessage(Tag_Channel_QuestDeactivateRequest,
+			FQuestDeactivateRequestEvent(Item.Tag, Item.DeactivationSource, Item.Payload, Item.bEndsInside));
 		return true;
 	}
 	return false;

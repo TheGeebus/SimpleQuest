@@ -34,5 +34,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category="Deactivate", meta=(Categories="SimpleQuest.Questline"))
 	FGameplayTagContainer TargetQuestTags;
+
+	/**
+	 * Off, each target's own graph decides what deactivating it ends: the deactivation goes to whatever the target's Deactivated output is
+	 * wired to, and a Quest with something still running inside after that is not deactivated. On, everything inside each target is ended
+	 * first, at any depth, then the target, and nothing wired to a Deactivated output happens for any of them. Off by default, unlike Set
+	 * Blocked's Block Inner Graphs, because the wiring is the design and this overrides it. Makes no difference for a Step.
+	 */
+	UPROPERTY(EditAnywhere, Category="Deactivate", meta=(DisplayName="Deactivate Inner Graphs"))
+	bool bDeactivateInnerGraphs = false;
 };
 

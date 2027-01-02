@@ -241,10 +241,33 @@ class UQuestStepGateTestReward : public UQuestRewardBase
 	GENERATED_BODY()
 
 public:
-	int32 TimesGranted = 0;
+	/** What the test can see of a grant. A grant runs on a copy, so this is kept outside the object, under a number every copy carries. */
+	struct FSeen
+	{
+		int32 Times = 0;
+		int32 OwnCountAfterLastGrant = 0;
+		bool bHadAWorld = false;
+		EObjectFlags Flags = RF_NoFlags;
+		TWeakObjectPtr<UObject> OwnedBy;
+	};
+
+	UQuestStepGateTestReward() { static int32 Last = 0; SeenUnder = ++Last; }
+
+	int32 TimesGranted() const { return AllSeen().FindRef(SeenUnder).Times; }
+	FSeen Seen() const         { return AllSeen().FindRef(SeenUnder); }
+
+	void AddModifier(UQuestRewardModifier* Modifier) { Modifiers.Add(Modifier); }
 
 	/** Each one is a REWARD GRANTED on that tag, every time this is granted. */
+	UPROPERTY()
 	TArray<FGameplayTag> HandsOut;
+
+	/** A variable a reward keeps for itself: it adds one each time it is granted. */
+	UPROPERTY()
+	int32 OwnCount = 0;
+
+	UPROPERTY()
+	int32 SeenUnder = 0;
 
 protected:
 	/** Advertises what it hands out, one preview for each. */
@@ -257,9 +280,17 @@ protected:
 
 	virtual void TryGrantReward_Implementation(const FQuestRewardActivationContext& Incoming) override
 	{
-		++TimesGranted;
+		FSeen& Mine = AllSeen().FindOrAdd(SeenUnder);
+		++Mine.Times;
+		Mine.OwnCountAfterLastGrant = ++OwnCount;
+		Mine.bHadAWorld = GetWorld() != nullptr;
+		Mine.OwnedBy = GetOuter();
+		Mine.Flags = GetFlags();
 		for (const FGameplayTag& Kind : HandsOut) { DeliverReward(Kind, FInstancedStruct()); }
 	}
+
+private:
+	static TMap<int32, FSeen>& AllSeen() { static TMap<int32, FSeen> Map; return Map; }
 };
 
 /**

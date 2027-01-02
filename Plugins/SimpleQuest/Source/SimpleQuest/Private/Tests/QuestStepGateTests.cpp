@@ -35,6 +35,8 @@
 #include "Quests/Types/QuestAdvancementHold.h"
 #include "Quests/Types/QuestOutcomeTags.h"
 #include "Quests/Types/QuestStepEnums.h"
+#include "Rewards/Modifiers/GrantOnceModifier.h"
+#include "Rewards/Modifiers/RequireFactModifier.h"
 #include "Subsystems/QuestManagerSubsystem.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
@@ -4143,13 +4145,13 @@ bool FQuestStepGate_NothingCarriesOver::RunTest(const FString& Parameters)
 		F.FollowByName({ TAG_StepGate_Questline });
 		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
 		if (!F.CompleteObjective(*this, F.Source)) return false;
-		TestEqual(TEXT("the questline's own reward: times it was granted when the questline completed"), Reward->TimesGranted, 1);
+		TestEqual(TEXT("the questline's own reward: times it was granted when the questline completed"), Reward->TimesGranted(), 1);
 
 		FQuestStepGateTestAccess::StartANewGame(F.Manager);
 		FQuestStepGateTestAccess::StartQuestline(F.Manager, F.Graph.Get());
 		F.Listener->Answers.Add(TEXT("StepGateFixture Ended"), [&F]() { FQuestStepGateTestAccess::StartANewGame(F.Manager); });
 		if (!F.CompleteObjective(*this, F.Source)) return false;
-		TestEqual(TEXT("the questline's own reward: times it had been granted once its next COMPLETED started a new game"), Reward->TimesGranted, 1);
+		TestEqual(TEXT("the questline's own reward: times it had been granted once its next COMPLETED started a new game"), Reward->TimesGranted(), 1);
 	}
 	{
 		// Resolve Quest ends what is inside first, and that runs an objective's cleanup.
@@ -4812,7 +4814,7 @@ bool FQuestStepGate_ResolveQuestBeforeAQuestIsActive::RunTest(const FString& Par
 				FString(TEXT("StepGateFixture Activated, StepGateFixture Ended")));
 			TestTrue(*(Case + TEXT("it completed")), F.IsCompleted(TAG_StepGate_Questline));
 			TestFalse(*(Case + TEXT("Gated, which it starts with, went Live")), F.IsLive(TAG_StepGate_Gated));
-			TestEqual(*(Case + TEXT("times its reward for the outcome was granted")), Reward->TimesGranted, 1);
+			TestEqual(*(Case + TEXT("times its reward for the outcome was granted")), Reward->TimesGranted(), 1);
 			TestEqual(*(Case + TEXT("starts in its history")), F.StartsOf(TAG_StepGate_Questline), 1);
 		}
 	}
@@ -5159,7 +5161,7 @@ bool FQuestStepGate_ResolveQuestInLessCommonCases::RunTest(const FString& Parame
 		F.Resolve(TAG_StepGate_Questline, FGameplayTag());
 		TestTrue(TEXT("a questline resolved without an outcome: it completed"), F.IsCompleted(TAG_StepGate_Questline));
 		TestFalse(TEXT("a questline resolved without an outcome: Gated is still Live"), F.IsLive(TAG_StepGate_Gated));
-		TestEqual(TEXT("a questline resolved without an outcome: times its reward for Done was granted"), Reward->TimesGranted, 0);
+		TestEqual(TEXT("a questline resolved without an outcome: times its reward for Done was granted"), Reward->TimesGranted(), 0);
 	}
 	return true;
 }
@@ -5989,7 +5991,7 @@ namespace QuestStepGateTest
 		const auto Granted = [](const FSaveFixture& F)
 		{
 			TArray<int32> Times;
-			for (const UQuestStepGateTestReward* Reward : F.Rewards) { Times.Add(Reward->TimesGranted); }
+			for (const UQuestStepGateTestReward* Reward : F.Rewards) { Times.Add(Reward->TimesGranted()); }
 			return Times;
 		};
 
@@ -9204,7 +9206,7 @@ bool FQuestNodeCall_AGrantRewardsNodePassesItsActivationOn::RunTest(const FStrin
 	FQuestObjectiveActivationParams PassedOn;
 	PassedOn.CustomTag = TAG_StepGate_Other;
 	Objective->CompleteNow(TAG_StepGate_Done, FQuestObjectiveTriggerContext(), PassedOn);
-	TestEqual(TEXT("times the reward was granted"), Reward->TimesGranted, 1);
+	TestEqual(TEXT("times the reward was granted"), Reward->TimesGranted(), 1);
 	if (!TestTrue(TEXT("Gated is Live once the Grant Rewards node passed its activation on"), F.IsLive(TAG_StepGate_Gated))) return false;
 	TestTrue(TEXT("Gated was started with the custom tag that Source's completion passed on to the Grant Rewards node"),
 		F.Received(F.Gated).IncomingParams.CustomTag == TAG_StepGate_Other);
@@ -10360,6 +10362,139 @@ bool FQuestStepGate_DeactivatingAStartedQuestWithNothingRunning::RunTest(const F
 			FString(TEXT("Chapter Activated, Chapter Deactivated")));
 		TestEqual(*(Case + TEXT("times Chapter started Inner")), F.StartsOf(TAG_StepGate_Inner), 0);
 		TestTrue(*(Case + TEXT("Chapter is marked Deactivated")), FQuestLifecycleQuery::IsDeactivated(F.WorldState, TAG_StepGate_Chapter));
+	}
+	return true;
+}
+
+/**
+ * A grant runs on a copy of the reward that the game owns. The reward on the questline belongs to the asset, so it had no world, and
+ * a variable a grant wrote on it was still there for the next grant and for the next game.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_AGrantRunsOnACopyTheGameOwns,
+	"SimpleQuest.StepGate.ARewardIsGrantedFromACopyTheGameOwnsThatStartsFromItsAuthoredValues", QuestStepGateTest::Flags)
+bool FQuestStepGate_AGrantRunsOnACopyTheGameOwns::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const bool bOnTheQuestline : { false, true })
+	{
+		const FString Case = bOnTheQuestline ? TEXT("a questline's own reward: ") : TEXT("a reward on a Grant Rewards node: ");
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+		Reward->HandsOut = { TAG_StepGate_Other };
+		Reward->OwnCount = 10;   // what its author set
+		Reward->SetFlags(RF_Public | RF_Transactional);   // as a reward saved in an asset has
+		FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());
+		FAccess::SetResettable(F.Source, true);
+		if (bOnTheQuestline)
+		{
+			FAccess::AddQuestlineReward(F.Graph.Get(), TAG_StepGate_Done, Reward);
+			FAccess::AddEntry(F.Graph.Get(), TAG_StepGate_Source);
+			FAccess::WireQuestlineExit(F.Source, TAG_StepGate_Done, TAG_StepGate_Questline);
+		}
+		else
+		{
+			UQuestStepGateTestRewardNode* RewardNode = nullptr;
+			FAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, RewardNode));
+			FAccess::AddReward(RewardNode, Reward);
+			F.Register();
+		}
+		F.Signals->SubscribeMessage<FQuestRewardGrantedEvent>(TAG_StepGate_Other, F.Listener.Get(), &UQuestStepGateTestListener::OnNamedRewardGranted);
+
+		for (int32 Grant = 1; Grant <= 2; ++Grant)
+		{
+			const FString Which = Case + (Grant == 1 ? TEXT("first grant: ") : TEXT("second grant: "));
+			// The questline's second grant is in a new game, and the Step's is a replay in the same one.
+			if (bOnTheQuestline && Grant == 2) FAccess::StartANewGame(F.Manager);
+			if (bOnTheQuestline) FAccess::StartQuestline(F.Manager, F.Graph.Get());
+			else                 F.RequestActivation(TAG_StepGate_Source);
+			if (!F.CompleteObjective(*this, F.Source)) return false;
+			if (!TestEqual(*(Which + TEXT("times the reward has been granted")), Reward->TimesGranted(), Grant)) return false;
+
+			const UQuestStepGateTestReward::FSeen Seen = Reward->Seen();
+			TestEqual(*(Which + TEXT("REWARD GRANTED events so far")), F.Listener->Count(TEXT("Other Granted")), Grant);
+			TestTrue(*(Which + TEXT("the object that granted was owned by the game's quest manager")), Seen.OwnedBy.Get() == F.Manager);
+			TestTrue(*(Which + TEXT("the object that granted had a world")), Seen.bHadAWorld);
+			TestTrue(*(Which + TEXT("the object that granted was marked as never saved")), EnumHasAnyFlags(Seen.Flags, RF_Transient));
+			TestFalse(*(Which + TEXT("the object that granted kept the flags of an object saved in an asset")),
+				EnumHasAnyFlags(Seen.Flags, RF_Public | RF_Transactional));
+			TestEqual(*(Which + TEXT("its own count after the grant, which its author set to 10")), Seen.OwnCountAfterLastGrant, 11);
+			TestEqual(*(Which + TEXT("the count on the reward as authored")), Reward->OwnCount, 10);
+		}
+		TestNull(*(Case + TEXT("the world of the reward on the questline")), Reward->GetWorld());
+	}
+	return true;
+}
+
+/**
+ * Grant Once pays once when the completion names no Instigator. It counts the quest's completions, and it used to find the game that
+ * keeps that count only through the Instigator's world. With none it could not count, and it paid every time.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_GrantOncePaysOnceWithNoInstigator,
+	"SimpleQuest.StepGate.GrantOncePaysOnceWhenTheCompletionNamesNoInstigator", QuestStepGateTest::Flags)
+bool FQuestStepGate_GrantOncePaysOnceWithNoInstigator::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	FFixture F;
+	if (!F.Build(*this)) return false;
+	UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+	Reward->HandsOut = { TAG_StepGate_Other };
+	Reward->AddModifier(NewObject<UGrantOnceModifier>(Reward));
+	UQuestStepGateTestRewardNode* RewardNode = nullptr;
+	FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());
+	FAccess::SetResettable(F.Source, true);
+	FAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, RewardNode));
+	FAccess::AddReward(RewardNode, Reward);
+	F.Register();
+	F.Signals->SubscribeMessage<FQuestRewardGrantedEvent>(TAG_StepGate_Other, F.Listener.Get(), &UQuestStepGateTestListener::OnNamedRewardGranted);
+
+	for (int32 Completion = 1; Completion <= 2; ++Completion)
+	{
+		F.RequestActivation(TAG_StepGate_Source);
+		if (!F.CompleteObjective(*this, F.Source)) return false;
+		const FString Which = Completion == 1 ? TEXT("first completion: ") : TEXT("second completion: ");
+		if (!TestEqual(*(Which + TEXT("times Source has completed")), F.QuestState->GetResolutionCount(TAG_StepGate_Source), Completion)) return false;
+		if (!TestEqual(*(Which + TEXT("times the reward was asked to grant")), Reward->TimesGranted(), Completion)) return false;
+		TestEqual(*(Which + TEXT("REWARD GRANTED events so far")), F.Listener->Count(TEXT("Other Granted")), 1);
+	}
+	return true;
+}
+
+/** Require Fact reads its game's facts when the completion names no Instigator. It found the game the same way, and paid whatever the fact said. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestStepGate_RequireFactReadsItsGameWithNoInstigator,
+	"SimpleQuest.StepGate.RequireFactReadsItsGamesFactsWhenTheCompletionNamesNoInstigator", QuestStepGateTest::Flags)
+bool FQuestStepGate_RequireFactReadsItsGameWithNoInstigator::RunTest(const FString& Parameters)
+{
+	using namespace QuestStepGateTest;
+	using FAccess = FQuestStepGateTestAccess;
+
+	for (const bool bDoorOpen : { false, true })
+	{
+		FFixture F;
+		if (!F.Build(*this)) return false;
+		UQuestStepGateTestReward* Reward = NewObject<UQuestStepGateTestReward>(F.Graph.Get());
+		Reward->HandsOut = { TAG_StepGate_Other };
+		URequireFactModifier* Gate = NewObject<URequireFactModifier>(Reward);
+		const FStructProperty* FactToRead = FindFProperty<FStructProperty>(URequireFactModifier::StaticClass(), TEXT("RequiredFact"));
+		if (!TestNotNull(TEXT("the Required Fact setting on Require Fact"), FactToRead)) return false;
+		*FactToRead->ContainerPtrToValuePtr<FGameplayTag>(Gate) = TAG_StepGate_DoorOpen;
+		Reward->AddModifier(Gate);
+		UQuestStepGateTestRewardNode* RewardNode = nullptr;
+		FAccess::SetAuthoredId(F.Source, FGuid::NewGuid());
+		FAccess::WireOutcome(F.Source, TAG_StepGate_Done, F.AddUtility(TAG_StepGate_Questline, RewardNode));
+		FAccess::AddReward(RewardNode, Reward);
+		F.Register();
+		F.Signals->SubscribeMessage<FQuestRewardGrantedEvent>(TAG_StepGate_Other, F.Listener.Get(), &UQuestStepGateTestListener::OnNamedRewardGranted);
+		if (bDoorOpen) F.WorldState->AddFact(TAG_StepGate_DoorOpen);
+
+		if (!F.StartLive(*this, F.Source) || !F.CompleteObjective(*this, F.Source)) return false;
+		const FString Case = bDoorOpen ? TEXT("the fact is there: ") : TEXT("the fact is not there: ");
+		if (!TestEqual(*(Case + TEXT("times the reward was asked to grant")), Reward->TimesGranted(), 1)) return false;
+		TestEqual(*(Case + TEXT("REWARD GRANTED events")), F.Listener->Count(TEXT("Other Granted")), bDoorOpen ? 1 : 0);
 	}
 	return true;
 }

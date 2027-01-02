@@ -30,6 +30,9 @@ class SIMPLEQUEST_API UQuestRewardModifier : public UObject
 	GENERATED_BODY()
 
 public:
+	/** The world of the game its reward is being granted in, and null for a preview. See UQuestRewardBase::GetWorld. */
+	virtual UWorld* GetWorld() const override;
+
 	/**
 	 * Caller-facing entry point. Thin C++ forwarder to the protected BlueprintNativeEvent so Blueprint overrides fire -
 	 * mirrors UQuestRewardBase::DispatchTryGrantReward. Returns false when the modifier dropped the grant.
@@ -88,13 +91,16 @@ protected:
 	static void AddBlocker(UPARAM(ref) FQuestRewardPreview& Preview, FGameplayTag BlockerType, const FText& Description);
 
 	/**
-	 * The GameInstance a grant belongs to, reached through whoever the grant is about. A modifier is a subobject of a
-	 * reward on a questline graph ASSET, so its own GetWorld() is null and this walk is the only route to the live game -
-	 * which is why it lives here once rather than in each modifier that needs a subsystem.
+	 * The game this modifier is working for. While a grant runs that is the game making the grant, whoever the Instigator is
+	 * and even with none: the modifier is part of the copy of its reward that the game made for the grant. For an
+	 * advertisement it is the Viewer's game, because a preview runs on the reward as it sits on the questline, which belongs to
+	 * no game.
 	 *
-	 * Null when the Instigator is gone or carries no world. Callers decide what that means for them; a grant and a
-	 * preview do not want the same answer.
+	 * Null for a preview whose Viewer is gone or carries no world. Callers decide what that means for them.
 	 */
+	const UGameInstance* FindGameInstance(const FQuestRewardActivationContext& Context) const;
+
+	/** The game the context's Instigator is in, and nothing else. Prefer FindGameInstance, which a grant with no Instigator also answers. */
 	static const UGameInstance* FindGameInstanceForGrant(const FQuestRewardActivationContext& Context);
 
 	/**
@@ -106,7 +112,7 @@ protected:
 	 * preview is asked beforehand and is one behind, and the pending completion is added here. Getting this wrong is
 	 * precisely the off-by-one that makes an advertisement promise what the grant then refuses.
 	 *
-	 * INDEX_NONE when it cannot be established - no resolving quest on the context, or no reachable state subsystem.
+	 * INDEX_NONE when it cannot be established - no resolving quest on the context, or a preview with no Viewer to find the game by.
 	 * Silent, because a grant wants a warning and a preview asked every frame by a tooltip does not.
 	 */
 	int32 GetCompletionCount(const FQuestRewardActivationContext& Context, bool bThisCompletionAlreadyCounted) const;

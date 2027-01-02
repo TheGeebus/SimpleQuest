@@ -40,6 +40,19 @@ void UQuestRewardModifier::AddBlocker(FQuestRewardPreview& Preview, const FGamep
 	Preview.Blockers.Add(FQuestRewardBlocker{ BlockerType, Description });
 }
 
+UWorld* UQuestRewardModifier::GetWorld() const
+{
+	// Its reward's world, as UQuestRewardBase::GetWorld finds it.
+	const UObject* Owner = GetOuter();
+	return Owner ? Owner->GetWorld() : nullptr;
+}
+
+const UGameInstance* UQuestRewardModifier::FindGameInstance(const FQuestRewardActivationContext& Context) const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetGameInstance() : FindGameInstanceForGrant(Context);
+}
+
 const UGameInstance* UQuestRewardModifier::FindGameInstanceForGrant(const FQuestRewardActivationContext& Context)
 {
 	const AActor* Actor = Context.Instigator.Get();
@@ -51,7 +64,7 @@ int32 UQuestRewardModifier::GetCompletionCount(const FQuestRewardActivationConte
 {
 	if (!Context.ResolvingQuestTag.IsValid()) return INDEX_NONE;
 
-	const UGameInstance* GameInstance = FindGameInstanceForGrant(Context);
+	const UGameInstance* GameInstance = FindGameInstance(Context);
 	const UQuestStateSubsystem* StateSubsystem = GameInstance ? GameInstance->GetSubsystem<UQuestStateSubsystem>() : nullptr;
 	if (!StateSubsystem) return INDEX_NONE;
 

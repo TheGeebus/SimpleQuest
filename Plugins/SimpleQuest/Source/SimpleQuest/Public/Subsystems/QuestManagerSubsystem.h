@@ -1511,7 +1511,10 @@ private:
 	void AnnounceArrival(FGameplayTag QuestTag, const FQuestObjectiveRuntimeContext& Arrival, double EntryTime) const;
 	void TellEntry(const FQuestToDo& Item);
 
-	/** Asks a reward what it grants, then publishes REWARD GRANTED for each. */
+	/**
+	 * Asks a reward what it grants, then publishes REWARD GRANTED for each. The grant runs on a copy of the reward that this game
+	 * owns, made for this one grant, so the reward on the questline is never written to.
+	 */
 	void GrantReward(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming, int32 Since);
 
 	/** An Activation Group Listener heard its Setter: activates what the Listener leads to. */

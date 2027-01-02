@@ -84,6 +84,15 @@ public:
 	virtual void PostLoad() override;
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 
+	/**
+	 * The world of the game this reward is being granted in. Every grant runs on a copy of the reward that the game owns, so
+	 * TryGrantReward can use anything that needs a world, in Blueprint and in C++.
+	 *
+	 * Null in DescribeReward. That runs on the reward as it sits on the questline, which belongs to the asset and to no game, so
+	 * reach the game there through the Viewer.
+	 */
+	virtual UWorld* GetWorld() const override;
+
 protected:
 	/**
 	 * Transforms applied to every grant this reward delivers, in ARRAY ORDER - stated rather than emergent, because
@@ -102,6 +111,11 @@ protected:
 	 * compute (roll loot, scale by context), and call DeliverReward - once, or multiple times for a multi-part grant.
 	 * Declining (delivering nothing) is legal and never affects graph flow. The base is a no-op; every concrete reward
 	 * overrides this (or uses UGenericReward's configured auto-deliver).
+	 *
+	 * RUNS ON A COPY MADE FOR THIS ONE GRANT, which starts from the values set on the questline. A variable written here is gone
+	 * when the grant ends, so keep a count that must last in a fact, or gate with Require Completion Count. Every DeliverReward
+	 * call has to happen before this returns: one made later, after a Delay for example, delivers nothing. A C++ reward's settings
+	 * must be UPROPERTY members, because only those are copied.
 	 *
 	 * BlueprintProtected: call via the public DispatchTryGrantReward from C++; subclass BPs override normally.
 	 */

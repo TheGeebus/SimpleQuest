@@ -210,6 +210,20 @@ event pins had fired since 0.8.1.
 
 ### Changed
 
+- **A reward is granted from a copy.** Each grant runs on a copy of the
+  reward and its modifiers that the game makes for that one grant. The copy
+  starts from the values set on the questline and is let go when the grant
+  ends. What this changes for a reward class of your own:
+  - A variable written in Try Grant Reward is gone at the next grant. Keep a
+    count that must last in a fact, or gate with Require Completion Count.
+  - Every Deliver Reward call has to happen before Try Grant Reward returns.
+    One made later, after a Delay for example, delivers nothing.
+  - A C++ reward's settings must be `UPROPERTY` members. Only those are
+    copied.
+  - The reward has a world while it grants, so Try Grant Reward can use
+    nodes and calls that need one. Describe Reward still runs on the reward
+    as authored, which has none: reach the game there through the Viewer.
+
 - **Saving no longer releases holds.** *Capture Quest State* used to release
   every hold first, so an autosave during a cutscene let the next quest start.
   The game you are playing now keeps its holds. They still aren't saved: in the
@@ -1220,6 +1234,15 @@ event pins had fired since 0.8.1.
   Step is still running, but its objective has completed, so the fire was
   dropped with no event. Observers now hear PROGRESS REFUSED with what the
   completion waits on: Blocked, an unmet prerequisite, or a hold.
+
+- **Grant Once, Require Completion Count, and Require Fact work when a
+  completion names no Instigator.** Each found the game only through the
+  Instigator's world. With none, as after Resolve Quest called with no
+  details, it could not read the quest's history or the fact, and it paid
+  anyway with a warning. Each now reads the game that is making the grant.
+
+- **A reward's variables no longer carry from one grant to the next, or into
+  the next game.** See "A reward is granted from a copy" under Changed.
 
 ### Documentation
 

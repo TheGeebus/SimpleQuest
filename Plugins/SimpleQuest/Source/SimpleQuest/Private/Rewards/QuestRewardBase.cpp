@@ -102,6 +102,14 @@ void UQuestRewardBase::PostLoad()
 	}
 }
 
+UWorld* UQuestRewardBase::GetWorld() const
+{
+	// A copy made for a grant is owned by its game's quest manager. The reward on a questline is owned by the asset, and finds none.
+	// Overriding this at all is what lets the Blueprint editor offer the nodes that need a world in a reward's graph.
+	const UObject* Owner = GetOuter();
+	return Owner ? Owner->GetWorld() : nullptr;
+}
+
 void UQuestRewardBase::PreSave(FObjectPreSaveContext SaveContext)
 {
 	Super::PreSave(SaveContext);

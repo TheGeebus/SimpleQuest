@@ -28,6 +28,7 @@
 #include "Quests/Types/SimpleQuestSaveSnapshot.h"
 #include "Rewards/QuestRewardBase.h"
 #include "SimpleQuestLog.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Subsystems/QuestStateSubsystem.h"
 #include "Subsystems/SignalSubsystem.h"
 #include "Subsystems/WorldStateSubsystem.h"
@@ -659,8 +660,19 @@ bool UQuestManagerSubsystem::DoGrantRewards(const FQuestToDo& Item)
 
 void UQuestManagerSubsystem::GrantReward(UQuestRewardBase* Reward, const FQuestRewardActivationContext& Incoming, const int32 Since)
 {
+	// *** EVERY GRANT RUNS ON A COPY THIS GAME OWNS. *** The reward on the questline belongs to the asset and is shared by every game that
+	// loads it, so it has no world, and whatever a grant wrote on it would still be there for the next grant and the next game. The copy
+	// starts from the authored values and brings its modifiers with it. It is let go once its grants are taken, and held until then,
+	// because the grant is game code.
+	const TStrongObjectPtr<UQuestRewardBase> Granting(IsValid(Reward) ? DuplicateObject<UQuestRewardBase>(Reward, this) : nullptr);
+	if (Granting.IsValid())
+	{
+		Granting->ClearFlags(RF_Public | RF_Standalone | RF_Transactional | RF_ArchetypeObject);
+		Granting->SetFlags(RF_Transient);
+	}
+
 	FQuestToDo Item(EQuestToDoKind::TellGranted, nullptr, Since);
-	Item.Grants = UQuestRewardNode::TakeGrants(Reward, Incoming);
+	Item.Grants = UQuestRewardNode::TakeGrants(Granting.Get(), Incoming);
 	if (!Item.Grants.IsEmpty()) WorkThrough({ Item });
 }
 

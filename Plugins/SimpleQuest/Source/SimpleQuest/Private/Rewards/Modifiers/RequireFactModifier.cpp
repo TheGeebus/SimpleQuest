@@ -26,7 +26,7 @@ int32 URequireFactModifier::GetFactCount(const FQuestRewardActivationContext& Co
 {
 	if (!RequiredFact.IsValid()) return INDEX_NONE;
 
-	const UGameInstance* GameInstance = FindGameInstanceForGrant(Context);
+	const UGameInstance* GameInstance = FindGameInstance(Context);
 	const UWorldStateSubsystem* WorldState = GameInstance ? GameInstance->GetSubsystem<UWorldStateSubsystem>() : nullptr;
 	if (!WorldState) return INDEX_NONE;
 
